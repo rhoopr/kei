@@ -12,13 +12,14 @@ It waits for each re-run itself: GitHub may not start another workflow for a
 run that a workflow's own token re-ran.
 """
 
+import json
 import os
 import subprocess
 import sys
 import time
 from urllib.parse import quote
 
-from nightly import api, run_jobs
+from nightly import api
 
 MAX_ATTEMPTS = 5
 POLL_SECONDS = 60
@@ -28,6 +29,12 @@ LOST = "The job was not acquired by Runner of type hosted"
 # Jobs that only collect the results of others, so they fail when a job is
 # lost. A job in a called workflow is listed as "<caller> / <name>".
 GATES = ("CI", "Shared checks result", "Heavy qualification result")
+
+
+def run_jobs(repo: str, run_id: str, attempt: str) -> list[dict]:
+    path = f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"
+    pages = json.loads(subprocess.check_output(["gh", "api", "--paginate", "--slurp", path]))
+    return [job for page in pages for job in page["jobs"]]
 
 
 def is_lost(repo: str, job: dict) -> bool:

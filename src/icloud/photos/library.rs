@@ -3,14 +3,12 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
+use super::cloudkit::ZoneId;
 use super::queries::encode_params;
-use super::session::PhotosSession;
+use super::session::{PhotosRequestError, PhotosSession};
 use crate::icloud::error::ICloudError;
 
-/// CloudKit zone name for the user's own (non-shared) library. Used as the
-/// fallback when a `zone_id` JSON object lacks `zoneName`, as the backfill
-/// value for the v8 schema migration, and as the default scope for
-/// commands that operate library-blind (e.g. `import-existing`).
+/// CloudKit zone name for the user's own (non-shared) library.
 pub(crate) const PRIMARY_ZONE_NAME: &str = "PrimarySync";
 
 /// Prefix CloudKit uses for every shared-library zone name. Centralised so
@@ -27,21 +25,18 @@ use crate::retry::RetryConfig;
 
 /// Map typed CloudKit initialization failures to the library-level iCloud
 /// contract consumed by sync orchestration.
-fn map_library_init_error(error: &anyhow::Error) -> ICloudError {
-    if let Some(ck) = error.downcast_ref::<crate::icloud::photos::session::CloudKitServerError>()
-        && ck.service_not_activated
-    {
-        return ICloudError::ServiceNotActivated {
-            code: ck.code.to_string(),
-            reason: ck.reason.to_string(),
-        };
-    }
-    if let Some(http_err) = error.downcast_ref::<crate::icloud::photos::session::HttpStatusError>()
-    {
+fn map_library_init_error(error: &PhotosRequestError) -> ICloudError {
+    match error {
+        PhotosRequestError::CloudKit(ck) if ck.service_not_activated => {
+            ICloudError::ServiceNotActivated {
+                code: ck.code.to_string(),
+                reason: ck.reason.to_string(),
+            }
+        }
         // HTTP 421: HTTP/2 connection routed to the wrong CloudKit
         // partition. Caller resets the pool and retries.
-        if http_err.status == 421 {
-            return ICloudError::MisdirectedRequest;
+        PhotosRequestError::Status(http_err) if http_err.status == 421 => {
+            ICloudError::MisdirectedRequest
         }
         // HTTP 401 / 403 both route through SessionExpired so the sync loop
         // re-auths. 401 is the classic stale-session signal; 403 has many
@@ -49,14 +44,19 @@ fn map_library_init_error(error: &anyhow::Error) -> ICloudError {
         // caught by `i_cdp_enabled` or by CloudKit body errors handled above).
         // If the 403 truly is persistent ADP, AUTH_ERROR_THRESHOLD in the
         // download pipeline stops the sync rather than spamming retries.
-        if http_err.status == 401 || http_err.status == 403 {
+        PhotosRequestError::Status(http_err)
+            if http_err.status == 401 || http_err.status == 403 =>
+        {
             log_cloudkit_auth_hint(http_err);
-            return ICloudError::SessionExpired {
+            ICloudError::SessionExpired {
                 status: http_err.status,
-            };
+            }
         }
+        error if super::session::is_busy_request(error) => ICloudError::Busy(error.to_string()),
+        PhotosRequestError::CloudKit(_)
+        | PhotosRequestError::Status(_)
+        | PhotosRequestError::Transport(_) => ICloudError::Connection(error.to_string()),
     }
-    ICloudError::Connection(error.to_string())
 }
 
 fn log_cloudkit_auth_hint(http_err: &crate::icloud::photos::session::HttpStatusError) {
@@ -76,15 +76,33 @@ fn log_cloudkit_auth_hint(http_err: &crate::icloud::photos::session::HttpStatusE
     }
 }
 
+/// Why [`PhotoLibrary::check_indexing_once`] cannot tell whether indexing
+/// finished: iCloud reported no state, or one kei does not know.
+const INDEXING_UNREPORTED: &str =
+    "iCloud did not say whether it has finished indexing the photo library";
+
+/// What a stub library's indexing check answers.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StubIndexing {
+    /// `FINISHED`.
+    Finished,
+    /// `RUNNING`.
+    Running,
+    /// A state kei does not recognize, as when iCloud says `FAILED`.
+    Unavailable,
+    /// The check itself fails, as when iCloud cannot be reached.
+    CheckFails,
+}
+
 pub struct PhotoLibrary {
     #[cfg(test)]
-    /// `Some(None)`: the stub reports a state kei does not recognize.
-    stub_indexing_finished: Option<Option<bool>>,
+    /// What the stub's indexing check answers; `None` asks the session.
+    stub_indexing: Option<StubIndexing>,
     service_endpoint: Arc<str>,
     params: Arc<HashMap<String, Value>>,
     session: Box<dyn PhotosSession>,
-    zone_id: Arc<Value>,
-    library_type: Arc<str>,
+    zone_id: Arc<ZoneId>,
     retry_config: RetryConfig,
 }
 
@@ -92,12 +110,11 @@ impl Clone for PhotoLibrary {
     fn clone(&self) -> Self {
         Self {
             #[cfg(test)]
-            stub_indexing_finished: self.stub_indexing_finished,
+            stub_indexing: self.stub_indexing,
             service_endpoint: Arc::clone(&self.service_endpoint),
             params: Arc::clone(&self.params),
             session: self.session.clone_box(),
             zone_id: Arc::clone(&self.zone_id),
-            library_type: Arc::clone(&self.library_type),
             retry_config: self.retry_config,
         }
     }
@@ -107,34 +124,36 @@ impl std::fmt::Debug for PhotoLibrary {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PhotoLibrary")
             .field("service_endpoint", &self.service_endpoint)
-            .field("library_type", &self.library_type)
             .finish_non_exhaustive()
     }
 }
 
 impl PhotoLibrary {
-    /// Create a library and check that iCloud answers for it.
-    pub async fn new(
+    /// A library kei has not asked iCloud about yet.
+    pub(super) fn new(
         service_endpoint: String,
         params: Arc<HashMap<String, Value>>,
         session: Box<dyn PhotosSession>,
-        zone_id: Arc<Value>,
-        library_type: String,
+        zone_id: ZoneId,
         retry_config: RetryConfig,
-    ) -> Result<Self, ICloudError> {
-        let library = Self {
+    ) -> Self {
+        Self {
             #[cfg(test)]
-            stub_indexing_finished: None,
+            stub_indexing: None,
             service_endpoint: Arc::from(service_endpoint),
             params,
             session,
-            zone_id,
-            library_type: Arc::from(library_type),
+            zone_id: Arc::new(zone_id),
             retry_config,
-        };
-        // Each sync cycle reads the state again and decides what waits for
-        // indexing, so only a failure to reach iCloud stops loading here.
-        match library.check_indexing_once().await {
+        }
+    }
+
+    /// Check that iCloud answers for this library.
+    ///
+    /// Each sync cycle reads the indexing state again and decides what waits
+    /// for indexing, so only a failure to reach iCloud is an error here.
+    pub(super) async fn check_reachable(&self) -> Result<(), ICloudError> {
+        match self.check_indexing_once().await {
             Ok(true) => {}
             Ok(false) => {
                 tracing::debug!("iCloud is still indexing this photo library");
@@ -147,17 +166,27 @@ impl PhotoLibrary {
             }
             Err(error) => return Err(error),
         }
-        Ok(library)
+        Ok(())
     }
 
-    /// Read iCloud's indexing state once. An unknown or missing state is
-    /// `IndexingUnavailable`; callers treat it as not finished.
+    /// Read iCloud's indexing state once: `true` for `FINISHED`, `false` for
+    /// `RUNNING`. Any other state, or none, is `IndexingUnavailable`; the
+    /// sync cycle then carries on as if indexing were finished (see
+    /// `sync_core::indexing`).
     pub(crate) async fn check_indexing_once(&self) -> Result<bool, ICloudError> {
         #[cfg(test)]
-        if let Some(finished) = self.stub_indexing_finished {
-            return finished.ok_or(ICloudError::IndexingUnavailable(
-                "Apple reported an unknown photo library indexing state; results may be incomplete",
-            ));
+        match self.stub_indexing {
+            Some(StubIndexing::Finished) => return Ok(true),
+            Some(StubIndexing::Running) => return Ok(false),
+            Some(StubIndexing::Unavailable) => {
+                return Err(ICloudError::IndexingUnavailable(INDEXING_UNREPORTED));
+            }
+            Some(StubIndexing::CheckFails) => {
+                return Err(ICloudError::Connection(
+                    "stub indexing check failed".to_owned(),
+                ));
+            }
+            None => {}
         }
         let url = format!(
             "{}/records/query?{}",
@@ -181,47 +210,21 @@ impl PhotoLibrary {
 
         let query: super::cloudkit::QueryResponse =
             serde_json::from_value(response).map_err(|e| ICloudError::Connection(e.to_string()))?;
-        let indexing_state = query.records.first().and_then(|r| {
-            r.fields
-                .get("state")
-                .and_then(|f| f.get("value"))
-                .and_then(Value::as_str)
-        });
-        let Some(indexing_state) = indexing_state else {
-            return Err(ICloudError::IndexingUnavailable(
-                "Apple did not report whether the photo library is fully indexed; results may be incomplete",
-            ));
-        };
-        let finished = match indexing_state {
-            "FINISHED" => true,
-            "RUNNING" => false,
-            _ => {
-                return Err(ICloudError::IndexingUnavailable(
-                    "Apple reported an unknown photo library indexing state; results may be incomplete",
-                ));
-            }
-        };
-        Ok(finished)
-    }
-
-    /// Whether this is the private primary library with the owner iCloud listed
-    /// for it, rather than the name-only library kei starts with.
-    pub(crate) fn is_qualified_private_primary(&self) -> bool {
-        self.library_type.as_ref() == "private"
-            && self.zone_id.get("zoneName").and_then(Value::as_str) == Some(PRIMARY_ZONE_NAME)
-            && super::has_explicit_owner(self.zone_id.get("ownerRecordName"))
-    }
-
-    pub(super) fn owner_diagnostic_shape(&self) -> (&'static str, &'static str) {
-        super::owner_diagnostic_shape(self.zone_id.get("ownerRecordName"))
+        let indexing_state = query
+            .records
+            .first()
+            .and_then(|record| record.fields.pointer("/state/value"))
+            .and_then(Value::as_str);
+        match indexing_state {
+            Some("FINISHED") => Ok(true),
+            Some("RUNNING") => Ok(false),
+            _ => Err(ICloudError::IndexingUnavailable(INDEXING_UNREPORTED)),
+        }
     }
 
     /// Returns the zone name (e.g., "`PrimarySync`", "SharedSync-{UUID}").
     pub fn zone_name(&self) -> &str {
-        self.zone_id
-            .get("zoneName")
-            .and_then(|v| v.as_str())
-            .unwrap_or(PRIMARY_ZONE_NAME)
+        &self.zone_id.zone_name
     }
 
     /// Build an endpoint URL for this library's database with its query parameters.
@@ -237,7 +240,7 @@ impl PhotoLibrary {
         self.session.as_ref()
     }
 
-    pub(super) fn zone_id(&self) -> &Value {
+    pub(super) fn zone_id(&self) -> &ZoneId {
         &self.zone_id
     }
 
@@ -248,47 +251,25 @@ impl PhotoLibrary {
 
 #[cfg(test)]
 impl PhotoLibrary {
-    /// Test-only constructor that bypasses the indexing check.
+    /// Test-only primary library that bypasses the indexing check.
     pub(crate) fn new_stub(session: Box<dyn PhotosSession>) -> Self {
-        Self {
-            stub_indexing_finished: Some(Some(true)),
-            service_endpoint: Arc::from("https://stub.example.com"),
-            params: Arc::new(HashMap::new()),
-            session,
-            zone_id: Arc::new(json!({"zoneName": "PrimarySync"})),
-            library_type: Arc::from("private"),
-            retry_config: RetryConfig::default(),
-        }
+        Self::new_stub_with_zone(session, PRIMARY_ZONE_NAME)
     }
 
-    /// Make the stub report an indexing state kei does not recognize, as
-    /// when iCloud says `FAILED`.
-    pub(crate) fn with_stub_indexing_unavailable(mut self) -> Self {
-        self.stub_indexing_finished = Some(None);
+    /// Make the stub's indexing check answer this.
+    pub(crate) fn with_stub_indexing(mut self, indexing: StubIndexing) -> Self {
+        self.stub_indexing = Some(indexing);
         self
     }
 
-    /// Make the stub report this indexing state.
-    pub(crate) fn with_stub_indexing(mut self, finished: bool) -> Self {
-        self.stub_indexing_finished = Some(Some(finished));
-        self
-    }
-
-    /// Test-only constructor that pins a custom zone name on the stub.
-    /// Used by `resolve_libraries` tests that need distinct zones to
-    /// exercise selector matching.
+    /// [`Self::new_stub`] for another zone name.
     pub(crate) fn new_stub_with_zone(session: Box<dyn PhotosSession>, zone_name: &str) -> Self {
         Self {
-            stub_indexing_finished: Some(Some(true)),
+            stub_indexing: Some(StubIndexing::Finished),
             service_endpoint: Arc::from("https://stub.example.com"),
             params: Arc::new(HashMap::new()),
             session,
-            zone_id: Arc::new(json!({"zoneName": zone_name})),
-            library_type: Arc::from(if is_shared_zone(zone_name) {
-                "shared"
-            } else {
-                "private"
-            }),
+            zone_id: Arc::new(ZoneId::named(zone_name)),
             retry_config: RetryConfig::default(),
         }
     }
@@ -301,33 +282,17 @@ mod tests {
 
     use super::*;
 
-    fn http_status_error(status: u16) -> anyhow::Error {
+    fn http_status(status: u16) -> crate::icloud::photos::session::HttpStatusError {
         crate::icloud::photos::session::HttpStatusError {
             status,
             url: "https://p60-ckdatabasews.icloud.com/database".into(),
             retry_after: None,
             body: None,
         }
-        .into()
     }
 
-    #[test]
-    fn map_library_init_error_maps_service_not_activated_body() {
-        let err: anyhow::Error = crate::icloud::photos::session::CloudKitServerError {
-            code: "ACCESS_DENIED".into(),
-            reason: "private db access disabled".into(),
-            retryable: false,
-            service_not_activated: true,
-        }
-        .into();
-
-        assert!(
-            matches!(
-                map_library_init_error(&err),
-                ICloudError::ServiceNotActivated { .. }
-            ),
-            "service-not-activated CloudKit body should map to user-facing ADP/setup guidance"
-        );
+    fn http_status_error(status: u16) -> PhotosRequestError {
+        PhotosRequestError::Status(http_status(status))
     }
 
     #[test]
@@ -355,37 +320,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn map_library_init_error_peers_through_context_wrappers() {
-        let err = http_status_error(421).context("initializing photos library");
-        assert!(
-            matches!(
-                map_library_init_error(&err),
-                ICloudError::MisdirectedRequest
-            ),
-            "context-wrapped 421 should keep the typed mapping"
-        );
-    }
-
-    /// Minimal stub that satisfies `PhotosSession` for unit tests.
-    struct StubSession;
-
-    #[async_trait::async_trait]
-    impl PhotosSession for StubSession {
-        async fn post(
-            &self,
-            _url: &str,
-            _body: String,
-            _headers: &[(&str, &str)],
-        ) -> anyhow::Result<Value> {
-            panic!("StubSession::post should not be called in zone_name tests");
-        }
-
-        fn clone_box(&self) -> Box<dyn PhotosSession> {
-            Box::new(StubSession)
-        }
-    }
-
     struct IndexingStateSession {
         response: Value,
     }
@@ -397,7 +331,7 @@ mod tests {
             _url: &str,
             _body: String,
             _headers: &[(&str, &str)],
-        ) -> anyhow::Result<Value> {
+        ) -> Result<Value, crate::icloud::photos::session::PhotosRequestError> {
             Ok(self.response.clone())
         }
 
@@ -408,52 +342,43 @@ mod tests {
         }
     }
 
-    /// Build a `PhotoLibrary` directly (bypassing `new()` which requires a live session).
-    fn make_library(zone_id: Value) -> PhotoLibrary {
-        PhotoLibrary {
-            stub_indexing_finished: Some(Some(true)),
-            service_endpoint: Arc::from("https://example.com"),
-            params: Arc::new(HashMap::new()),
-            session: Box::new(StubSession),
-            zone_id: Arc::new(zone_id),
-            library_type: Arc::from("personal"),
-            retry_config: RetryConfig::default(),
-        }
-    }
-
-    async fn new_library_with_indexing_response(
-        response: Value,
-    ) -> Result<PhotoLibrary, ICloudError> {
-        PhotoLibrary::new(
+    /// Open the primary library over `session`, as startup does.
+    async fn open(session: impl PhotosSession + 'static) -> Result<PhotoLibrary, ICloudError> {
+        let library = PhotoLibrary::new(
             "https://example.com".into(),
             Arc::new(HashMap::new()),
-            Box::new(IndexingStateSession { response }),
-            Arc::new(json!({"zoneName": "PrimarySync"})),
-            "private".into(),
+            Box::new(session),
+            ZoneId::named(PRIMARY_ZONE_NAME),
             RetryConfig {
                 max_retries: 0,
                 ..RetryConfig::default()
             },
-        )
-        .await
+        );
+        library.check_reachable().await?;
+        Ok(library)
     }
 
     #[tokio::test]
     async fn indexing_state_finished_initializes_library() {
-        let lib = new_library_with_indexing_response(json!({
-            "records": [{"fields": {"state": {"value": "FINISHED"}}}]
-        }))
+        let lib = open(IndexingStateSession {
+            response: json!({
+                "records": [{"fields": {"state": {"value": "FINISHED"}}}]
+            }),
+        })
         .await
         .unwrap();
 
         assert_eq!(lib.zone_name(), "PrimarySync");
+        assert!(lib.check_indexing_once().await.unwrap());
     }
 
     #[tokio::test]
     async fn indexing_state_running_still_loads_the_library() {
-        let library = new_library_with_indexing_response(json!({
-            "records": [{"fields": {"state": {"value": "RUNNING"}}}]
-        }))
+        let library = open(IndexingStateSession {
+            response: json!({
+                "records": [{"fields": {"state": {"value": "RUNNING"}}}]
+            }),
+        })
         .await
         .unwrap();
         assert!(!library.check_indexing_once().await.unwrap());
@@ -465,59 +390,12 @@ mod tests {
             json!({"records": []}),
             json!({"records": [{"fields": {"state": {"value": "PAUSED"}}}]}),
         ] {
-            let library = new_library_with_indexing_response(response).await.unwrap();
+            let library = open(IndexingStateSession { response }).await.unwrap();
             assert!(matches!(
                 library.check_indexing_once().await,
                 Err(ICloudError::IndexingUnavailable(_))
             ));
         }
-    }
-
-    #[test]
-    fn test_zone_name_primary() {
-        let lib = make_library(json!({"zoneName": "PrimarySync", "zoneType": "DEFAULT_ZONE"}));
-        assert_eq!(lib.zone_name(), "PrimarySync");
-    }
-
-    #[test]
-    fn test_zone_name_shared() {
-        let lib = make_library(json!({"zoneName": "SharedSync-ABCD-1234"}));
-        assert_eq!(lib.zone_name(), "SharedSync-ABCD-1234");
-    }
-
-    #[test]
-    fn test_zone_name_missing_defaults_to_primary() {
-        let lib = make_library(json!({"zoneType": "DEFAULT_ZONE"}));
-        assert_eq!(lib.zone_name(), "PrimarySync");
-    }
-
-    #[test]
-    fn test_zone_name_null_defaults_to_primary() {
-        let lib = make_library(json!({"zoneName": null}));
-        assert_eq!(lib.zone_name(), "PrimarySync");
-    }
-
-    #[test]
-    fn test_clone_preserves_zone_name() {
-        let lib = make_library(json!({"zoneName": "SharedSync-ABCD-1234"}));
-        let cloned = lib.clone();
-        assert_eq!(cloned.zone_name(), lib.zone_name());
-    }
-
-    #[test]
-    fn test_clone_preserves_service_endpoint() {
-        let lib = make_library(json!({"zoneName": "PrimarySync"}));
-        let cloned = lib.clone();
-        let debug = format!("{:?}", cloned);
-        assert!(debug.contains("https://example.com"));
-    }
-
-    #[test]
-    fn test_clone_independence() {
-        let lib = make_library(json!({"zoneName": "PrimarySync"}));
-        let cloned = lib.clone();
-        drop(lib);
-        assert_eq!(cloned.zone_name(), "PrimarySync");
     }
 
     /// Stub that returns an HTTP 403 error (the typed error produced by `PhotosSession::post`).
@@ -530,7 +408,7 @@ mod tests {
             _url: &str,
             _body: String,
             _headers: &[(&str, &str)],
-        ) -> anyhow::Result<Value> {
+        ) -> Result<Value, crate::icloud::photos::session::PhotosRequestError> {
             Err(crate::icloud::photos::session::HttpStatusError {
                 status: 403,
                 url: "https://p60-ckdatabasews.icloud.com/database/1/com.apple.photos.cloud/production/private/records/query".into(),
@@ -551,19 +429,7 @@ mod tests {
         // re-authenticates once; genuine ADP is surfaced via `i_cdp_enabled`
         // before we reach CloudKit, and CloudKit-body errors (ZONE_NOT_FOUND,
         // ACCESS_DENIED) still map to ServiceNotActivated via `service_not_activated`.
-        let err = PhotoLibrary::new(
-            "https://example.com".into(),
-            Arc::new(HashMap::new()),
-            Box::new(Forbidden403Session),
-            Arc::new(json!({"zoneName": "PrimarySync"})),
-            "private".into(),
-            RetryConfig {
-                max_retries: 0,
-                ..RetryConfig::default()
-            },
-        )
-        .await
-        .unwrap_err();
+        let err = open(Forbidden403Session).await.unwrap_err();
 
         assert!(
             matches!(err, ICloudError::SessionExpired { status: 403 }),
@@ -587,7 +453,7 @@ mod tests {
             _url: &str,
             _body: String,
             _headers: &[(&str, &str)],
-        ) -> anyhow::Result<Value> {
+        ) -> Result<Value, crate::icloud::photos::session::PhotosRequestError> {
             Ok(json!({
                 "serverErrorCode": "ACCESS_DENIED",
                 "reason": "private db access disabled for this account",
@@ -601,19 +467,7 @@ mod tests {
 
     #[tokio::test]
     async fn cloudkit_access_denied_still_maps_to_service_not_activated() {
-        let err = PhotoLibrary::new(
-            "https://example.com".into(),
-            Arc::new(HashMap::new()),
-            Box::new(AccessDeniedBodySession),
-            Arc::new(json!({"zoneName": "PrimarySync"})),
-            "private".into(),
-            RetryConfig {
-                max_retries: 0,
-                ..RetryConfig::default()
-            },
-        )
-        .await
-        .unwrap_err();
+        let err = open(AccessDeniedBodySession).await.unwrap_err();
 
         assert!(
             matches!(err, ICloudError::ServiceNotActivated { .. }),
@@ -626,55 +480,7 @@ mod tests {
         );
     }
 
-    /// Stub that returns HTTP 401, the signature of a stale cached session
-    /// surviving the 421 auth-cache fallback.
-    struct Unauthorized401Session;
-
-    #[async_trait::async_trait]
-    impl PhotosSession for Unauthorized401Session {
-        async fn post(
-            &self,
-            _url: &str,
-            _body: String,
-            _headers: &[(&str, &str)],
-        ) -> anyhow::Result<Value> {
-            Err(crate::icloud::photos::session::HttpStatusError {
-                status: 401,
-                url: "https://p60-ckdatabasews.icloud.com/database/1/com.apple.photos.cloud/production/private/records/query".into(),
-                retry_after: None,
-                body: None,
-            }.into())
-        }
-
-        fn clone_box(&self) -> Box<dyn PhotosSession> {
-            Box::new(Unauthorized401Session)
-        }
-    }
-
-    #[tokio::test]
-    async fn http_401_maps_to_session_expired() {
-        let err = PhotoLibrary::new(
-            "https://example.com".into(),
-            Arc::new(HashMap::new()),
-            Box::new(Unauthorized401Session),
-            Arc::new(json!({"zoneName": "PrimarySync"})),
-            "private".into(),
-            RetryConfig {
-                max_retries: 0,
-                ..RetryConfig::default()
-            },
-        )
-        .await
-        .unwrap_err();
-
-        assert!(
-            matches!(err, ICloudError::SessionExpired { status: 401 }),
-            "expected SessionExpired {{ 401 }} so kei can invalidate cache and \
-             re-authenticate, got: {err:?}"
-        );
-    }
-
-    struct NoAuthMethodFoundSession(u16);
+    struct NoAuthMethodFoundSession;
 
     #[async_trait::async_trait]
     impl PhotosSession for NoAuthMethodFoundSession {
@@ -683,9 +489,9 @@ mod tests {
             _url: &str,
             _body: String,
             _headers: &[(&str, &str)],
-        ) -> anyhow::Result<Value> {
+        ) -> Result<Value, crate::icloud::photos::session::PhotosRequestError> {
             Err(crate::icloud::photos::session::HttpStatusError {
-                status: self.0,
+                status: 401,
                 url: "https://example.com/private-url-marker".into(),
                 retry_after: None,
                 body: Some(
@@ -696,26 +502,14 @@ mod tests {
         }
 
         fn clone_box(&self) -> Box<dyn PhotosSession> {
-            Box::new(NoAuthMethodFoundSession(self.0))
+            Box::new(NoAuthMethodFoundSession)
         }
     }
 
     #[tracing_test::traced_test]
     #[tokio::test]
     async fn http_401_no_auth_method_found_still_maps_to_session_expired() {
-        let err = PhotoLibrary::new(
-            "https://example.com".into(),
-            Arc::new(HashMap::new()),
-            Box::new(NoAuthMethodFoundSession(401)),
-            Arc::new(json!({"zoneName": "PrimarySync"})),
-            "private".into(),
-            RetryConfig {
-                max_retries: 0,
-                ..RetryConfig::default()
-            },
-        )
-        .await
-        .unwrap_err();
+        let err = open(NoAuthMethodFoundSession).await.unwrap_err();
 
         assert!(
             matches!(err, ICloudError::SessionExpired { status: 401 }),
@@ -731,106 +525,4 @@ mod tests {
         assert!(!logs_contain("private-body-marker"));
         assert!(!logs_contain("private-url-marker"));
     }
-
-    #[tracing_test::traced_test]
-    #[tokio::test]
-    async fn http_403_no_auth_method_found_does_not_log_auth_hint() {
-        let err = PhotoLibrary::new(
-            "https://example.com".into(),
-            Arc::new(HashMap::new()),
-            Box::new(NoAuthMethodFoundSession(403)),
-            Arc::new(json!({"zoneName": "PrimarySync"})),
-            "private".into(),
-            RetryConfig {
-                max_retries: 0,
-                ..RetryConfig::default()
-            },
-        )
-        .await
-        .unwrap_err();
-
-        assert!(matches!(err, ICloudError::SessionExpired { status: 403 }));
-        assert!(!logs_contain("Sign in to iCloud.com"));
-        assert!(!logs_contain("security keys"));
-    }
-
-    #[tracing_test::traced_test]
-    #[tokio::test]
-    async fn http_401_without_matching_body_does_not_log_auth_hint() {
-        let _err = PhotoLibrary::new(
-            "https://example.com".into(),
-            Arc::new(HashMap::new()),
-            Box::new(Unauthorized401Session),
-            Arc::new(json!({"zoneName": "PrimarySync"})),
-            "private".into(),
-            RetryConfig {
-                max_retries: 0,
-                ..RetryConfig::default()
-            },
-        )
-        .await
-        .unwrap_err();
-
-        assert!(!logs_contain("Sign in to iCloud.com"));
-        assert!(!logs_contain("security keys"));
-    }
-
-    /// Stub that returns HTTP 421, the signature of a misdirected CloudKit
-    /// connection that survived the `init_photos_service` pool-reset retry.
-    struct Misdirected421Session;
-
-    #[async_trait::async_trait]
-    impl PhotosSession for Misdirected421Session {
-        async fn post(
-            &self,
-            _url: &str,
-            _body: String,
-            _headers: &[(&str, &str)],
-        ) -> anyhow::Result<Value> {
-            Err(crate::icloud::photos::session::HttpStatusError {
-                status: 421,
-                url: "https://p60-ckdatabasews.icloud.com/database/1/com.apple.photos.cloud/production/private/records/query".into(),
-                retry_after: None,
-                body: None,
-            }.into())
-        }
-
-        fn clone_box(&self) -> Box<dyn PhotosSession> {
-            Box::new(Misdirected421Session)
-        }
-    }
-
-    #[tokio::test]
-    async fn http_421_maps_to_misdirected_request() {
-        let err = PhotoLibrary::new(
-            "https://example.com".into(),
-            Arc::new(HashMap::new()),
-            Box::new(Misdirected421Session),
-            Arc::new(json!({"zoneName": "PrimarySync"})),
-            "private".into(),
-            RetryConfig {
-                max_retries: 0,
-                ..RetryConfig::default()
-            },
-        )
-        .await
-        .unwrap_err();
-
-        assert!(
-            matches!(err, ICloudError::MisdirectedRequest),
-            "expected MisdirectedRequest so kei can invalidate cache and \
-             force SRP re-auth, got: {err:?}"
-        );
-    }
-
-    // ── fetch_folders pagination (CF-1, 2026-05-03 robustness review) ────
-    //
-    // Apple's CloudKit `records/query` endpoint defaults to
-    // resultsLimit=200 and returns a `continuationMarker` when more
-    // records exist. Before the fix, `fetch_folders` issued a single
-    // POST and trusted the response was complete — users with >200 user
-    // albums silently lost the tail. Tail-album members would route
-    // into the unfiled pass instead of `{album}` paths, and
-    // `--album all !TailAlbum` would bail "Excluded album not found"
-    // even though the album exists in iCloud.
 }

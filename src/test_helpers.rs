@@ -5,17 +5,27 @@
 
 pub(crate) mod allocation;
 
-use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use crate::icloud::photos::session::PhotosSession;
+/// A temporary data folder for a test's sync state: under
+/// `KEI_TEST_STATE_ROOT` when it is set, otherwise in the temp folder. The
+/// unverified storage tier (scripts/ci/storage-matrix.sh) sets it so the
+/// state stays on a local disk while the temp folder, and so the download
+/// folder, is on the volume under test: kei does not support its data
+/// directory on a network share.
+pub(crate) fn state_dir() -> tempfile::TempDir {
+    match std::env::var_os("KEI_TEST_STATE_ROOT") {
+        Some(root) => tempfile::tempdir_in(root).unwrap(),
+        None => tempfile::tempdir().unwrap(),
+    }
+}
 
 /// A previous-engine state file at `path`: the released v0.24 schema with
 /// its account header bound to `owner`, as `kei migrate-state` leaves it.
-pub(crate) fn legacy_state_db(path: &Path, owner: &crate::state::db::account::AccountOwner) {
+pub(crate) fn legacy_state_db(path: &Path, owner: &crate::account::AccountOwner) {
     owned_state_db(
         path,
         owner,
@@ -24,7 +34,7 @@ pub(crate) fn legacy_state_db(path: &Path, owner: &crate::state::db::account::Ac
 }
 
 /// An owned, empty database with the schema v0.30.0-beta.3 created.
-pub(crate) fn beta3_state_db(path: &Path, owner: &crate::state::db::account::AccountOwner) {
+pub(crate) fn beta3_state_db(path: &Path, owner: &crate::account::AccountOwner) {
     owned_state_db(
         path,
         owner,
@@ -32,7 +42,7 @@ pub(crate) fn beta3_state_db(path: &Path, owner: &crate::state::db::account::Acc
     );
 }
 
-fn owned_state_db(path: &Path, owner: &crate::state::db::account::AccountOwner, schema: &str) {
+fn owned_state_db(path: &Path, owner: &crate::account::AccountOwner, schema: &str) {
     let conn = rusqlite::Connection::open(path).unwrap();
     conn.execute_batch(schema).unwrap();
     conn.execute_batch(
@@ -62,12 +72,69 @@ pub(crate) fn keeps_spellings_apart(dir: &Path, a: &str, b: &str) -> bool {
         .create_new(true)
         .open(&probe)
         .unwrap();
-    let apart = !dir.join(b).exists();
+    // Creating `b` asks the storage itself. A lookup can be answered from a
+    // cache: an SMB client remembers that `b` was missing a moment ago.
+    let apart = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dir.join(b))
+    {
+        Ok(_) => {
+            std::fs::remove_file(dir.join(b)).unwrap();
+            true
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
+        Err(error) => panic!("could not probe {b:?} in {}: {error}", dir.display()),
+    };
     std::fs::remove_file(&probe).unwrap();
     if !apart {
         eprintln!("{} folds {a:?} and {b:?} into one name", dir.display());
     }
     apart
+}
+
+/// Make `link` a link to the folder `target`: a symlink on Unix, a
+/// junction on Windows. A junction needs no administrator rights, unlike a
+/// Windows symlink, and is the link a user there is most likely to make.
+pub(crate) fn link_folder(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        let output = std::process::Command::new("cmd")
+            .arg("/C")
+            .arg("mklink")
+            .arg("/J")
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "mklink /J {} {} failed: {}{}",
+            link.display(),
+            target.display(),
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    assert!(
+        std::fs::symlink_metadata(link)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "{} is not a link",
+        link.display()
+    );
+}
+
+/// Remove a link [`link_folder`] made, leaving its target as it is.
+pub(crate) fn remove_folder_link(link: &Path) {
+    // Windows removes a junction as a folder, Unix a symlink as a file.
+    #[cfg(windows)]
+    std::fs::remove_dir(link).unwrap();
+    #[cfg(not(windows))]
+    std::fs::remove_file(link).unwrap();
 }
 
 /// A Unix socket listening at `path`. A socket address holds at most 108
@@ -314,198 +381,6 @@ impl tracing::field::Visit for FieldVisitor {
     }
 }
 
-// ── PhotoAsset builder ──────────────────────────────────────────────
-
-// ── CloudKit/Photos response flow builder ───────────────────────────
-
-/// Small builder for the queued CloudKit responses used by `MockPhotosSession`.
-///
-/// This intentionally only covers the response shapes current tests repeat:
-/// album-count batches, `/records/query` pages, `/changes/database` pages,
-/// `/changes/zone` pages, and queued transport errors. It is not a fake
-/// CloudKit implementation.
-pub struct MockPhotosFlow {
-    session: MockPhotosSession,
-}
-
-impl MockPhotosFlow {
-    pub fn new() -> Self {
-        Self {
-            session: MockPhotosSession::new(),
-        }
-    }
-
-    pub fn album_count(mut self, count: u64) -> Self {
-        self.session = self.session.ok(json!({
-            "batch": [{"records": [{"fields": {"itemCount": {"value": count}}}]}]
-        }));
-        self
-    }
-
-    pub fn changes_database(
-        mut self,
-        sync_token: &str,
-        changed_zones: &[(&str, &str)],
-        more_coming: bool,
-    ) -> Self {
-        let zones: Vec<Value> = changed_zones
-            .iter()
-            .map(|(zone_name, zone_sync_token)| {
-                json!({
-                    "zoneID": {"zoneName": zone_name, "ownerRecordName": "_defaultOwner"},
-                    "syncToken": zone_sync_token,
-                })
-            })
-            .collect();
-        self.session = self.session.ok(json!({
-            "syncToken": sync_token,
-            "moreComing": more_coming,
-            "zones": zones,
-        }));
-        self
-    }
-
-    pub fn error(mut self, message: &str) -> Self {
-        self.session = self.session.err(message);
-        self
-    }
-
-    pub fn build(self) -> MockPhotosSession {
-        self.session
-    }
-}
-
-impl Default for MockPhotosFlow {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-// ── Mock PhotosSession ──────────────────────────────────────────────
-
-/// Recorded call to `MockPhotosSession::post()`.
-#[derive(Debug, Clone)]
-pub struct RecordedCall {
-    pub url: String,
-    pub _body: String,
-}
-
-/// Response action for a single `post()` call.
-pub enum MockResponse {
-    /// Return `Ok(value)`.
-    Ok(Value),
-    /// Return `Err(...)`.
-    Err(String),
-}
-
-/// A configurable mock `PhotosSession` that supports:
-/// - Sequenced responses (success or error per call)
-/// - Call recording for assertion
-/// - Fallback to empty `{"records": []}` when the queue is exhausted
-///
-/// ```ignore
-/// let mock = MockPhotosSession::new()
-///     .ok(json!({"records": [...]}))
-///     .err("simulated failure")
-///     .ok(json!({"records": []}));
-/// ```
-pub struct MockPhotosSession {
-    responses: Mutex<VecDeque<MockResponse>>,
-    calls: Mutex<Vec<RecordedCall>>,
-}
-
-impl MockPhotosSession {
-    pub fn new() -> Self {
-        Self {
-            responses: Mutex::new(VecDeque::new()),
-            calls: Mutex::new(Vec::new()),
-        }
-    }
-
-    /// Queue a successful response.
-    pub fn ok(self, value: Value) -> Self {
-        self.responses
-            .lock()
-            .expect("poisoned")
-            .push_back(MockResponse::Ok(value));
-        self
-    }
-
-    /// Queue an error response.
-    pub fn err(self, message: &str) -> Self {
-        self.responses
-            .lock()
-            .expect("poisoned")
-            .push_back(MockResponse::Err(message.to_string()));
-        self
-    }
-
-    /// Return all recorded calls for assertion.
-    pub fn recorded_calls(&self) -> Vec<RecordedCall> {
-        self.calls.lock().expect("poisoned").clone()
-    }
-
-    /// Return the number of calls made.
-    pub fn call_count(&self) -> usize {
-        self.calls.lock().expect("poisoned").len()
-    }
-}
-
-#[async_trait::async_trait]
-impl PhotosSession for MockPhotosSession {
-    async fn post(
-        &self,
-        url: &str,
-        body: String,
-        _headers: &[(&str, &str)],
-    ) -> anyhow::Result<Value> {
-        self.calls.lock().expect("poisoned").push(RecordedCall {
-            url: url.to_string(),
-            _body: body,
-        });
-
-        let response = {
-            let mut responses = self.responses.lock().expect("poisoned");
-            if url.contains("/internal/records/query/batch") {
-                match responses.front() {
-                    Some(MockResponse::Ok(value)) if value.get("batch").is_some() => {
-                        responses.pop_front()
-                    }
-                    Some(MockResponse::Err(_)) => responses.pop_front(),
-                    _ => None,
-                }
-            } else {
-                responses.pop_front()
-            }
-        };
-
-        match response {
-            Some(MockResponse::Ok(v)) => Ok(v),
-            Some(MockResponse::Err(msg)) => Err(anyhow::anyhow!("{msg}")),
-            None if url.contains("/internal/records/query/batch") => Ok(json!({
-                "batch": [{"records": [{"fields": {"itemCount": {"value": 0}}}]}]
-            })),
-            None => Ok(json!({"records": []})),
-        }
-    }
-
-    fn clone_box(&self) -> Box<dyn PhotosSession> {
-        let remaining: Vec<MockResponse> = {
-            let queue = self.responses.lock().expect("poisoned");
-            queue
-                .iter()
-                .map(|r| match r {
-                    MockResponse::Ok(v) => MockResponse::Ok(v.clone()),
-                    MockResponse::Err(msg) => MockResponse::Err(msg.clone()),
-                })
-                .collect()
-        };
-        let mut new = MockPhotosSession::new();
-        *new.responses.get_mut().unwrap() = remaining.into();
-        Box::new(new)
-    }
-}
-
 // ── Source EXIF GPS fixtures ────────────────────────────────────────
 
 /// Facts that `exif_with_source_gps` yields once read and composed.
@@ -739,77 +614,5 @@ pub(crate) fn process_death_point(point: &str) {
     std::fs::rename(root.join("ready.tmp"), root.join("ready")).unwrap();
     loop {
         std::thread::park();
-    }
-}
-
-// A path-scoped, one-shot seam for the retained-source proof boundary. Other
-// parallel fixtures cannot consume it, and the guard removes unused hooks.
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn mock_session_records_calls_and_sequences_responses() {
-        let mock = MockPhotosSession::new()
-            .ok(json!({"records": [{"id": 1}]}))
-            .err("server error");
-
-        assert_eq!(mock.call_count(), 0);
-
-        let r1 = mock
-            .post("https://example.com/query", "{}".to_owned(), &[])
-            .await;
-        assert!(r1.is_ok());
-        assert_eq!(mock.call_count(), 1);
-
-        let r2 = mock
-            .post("https://example.com/changes", "{}".to_owned(), &[])
-            .await;
-        assert!(r2.is_err());
-        assert_eq!(mock.call_count(), 2);
-
-        // Exhausted queue falls back to empty records
-        let r3 = mock
-            .post("https://example.com/extra", "{}".to_owned(), &[])
-            .await;
-        assert_eq!(r3.unwrap(), json!({"records": []}));
-
-        let calls = mock.recorded_calls();
-        assert_eq!(calls.len(), 3);
-        assert_eq!(calls[0].url, "https://example.com/query");
-        assert_eq!(calls[1].url, "https://example.com/changes");
-    }
-
-    #[tokio::test]
-    async fn mock_photos_flow_queues_common_cloudkit_shapes() {
-        let mock = MockPhotosFlow::new()
-            .album_count(7)
-            .changes_database("db-token", &[("PrimarySync", "zone-token")], true)
-            .error("transport failure")
-            .build();
-
-        let count = mock
-            .post("https://example.com/count", "{}".to_owned(), &[])
-            .await
-            .expect("count response");
-        assert_eq!(
-            count["batch"][0]["records"][0]["fields"]["itemCount"]["value"],
-            7
-        );
-
-        let changes = mock
-            .post("https://example.com/changes/database", "{}".to_owned(), &[])
-            .await
-            .expect("changes database response");
-        assert_eq!(changes["syncToken"], "db-token");
-        assert_eq!(changes["zones"][0]["zoneID"]["zoneName"], "PrimarySync");
-        assert_eq!(changes["zones"][0]["syncToken"], "zone-token");
-        assert!(changes["moreComing"].as_bool().unwrap_or(false));
-
-        let err = mock
-            .post("https://example.com/fail", "{}".to_owned(), &[])
-            .await
-            .expect_err("queued transport error");
-        assert!(err.to_string().contains("transport failure"));
     }
 }

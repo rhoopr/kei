@@ -1,14 +1,13 @@
 use tempfile::TempDir;
 
 use super::super::fingerprint::{fingerprint_file, fingerprint_regular_file_blocking};
-use super::super::publication::publish_part_to_final;
+use super::super::publication::publish_path_to_final;
 #[cfg(windows)]
 use super::finish_windows_repair_exchange_blocking;
 #[cfg(windows)]
 use super::repair_backup_path;
 use super::{
-    FinalPublication, classify_conditional_publish_error,
-    publish_file_if_unchanged_at_mtime_blocking, restore_repair_target_if_unchanged_with,
+    FinalPublication, classify_conditional_publish_error, restore_repair_target_if_unchanged_with,
 };
 
 fn local_copy_with_mtime(
@@ -43,7 +42,7 @@ async fn local_policy_publication_rejects_byte_races() {
     let fingerprint = fingerprint_file(&target).await.unwrap();
     std::fs::write(&target, b"other bytes").unwrap();
     set_mtime(&target, modified);
-    let error = publish_part_to_final(
+    let error = publish_path_to_final(
         &part,
         &target,
         FinalPublication::ReplaceLocal {
@@ -58,31 +57,6 @@ async fn local_policy_publication_rejects_byte_races() {
     assert_eq!(
         std::fs::metadata(&target).unwrap().modified().unwrap(),
         modified
-    );
-    assert_eq!(std::fs::read(&part).unwrap(), b"cloud bytes");
-}
-
-#[test]
-fn mtime_bound_publication_rejects_mtime_races() {
-    let dir = TempDir::new().unwrap();
-    let (target, part, modified) = local_copy_with_mtime(&dir);
-    let fingerprint = fingerprint_regular_file_blocking(&target).unwrap();
-    let replacement = fingerprint_regular_file_blocking(&part).unwrap();
-    let touched = modified + std::time::Duration::from_secs(60);
-    set_mtime(&target, touched);
-    let error = publish_file_if_unchanged_at_mtime_blocking(
-        &part,
-        &target,
-        fingerprint,
-        replacement,
-        modified,
-    )
-    .unwrap_err();
-    assert!(classify_conditional_publish_error(&error).target_changed);
-    assert_eq!(std::fs::read(&target).unwrap(), b"local bytes");
-    assert_eq!(
-        std::fs::metadata(&target).unwrap().modified().unwrap(),
-        touched
     );
     assert_eq!(std::fs::read(&part).unwrap(), b"cloud bytes");
 }
@@ -186,32 +160,28 @@ fn windows_long_path_replacement_retains_backup_and_guarded_restore() {
     std::fs::write(&part, b"verified replacement").unwrap();
     let original = fingerprint_regular_file_blocking(&final_path).unwrap();
     let replacement = fingerprint_regular_file_blocking(&part).unwrap();
-    let backup = exchange_repair_files_blocking(&part, &final_path, original).unwrap();
+    let entries = super::Entries::open(&part, &final_path).unwrap();
+    let backup = exchange_repair_files_blocking(&entries, original).unwrap();
     assert_eq!(std::fs::read(&backup).unwrap(), b"owned previous bytes");
     assert_eq!(std::fs::read(&final_path).unwrap(), b"verified replacement");
     assert!(!part.exists());
     // A late writer must survive while the previous bytes remain in the backup.
     std::fs::write(&final_path, b"late foreign writer").unwrap();
-    assert!(
-        !restore_repair_target_if_unchanged_blocking(&part, &final_path, &backup, replacement)
-            .unwrap()
-    );
+    assert!(!restore_repair_target_if_unchanged_blocking(&entries, &backup, replacement).unwrap());
     assert_eq!(std::fs::read(&final_path).unwrap(), b"late foreign writer");
     assert_eq!(std::fs::read(&backup).unwrap(), b"owned previous bytes");
     assert!(!part.exists());
     // Restoring the exact installed bytes permits the owner's guarded rollback.
     std::fs::write(&final_path, b"verified replacement").unwrap();
-    assert!(
-        restore_repair_target_if_unchanged_blocking(&part, &final_path, &backup, replacement)
-            .unwrap()
-    );
+    assert!(restore_repair_target_if_unchanged_blocking(&entries, &backup, replacement).unwrap());
     assert_eq!(std::fs::read(&final_path).unwrap(), b"owned previous bytes");
     assert_eq!(std::fs::read(&part).unwrap(), b"verified replacement");
     assert!(!backup.exists());
 }
 
-/// A backup an earlier run left is kept, and the next free name is used,
-/// so a leftover no longer blocks every later replacement of the file.
+/// A backup an earlier run left is kept, and the second name is used, so one
+/// leftover does not block every later replacement of the file. With both
+/// names taken, the error names the files.
 #[cfg(windows)]
 #[test]
 fn a_leftover_repair_backup_is_kept_and_the_next_name_is_used() {
@@ -225,9 +195,138 @@ fn a_leftover_repair_backup_is_kept_and_the_next_name_is_used() {
     std::fs::write(&first, b"left by an earlier run").unwrap();
     let mut second = first.clone().into_os_string();
     second.push("-1");
-    assert_eq!(
-        repair_backup_path(&part).unwrap(),
-        std::path::PathBuf::from(second)
-    );
+    let second = std::path::PathBuf::from(second);
+    assert_eq!(repair_backup_path(&part).unwrap(), second);
     assert_eq!(std::fs::read(&first).unwrap(), b"left by an earlier run");
+
+    std::fs::write(&second, b"left by another run").unwrap();
+    let error = repair_backup_path(&part).unwrap_err().to_string();
+    for path in [&first, &second] {
+        assert!(error.contains(&path.display().to_string()), "{error}");
+    }
+}
+
+/// A download's replacement never leaves the copy it displaces at the
+/// download's staging name, where a later download of the same version
+/// resumes. A copy a stopped run left at the swap name with bytes this
+/// replacement is between is cleared; anything else there stops it.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn a_replaced_download_never_leaves_the_old_copy_at_its_staging_name() {
+    use super::swap_path;
+
+    let dir = TempDir::new().unwrap();
+    let target = dir.path().join("copy.jpg");
+    let part = dir.path().join("copy.kei-tmp");
+    let swap = swap_path(&part);
+    assert_eq!(swap, dir.path().join("copy.swap.kei-tmp"));
+
+    let replace = |old: &'static [u8], new: &'static [u8], left: Option<&'static [u8]>| {
+        std::fs::write(&target, old).unwrap();
+        std::fs::write(&part, new).unwrap();
+        if let Some(left) = left {
+            std::fs::write(&swap, left).unwrap();
+        }
+        let fingerprint = fingerprint_regular_file_blocking(&target).unwrap();
+        let replacement = fingerprint_regular_file_blocking(&part).unwrap();
+        publish_path_to_final(
+            &part,
+            &target,
+            FinalPublication::ReplaceLocal {
+                fingerprint,
+                replacement,
+            },
+        )
+    };
+
+    // No leftover, the old copy left over, and the new copy left over.
+    for left in [None, Some(&b"old"[..]), Some(&b"new"[..])] {
+        assert_eq!(
+            replace(b"old", b"new", left).await.unwrap(),
+            super::super::publication::PublicationOutcome::Installed
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        assert!(!part.exists(), "nothing is left at the staging name");
+        assert!(!swap.exists());
+    }
+
+    // Bytes kei cannot place stay, and the copy is not replaced.
+    let error = replace(b"old", b"new", Some(b"user")).await.unwrap_err();
+    assert!(format!("{error:#}").contains("is in the way"), "{error:#}");
+    assert!(
+        classify_conditional_publish_error(&error)
+            .retained_paths
+            .contains(&part)
+    );
+    assert_eq!(std::fs::read(&target).unwrap(), b"old");
+    assert_eq!(std::fs::read(&part).unwrap(), b"new");
+    assert_eq!(std::fs::read(&swap).unwrap(), b"user");
+}
+
+/// The cleanup after a stopped replacement finds the old copy at the swap
+/// name.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_displaced_copy_at_the_swap_name_is_a_cleanup_candidate() {
+    let dir = TempDir::new().unwrap();
+    let copy = dir.path().join("IMG_0001.JPG");
+    let part = super::super::staging::staging_path(&copy, b"v2", ".kei-tmp").unwrap();
+    let swap = super::swap_path(&part);
+    std::fs::write(&swap, b"old").unwrap();
+    assert_eq!(
+        super::super::staging::displaced_candidates(&copy, ".kei-tmp").unwrap(),
+        [swap]
+    );
+}
+
+/// A read-only sidecar is replaced like any other file: only media copies
+/// are kept for being read-only, and their callers check that.
+#[cfg(unix)]
+#[test]
+fn a_read_only_sidecar_is_still_replaced() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new().unwrap();
+    let (target, part, _) = local_copy_with_mtime(&dir);
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o444)).unwrap();
+    super::replace_file_if_unchanged_blocking(
+        &part,
+        &target,
+        fingerprint_regular_file_blocking(&target).unwrap(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"cloud bytes");
+    assert!(!part.exists());
+}
+
+/// After a replacement that did not happen, the new file goes back to its
+/// staging name. It stays when something took that name, and so does a file
+/// with other bytes at the swap name.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_new_file_left_at_the_swap_name_goes_back_and_replaces_nothing() {
+    use crate::fs_util::ConfinedPath;
+
+    let dir = TempDir::new().unwrap();
+    let part = dir.path().join("copy.kei-tmp");
+    let swap = super::swap_path(&part);
+    std::fs::write(&swap, b"new").unwrap();
+    let replacement = fingerprint_regular_file_blocking(&swap).unwrap();
+    let staged = ConfinedPath::in_folder(&swap).unwrap();
+    let part_entry = staged.sibling(&part).unwrap();
+
+    super::unstage(&staged, &part_entry, replacement);
+    assert_eq!(std::fs::read(&part).unwrap(), b"new");
+    assert!(!swap.exists());
+
+    std::fs::write(&swap, b"new").unwrap();
+    std::fs::write(&part, b"other").unwrap();
+    super::unstage(&staged, &part_entry, replacement);
+    assert_eq!(std::fs::read(&swap).unwrap(), b"new");
+    assert_eq!(std::fs::read(&part).unwrap(), b"other");
+
+    std::fs::write(&swap, b"user").unwrap();
+    super::unstage(&staged, &part_entry, replacement);
+    assert_eq!(std::fs::read(&swap).unwrap(), b"user");
 }

@@ -20,24 +20,6 @@ def needs(**results: str) -> dict:
     return {job: {"result": results.get(job, "success")} for job in nightly.JOBS}
 
 
-APT_STEP = "Run bash scripts/ci/apt-install.sh libdbus-1-dev libimage-exiftool-perl"
-
-
-def run_job(name: str, conclusion: str = "success", *failed_steps: str) -> dict:
-    """One job of a run as GitHub lists it, with the steps that failed."""
-    steps = [{"name": "Set up job", "conclusion": "success"}]
-    steps += [{"name": step, "conclusion": "failure"} for step in failed_steps]
-    return {"name": name, "conclusion": conclusion, "steps": steps}
-
-
-def run_jobs(**failed: tuple[str, ...]) -> list[dict]:
-    """A run's jobs: every gated job passed unless its failed steps are given."""
-    return [
-        run_job(name, "failure", *failed[key]) if key in failed else run_job(name)
-        for key, name in nightly.JOBS.items()
-    ] + [run_job("result", "failure"), run_job("notify")]
-
-
 def issue(
     number: int,
     *,
@@ -59,65 +41,31 @@ def issue(
     }
 
 
-def legacy_body(message: str, url: str) -> str:
-    """Incident body written before findings were recorded, such as #999."""
-    return f"{nightly.MARKER}\n{message}\n\n{url}\n\n{nightly.FOOTER}"
-
-
-def run_url(run_id: int, attempt: int = 1) -> str:
-    base = f"https://github.com/{REPO}/actions/runs/{run_id}"
-    return base if attempt == 1 else f"{base}/attempts/{attempt}"
+def incident_body(run_id: int, attempt: int = 1) -> str:
+    """The body of an incident that recorded one failed run."""
+    return nightly.incident_body(nightly.report_finding(REPO, str(run_id), str(attempt), "failure", {}))
 
 
 class FakeGitHub:
     """Stateful stand-in for the GitHub REST calls that nightly.py makes."""
 
-    def __init__(
-        self,
-        *,
-        issues: tuple[dict, ...] = (),
-        labels: tuple[str, ...] = nightly.INCIDENT_LABELS,
-        page_size: int = 100,
-        jobs: list[dict] | None = None,
-        rerun_fails: bool = False,
-    ):
+    def __init__(self, *, issues: tuple[dict, ...] = (), page_size: int = 100):
         self.issues = list(issues)
-        self.jobs = jobs
-        self.rerun_fails = rerun_fails
-        self.reruns = []
-        self.labels = [{"name": name} for name in labels]
         self.page_size = page_size
         self.reads = []
 
     def check_output(self, command):
         path = command[command.index("--slurp") + 1]
         self.reads.append(path)
-        if re.fullmatch(rf"repos/{REPO}/actions/runs/\d+/attempts/\d+/jobs\?per_page=100", path):
-            if self.jobs is None:
-                raise nightly.subprocess.CalledProcessError(1, command)
-            return json.dumps([{"total_count": len(self.jobs), "jobs": self.jobs}]).encode()
-        if path == f"repos/{REPO}/issues?state=all&per_page=100":
-            items = self.issues
-        elif path == f"repos/{REPO}/labels?per_page=100":
-            items = self.labels
-        else:
+        if path != f"repos/{REPO}/issues?state=all&per_page=100":
             raise AssertionError(f"unexpected read: {path}")
         pages = [
-            items[index : index + self.page_size]
-            for index in range(0, len(items), self.page_size)
+            self.issues[index : index + self.page_size]
+            for index in range(0, len(self.issues), self.page_size)
         ] or [[]]
         return json.dumps(pages).encode()
 
     def api(self, path: str, *, method: str | None = None, **fields):
-        rerun = re.fullmatch(rf"repos/{REPO}/actions/runs/(\d+)/rerun-failed-jobs", path)
-        if rerun and method == "POST":
-            if self.rerun_fails:
-                raise nightly.subprocess.CalledProcessError(1, ["gh", "api", path])
-            self.reruns.append(rerun.group(1))
-            return {}
-        if path == f"repos/{REPO}/labels":
-            self.labels.append({"name": fields["name"]})
-            return {}
         if path == f"repos/{REPO}/issues":
             number = max((item["number"] for item in self.issues), default=0) + 1
             self.issues.append(
@@ -129,17 +77,13 @@ class FakeGitHub:
                 )
             )
             return {"number": number}
-        match = re.fullmatch(rf"repos/{REPO}/issues/(\d+)(?:/(comments|labels))?", path)
+        match = re.fullmatch(rf"repos/{REPO}/issues/(\d+)(?:/(comments))?", path)
         if not match:
             raise AssertionError(f"unexpected write: {method} {path}")
         target = next(item for item in self.issues if item["number"] == int(match.group(1)))
         if match.group(2) == "comments":
             target["comments"].append(fields["body"])
-        elif match.group(2) == "labels":
-            target["labels"] += [{"name": label} for label in fields["labels"]]
         else:
-            if "type" in fields:
-                fields = {**fields, "type": {"name": fields["type"]}}
             target.update(fields)
         return target
 
@@ -171,7 +115,6 @@ class NightlyCase(unittest.TestCase):
             jobs = needs(fuzz="failure") if result == "failure" else needs()
         env = {"GITHUB_REPOSITORY": REPO, "GITHUB_REF": "refs/heads/main", "RESULT": result,
                "GITHUB_RUN_ID": run_id, "GITHUB_RUN_ATTEMPT": attempt,
-               "NIGHTLY_RUN_ID": run_id, "NIGHTLY_RUN_ATTEMPT": attempt,
                "NEEDS": jobs if isinstance(jobs, str) else json.dumps(jobs)}
         with (
             patch.dict(os.environ, env),
@@ -207,8 +150,8 @@ class ReportTests(NightlyCase):
                 self.assertIn("Nightly qualification: cancelled.", body)
                 self.assertIn("- run 39125943231 attempt 1\n", body)
 
-    def test_only_the_report_and_retry_commands_and_main_are_accepted(self):
-        for argv in ((), ("health",), ("report", "extra"), ("retry", "extra")):
+    def test_only_the_report_command_and_main_are_accepted(self):
+        for argv in ((), ("health",), ("report", "extra")):
             with self.subTest(argv=argv), self.assertRaises(ValueError):
                 self.report(FakeGitHub(), argv=argv)
         with patch.dict(os.environ, {"GITHUB_REPOSITORY": REPO, "GITHUB_REF": "refs/heads/feature"}), \
@@ -227,7 +170,7 @@ class ReportTests(NightlyCase):
             with self.subTest(job=job):
                 self.assertRegex(workflow, rf"(?m)^  {job}:\n(?:    .*\n)*?    name: {re.escape(name)}$")
 
-    def test_findings_are_read_from_records_and_legacy_urls(self):
+    def test_findings_are_read_from_records(self):
         body = (
             f"{nightly.RECORDS_HEADER}\n- run 39125943231 attempt 2\n"
             "- run 39168454114 attempt 1: Seeded fuzzing\n"
@@ -236,14 +179,6 @@ class ReportTests(NightlyCase):
         self.assertEqual(
             nightly.findings_in(body),
             {"run 39125943231 attempt 2", "run 39168454114 attempt 1"},
-        )
-        self.assertEqual(
-            nightly.findings_in(legacy_body("failed", run_url(39125943231))),
-            {"run 39125943231 attempt 1"},
-        )
-        self.assertEqual(
-            nightly.findings_in(legacy_body("failed", run_url(39125943231, attempt=3))),
-            {"run 39125943231 attempt 3"},
         )
         self.assertEqual(nightly.findings_in(f"{nightly.MARKER}\nno findings yet\n"), set())
 
@@ -261,18 +196,6 @@ class ReportTests(NightlyCase):
             "-f", "labels[]=@infra", "-f", "labels[]=@test", "-f", "labels[]=nightly fail",
         ])
 
-    @patch.object(nightly, "api")
-    @patch.object(nightly.subprocess, "check_output")
-    def test_nightly_label_is_created_only_when_absent(self, output, api):
-        output.return_value = b'[[{"name":"@infra"}], [{"name":"nightly fail"}]]'
-        nightly.ensure_nightly_label("example/repo")
-        api.assert_not_called()
-        output.return_value = b'[[{"name":"@infra"}]]'
-        nightly.ensure_nightly_label("example/repo")
-        api.assert_called_once_with("repos/example/repo/labels", name="nightly fail",
-                                   color="B60205", description="Nightly qualification failed")
-
-
 class IncidentTests(NightlyCase):
     def test_close_acknowledges_the_same_failed_run(self):
         github = FakeGitHub()
@@ -289,7 +212,7 @@ class IncidentTests(NightlyCase):
         closed = issue(
             999,
             state="closed",
-            body=legacy_body("Nightly qualification: failure.", run_url(39125943231)),
+            body=incident_body(39125943231),
             labels=nightly.INCIDENT_LABELS,
         )
         github = FakeGitHub(issues=(closed,))
@@ -323,11 +246,11 @@ class IncidentTests(NightlyCase):
         self.assertEqual(self.report(github, run_id="39125943233"), 1)
         self.assertEqual(json.dumps(github.issues), snapshot)
 
-    def test_legacy_incident_dedups_without_backfill(self):
+    def test_a_closed_incident_on_a_later_page_acknowledges_its_run(self):
         closed = issue(
             999,
             state="closed",
-            body=legacy_body("Nightly qualification: failure.", run_url(39125943231)),
+            body=incident_body(39125943231),
             labels=nightly.INCIDENT_LABELS,
         )
         github = FakeGitHub(issues=(issue(998, body="unrelated"), closed), page_size=1)
@@ -340,7 +263,7 @@ class IncidentTests(NightlyCase):
         closed = issue(
             999,
             state="closed",
-            body=legacy_body("Nightly qualification: failure.", run_url(39125943231)),
+            body=incident_body(39125943231),
             labels=nightly.INCIDENT_LABELS,
         )
         github = FakeGitHub(issues=(closed,))
@@ -370,7 +293,7 @@ class IncidentTests(NightlyCase):
     def test_untrusted_marker_issues_are_ignored(self):
         spoofed = issue(
             1,
-            body=legacy_body("fake", run_url(39125943231)),
+            body=incident_body(39125943231),
             author={"login": "someone"},
         )
         github = FakeGitHub(issues=(spoofed,))
@@ -385,138 +308,12 @@ class IncidentTests(NightlyCase):
         self.assertEqual(spoofed["comments"], [])
         self.assertEqual(spoofed["labels"], [])
 
-    def test_new_incident_has_bug_type_and_no_bug_label(self):
+    def test_new_incident_has_bug_type_and_the_incident_labels(self):
         github = FakeGitHub()
         self.assertEqual(self.report(github), 1)
         incident = github.open_incidents()[0]
         self.assertEqual(incident["type"], {"name": nightly.INCIDENT_TYPE})
-        self.assertNotIn("bug", [label["name"] for label in incident["labels"]])
-
-    def test_existing_incident_gets_bug_type_once(self):
-        github = FakeGitHub()
-        self.assertEqual(self.report(github), 1)
-        incident = github.open_incidents()[0]
-        incident["type"] = None
-        self.assertEqual(self.report(github), 1)
-        self.assertEqual(incident["type"], {"name": nightly.INCIDENT_TYPE})
-        snapshot = json.dumps(github.issues)
-        self.assertEqual(self.report(github), 1)
-        self.assertEqual(json.dumps(github.issues), snapshot)
-
-    def test_existing_incident_gets_only_missing_labels(self):
-        github = FakeGitHub(labels=("@infra", "@test"))
-        self.assertEqual(self.report(github), 1)
-        incident = github.open_incidents()[0]
-        incident["labels"] = [{"name": "@infra"}, {"name": "priority:high"}]
-        body = incident["body"]
-        self.assertEqual(self.report(github), 1)
-        self.assertEqual(
-            [label["name"] for label in incident["labels"]],
-            ["@infra", "priority:high", "@test", "nightly fail"],
-        )
-        self.assertIn("nightly fail", [label["name"] for label in github.labels])
-        self.assertEqual(incident["body"], body)
-        self.assertEqual(incident["comments"], [])
-
-
-class SetupFailureTests(NightlyCase):
-    def test_only_runner_setup_steps_count_as_setup(self):
-        for step in ("Set up job", "Run actions/checkout@d23441a", "Post Run Swatinem/rust-cache@e18b497",
-                     "Run actions/cache/save@abc", APT_STEP):
-            with self.subTest(step=step):
-                self.assertTrue(nightly.is_setup_step(step))
-        for step in ("Run optimized library tests", "Run python3 scripts/ci/nightly_evidence.py optimized",
-                     "Run sudo apt-get update && sudo apt-get install -y libdbus-1-dev", "Complete job"):
-            with self.subTest(step=step):
-                self.assertFalse(nightly.is_setup_step(step))
-
-    def test_a_job_counts_only_when_every_failed_entry_failed_in_setup(self):
-        storage = nightly.JOBS["storage"]
-        cases = [
-            ([run_job(f"{storage} (ext4)", "failure", APT_STEP)], {"storage": APT_STEP}),
-            ([run_job(f"{storage} (ext4)", "failure", APT_STEP),
-              run_job(f"{storage} (xfs)", "failure", "Verified filesystems")], {}),
-            ([run_job(f"{storage} (ext4)", "failure", APT_STEP),
-              run_job(f"{storage} (xfs)", "failure")], {}),
-            ([run_job(storage, "failure", APT_STEP, "Verified filesystems")], {}),
-        ]
-        for jobs, expected in cases:
-            with self.subTest(jobs=jobs):
-                self.assertEqual(nightly.setup_failures(jobs), expected)
-
-    def test_retry_needs_setup_only_failures_and_every_gated_job(self):
-        self.assertTrue(nightly.retry_eligible(run_jobs(optimized=(APT_STEP,))))
-        self.assertFalse(nightly.retry_eligible(run_jobs()))
-        self.assertFalse(nightly.retry_eligible(run_jobs(optimized=(APT_STEP,), fuzz=("Fuzz every registered target",))))
-        self.assertFalse(nightly.retry_eligible(run_jobs(optimized=())))
-        self.assertFalse(nightly.retry_eligible(run_jobs(optimized=(APT_STEP,))[1:]))
-        cancelled = run_jobs(optimized=(APT_STEP,))
-        cancelled[0]["conclusion"] = "cancelled"
-        self.assertFalse(nightly.retry_eligible(cancelled))
-
-    def test_first_attempt_setup_failure_waits_for_the_retry(self):
-        github = FakeGitHub(jobs=run_jobs(optimized=(APT_STEP,)))
-        self.assertEqual(self.report(github, jobs=needs(optimized="failure")), 1)
-        self.assertEqual(github.issues, [])
-
-    def test_retried_setup_failure_names_the_step(self):
-        github = FakeGitHub(jobs=run_jobs(optimized=(APT_STEP,)))
-        self.assertEqual(self.report(github, attempt="2", jobs=needs(optimized="failure")), 1)
-        body = github.open_incidents()[0]["body"]
-        self.assertIn(f"Nightly qualification failed: Optimized library tests (runner setup: {APT_STEP}).", body)
-        self.assertIn(f"- run 39125943231 attempt 2: Optimized library tests (runner setup: {APT_STEP})\n", body)
-
-    def test_setup_failure_beside_a_test_failure_is_reported_at_once(self):
-        github = FakeGitHub(jobs=run_jobs(optimized=(APT_STEP,), fuzz=("Fuzz every registered target",)))
-        self.assertEqual(self.report(github, jobs=needs(fuzz="failure", optimized="failure")), 1)
-        body = github.open_incidents()[0]["body"]
-        self.assertIn(f"failed: Seeded fuzzing, Optimized library tests (runner setup: {APT_STEP}).", body)
-
-    def test_failure_is_reported_when_jobs_cannot_be_listed(self):
-        github = FakeGitHub(jobs=None)
-        self.assertEqual(self.report(github, jobs=needs(optimized="failure")), 1)
-        self.assertIn("Nightly qualification failed: Optimized library tests.", github.open_incidents()[0]["body"])
-
-    def test_retry_reruns_a_first_attempt_that_failed_in_setup(self):
-        github = FakeGitHub(jobs=run_jobs(optimized=(APT_STEP,)))
-        self.assertEqual(self.report(github, argv=("retry",)), 0)
-        self.assertEqual(github.reruns, ["39125943231"])
-        self.assertEqual(github.issues, [])
-
-    def test_retry_leaves_other_failures_and_later_attempts(self):
-        for jobs, attempt in ((run_jobs(fuzz=("Fuzz every registered target",)), "1"),
-                              (run_jobs(optimized=(APT_STEP,)), "2")):
-            github = FakeGitHub(jobs=jobs)
-            with self.subTest(attempt=attempt):
-                self.assertEqual(self.report(github, attempt=attempt, argv=("retry",)), 0)
-                self.assertEqual(github.reruns, [])
-                self.assertEqual(github.issues, [])
-
-    def test_retry_reports_when_the_rerun_is_refused(self):
-        github = FakeGitHub(jobs=run_jobs(optimized=(APT_STEP,)), rerun_fails=True)
-        self.assertEqual(self.report(github, argv=("retry",)), 1)
-        body = github.open_incidents()[0]["body"]
-        self.assertIn("failed in runner setup and could not be re-run: Optimized library tests", body)
-        self.assertIn("- run 39125943231 attempt 1: Optimized library tests (runner setup: ", body)
-
-    def test_retry_reports_when_jobs_cannot_be_listed(self):
-        github = FakeGitHub(jobs=None)
-        self.assertEqual(self.report(github, argv=("retry",)), 1)
-        self.assertEqual(github.reruns, [])
-        self.assertEqual(len(github.open_incidents()), 1)
-        self.assertIn("- run 39125943231 attempt 1\n", github.open_incidents()[0]["body"])
-
-    def test_retry_workflow_follows_nightly(self):
-        nightly_name = re.search(r"(?m)^name: (.+)$", WORKFLOW.read_text()).group(1)
-        retry = (WORKFLOW.parent / "nightly-retry.yml").read_text()
-        self.assertIn(f"  workflow_run:\n    workflows: [{nightly_name}]\n    types: [completed]\n", retry)
-        self.assertIn("github.event.workflow_run.conclusion == 'failure'", retry)
-        self.assertIn("github.event.workflow_run.run_attempt == 1", retry)
-        self.assertIn("github.event.workflow_run.head_branch == 'main'", retry)
-        self.assertIn("NIGHTLY_RUN_ID: ${{ github.event.workflow_run.id }}", retry)
-        self.assertIn("run: python3 scripts/ci/nightly.py retry", retry)
-        self.assertNotIn("concurrency:", retry)
-        self.assertIn("actions: read\n", WORKFLOW.read_text())
+        self.assertEqual([label["name"] for label in incident["labels"]], list(nightly.INCIDENT_LABELS))
 
 
 if __name__ == "__main__":

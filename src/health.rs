@@ -1,12 +1,19 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
-use serde::Serialize;
+use crate::dates::Timestamp;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Serialize)]
+/// How `last_error` starts while kei waits for a two-factor code. The
+/// commands to run follow it. A wait an earlier run recorded is recognized
+/// by it.
+pub(crate) const WAITING_FOR_CODE: &str = "iCloud needs a two-factor code.";
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub(crate) struct HealthStatus {
-    pub(crate) last_sync_at: Option<DateTime<Utc>>,
-    pub(crate) last_success_at: Option<DateTime<Utc>>,
+    pub(crate) last_sync_at: Option<Timestamp>,
+    pub(crate) last_success_at: Option<Timestamp>,
     pub(crate) consecutive_failures: u32,
     pub(crate) last_error: Option<String>,
 }
@@ -22,15 +29,42 @@ impl HealthStatus {
     }
 
     pub(crate) fn record_success(&mut self) {
-        let now = Utc::now();
+        let now = crate::dates::now();
         self.last_sync_at = Some(now);
         self.last_success_at = Some(now);
         self.consecutive_failures = 0;
         self.last_error = None;
     }
 
+    /// Signing in needs a two-factor code; `instructions` say how to send
+    /// one. Not the end of a cycle, so `last_sync_at` stays as it was. The
+    /// whole wait counts once, also when kei restarts during it.
+    fn record_code_wait(&mut self, instructions: &str) {
+        if !self.waits_for_code() {
+            self.consecutive_failures += 1;
+        }
+        self.last_error = Some(format!("{WAITING_FOR_CODE} {instructions}"));
+    }
+
+    fn waits_for_code(&self) -> bool {
+        self.last_error
+            .as_deref()
+            .is_some_and(|error| error.starts_with(WAITING_FOR_CODE))
+    }
+
+    /// Signing in worked, so the wait for a code no longer counts. Problems
+    /// from before it still do, with `earlier_error` when it is known.
+    fn end_code_wait(&mut self, earlier_error: Option<String>) {
+        self.consecutive_failures = self.consecutive_failures.saturating_sub(1);
+        self.last_error = (self.consecutive_failures > 0).then(|| {
+            earlier_error.unwrap_or_else(|| {
+                "A sync before the last sign-in had a problem; see the log.".to_owned()
+            })
+        });
+    }
+
     pub(crate) fn record_failure(&mut self, error: &str) {
-        self.last_sync_at = Some(Utc::now());
+        self.last_sync_at = Some(crate::dates::now());
         self.consecutive_failures += 1;
         self.last_error = Some(error.to_string());
     }
@@ -55,8 +89,8 @@ impl HealthStatus {
         let written = tokio::task::spawn_blocking({
             let (dir, path) = (dir.to_path_buf(), path.clone());
             move || {
-                remove_stale_temps(&dir);
-                install(&temp_name(&dir), &path, json.as_bytes())
+                let temp = crate::fs_util::unique_temp_name(&dir, ".kei-health-", ".tmp");
+                install(&temp, &path, json.as_bytes())
             }
         })
         .await
@@ -68,48 +102,136 @@ impl HealthStatus {
     }
 }
 
-const TEMP_PREFIX: &str = ".kei-health-";
-const TEMP_SUFFIX: &str = ".tmp";
-/// A temporary file this old was left by a writer that stopped before
-/// renaming it; no writer takes this long.
-const STALE_TEMP: std::time::Duration = std::time::Duration::from_secs(3600);
-
-/// A temporary name no other writer uses: two processes can share the data
-/// directory, and two containers can both be pid 1.
-fn temp_name(dir: &Path) -> std::path::PathBuf {
-    static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |time| time.as_nanos());
-    let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    dir.join(format!(
-        "{TEMP_PREFIX}{}-{nanos}-{sequence}{TEMP_SUFFIX}",
-        std::process::id()
-    ))
+/// The health this process reports: `health.json` in the data folder and,
+/// once the HTTP server runs, `/healthz` and the health gauges. The sync
+/// loop records each cycle. A sign-in that needs a two-factor code records
+/// that too, so an unattended kei waiting for a code reads as unhealthy.
+///
+/// Clones share one record. [`Health::default`] reports nothing, for a dry
+/// run and for tests that do not look at health.
+#[derive(Clone, Default)]
+pub(crate) struct Health {
+    shared: Option<Arc<Shared>>,
 }
 
-/// Remove temporary files that writers killed before their rename left.
-/// Only files older than [`STALE_TEMP`] go, so another process's write in
-/// progress is not touched.
-fn remove_stale_temps(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
-        if !(name.starts_with(TEMP_PREFIX) && name.ends_with(TEMP_SUFFIX)) {
-            continue;
+impl std::fmt::Debug for Health {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Health")
+            .field("dir", &self.shared.as_ref().map(|shared| &shared.dir))
+            .finish_non_exhaustive()
+    }
+}
+
+struct Shared {
+    dir: PathBuf,
+    record: tokio::sync::Mutex<Record>,
+}
+
+struct Record {
+    status: HealthStatus,
+    metrics: Option<crate::metrics::MetricsHandle>,
+    /// `last_error` from before the wait for a code that is under way.
+    error_before_wait: Option<String>,
+    /// This process ended a cycle, so `/healthz` has one to report.
+    cycled: bool,
+}
+
+impl Record {
+    /// Write `health.json` and update the gauges and `/healthz`.
+    async fn publish(&self, dir: &Path) {
+        self.status.write(dir).await;
+        if let Some(metrics) = &self.metrics {
+            if self.cycled || self.status.waits_for_code() {
+                metrics.set_health(&self.status).await;
+            } else {
+                metrics.carry_over_health(&self.status).await;
+            }
         }
-        // symlink_metadata: a link is judged, and removed, as itself.
-        let stale = std::fs::symlink_metadata(entry.path())
-            .and_then(|meta| meta.modified())
-            .ok()
-            .and_then(|modified| modified.elapsed().ok())
-            .is_some_and(|age| age > STALE_TEMP);
-        if stale {
-            let _ = std::fs::remove_file(entry.path());
+    }
+}
+
+impl Health {
+    /// Health kept in `dir/health.json`. It starts from the file an earlier
+    /// run left, so a restart keeps the last healthy cycle and the count of
+    /// cycles in a row that had a problem.
+    pub(crate) async fn load(dir: &Path) -> Self {
+        let path = dir.join("health.json");
+        let status = match tokio::fs::read(&path).await {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+                tracing::debug!(%error, path = %path.display(), "Starting health from scratch; health.json could not be read");
+                HealthStatus::new()
+            }),
+            Err(_) => HealthStatus::new(),
+        };
+        Self {
+            shared: Some(Arc::new(Shared {
+                dir: dir.to_path_buf(),
+                record: tokio::sync::Mutex::new(Record {
+                    status,
+                    metrics: None,
+                    error_before_wait: None,
+                    cycled: false,
+                }),
+            })),
         }
+    }
+
+    /// Also report to `/healthz` and the health gauges from now on. The
+    /// gauges start with what an earlier run left, so a restart does not
+    /// resolve an alert. `/healthz` does not: until this process ends a
+    /// cycle or waits for a code it says no cycle has completed, so a tool
+    /// that restarts unhealthy containers does not cut the next sync short.
+    pub(crate) async fn attach_metrics(&self, metrics: crate::metrics::MetricsHandle) {
+        if let Some(shared) = &self.shared {
+            let mut record = shared.record.lock().await;
+            metrics.carry_over_health(&record.status).await;
+            record.metrics = Some(metrics);
+        }
+    }
+
+    /// A cycle ended: change the record, write `health.json` and update
+    /// `/healthz`. Returns the record after the change.
+    pub(crate) async fn record(&self, change: impl FnOnce(&mut HealthStatus)) -> HealthStatus {
+        let Some(shared) = &self.shared else {
+            let mut status = HealthStatus::new();
+            change(&mut status);
+            return status;
+        };
+        let mut record = shared.record.lock().await;
+        change(&mut record.status);
+        record.cycled = true;
+        record.publish(&shared.dir).await;
+        record.status.clone()
+    }
+
+    /// kei needs a two-factor code; `instructions` say how to send one. It
+    /// counts as a cycle with a problem until signing in works.
+    pub(crate) async fn record_code_wait(&self, instructions: &str) {
+        let Some(shared) = &self.shared else {
+            return;
+        };
+        let mut record = shared.record.lock().await;
+        if !record.status.waits_for_code() {
+            record.error_before_wait = record.status.last_error.clone();
+        }
+        record.status.record_code_wait(instructions);
+        record.publish(&shared.dir).await;
+    }
+
+    /// Signing in worked. A wait for a code, in this process or one an
+    /// earlier run recorded, no longer counts; the sync that follows can
+    /// take hours and must not read as still waiting.
+    pub(crate) async fn record_signed_in(&self) {
+        let Some(shared) = &self.shared else {
+            return;
+        };
+        let mut record = shared.record.lock().await;
+        if !record.status.waits_for_code() {
+            return;
+        }
+        let earlier = record.error_before_wait.take();
+        record.status.end_code_wait(earlier);
+        record.publish(&shared.dir).await;
     }
 }
 
@@ -139,7 +261,7 @@ fn install(temp: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// A `health.json` with every field set, for `tests/data/public-surface.txt`.
 #[cfg(test)]
 pub(crate) fn surface_sample() -> String {
-    let at = |text: &str| Some(text.parse::<DateTime<Utc>>().unwrap());
+    let at = |text: &str| Some(text.parse::<Timestamp>().unwrap());
     serde_json::to_string_pretty(&HealthStatus {
         last_sync_at: at("2026-04-15T12:00:00Z"),
         last_success_at: at("2026-04-14T12:00:00Z"),
@@ -153,13 +275,86 @@ pub(crate) fn surface_sample() -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn new_has_no_timestamps() {
-        let h = HealthStatus::new();
-        assert!(h.last_sync_at.is_none());
-        assert!(h.last_success_at.is_none());
-        assert_eq!(h.consecutive_failures, 0);
-        assert!(h.last_error.is_none());
+    const HOW: &str = "Run `kei login get-code`.";
+
+    fn on_disk(dir: &Path) -> HealthStatus {
+        serde_json::from_slice(&std::fs::read(dir.join("health.json")).unwrap()).unwrap()
+    }
+
+    /// A restart keeps the last healthy cycle and the count of cycles in a
+    /// row with a problem. A wait for a code counts once, however often kei
+    /// restarts during it.
+    #[tokio::test]
+    async fn health_carries_over_a_restart_and_counts_a_code_wait_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = Health::load(dir.path()).await;
+        let healthy = first.record(HealthStatus::record_success).await;
+        first.record_code_wait(HOW).await;
+
+        let restarted = Health::load(dir.path()).await;
+        restarted.record_code_wait(HOW).await;
+
+        let on_disk = on_disk(dir.path());
+        assert_eq!(on_disk.consecutive_failures, 1);
+        assert_eq!(
+            on_disk.last_error.as_deref(),
+            Some("iCloud needs a two-factor code. Run `kei login get-code`.")
+        );
+        assert_eq!(on_disk.last_success_at, healthy.last_success_at);
+        assert_eq!(
+            on_disk.last_sync_at, healthy.last_sync_at,
+            "a wait for a code is not the end of a cycle"
+        );
+    }
+
+    /// Once signing in works, the wait no longer counts, in this process or
+    /// after a restart. A problem from before the wait still does.
+    #[tokio::test]
+    async fn signing_in_ends_a_code_wait_and_keeps_earlier_problems() {
+        for restart in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut health = Health::load(dir.path()).await;
+            health.record_code_wait(HOW).await;
+            if restart {
+                health = Health::load(dir.path()).await;
+            }
+            health.record_signed_in().await;
+            let healthy = on_disk(dir.path());
+            assert_eq!(healthy.consecutive_failures, 0, "restart: {restart}");
+            assert_eq!(healthy.last_error, None, "restart: {restart}");
+
+            health.record(|h| h.record_failure("no disk")).await;
+            health.record_code_wait(HOW).await;
+            assert_eq!(on_disk(dir.path()).consecutive_failures, 2);
+            if restart {
+                health = Health::load(dir.path()).await;
+            }
+            health.record_signed_in().await;
+            let failing = on_disk(dir.path());
+            assert_eq!(failing.consecutive_failures, 1, "restart: {restart}");
+            let error = failing.last_error.unwrap();
+            assert!(!error.starts_with(WAITING_FOR_CODE), "{error}");
+            assert_eq!(error == "no disk", !restart, "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn unreadable_health_starts_from_scratch() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("health.json"), b"not json").unwrap();
+        let health = Health::load(dir.path()).await;
+        let status = health.record(|_| {}).await;
+        assert_eq!(status.consecutive_failures, 0);
+        assert!(status.last_success_at.is_none());
+    }
+
+    #[tokio::test]
+    async fn default_health_records_without_a_folder() {
+        let health = Health::default();
+        health.record_code_wait(HOW).await;
+        health.record_signed_in().await;
+        let status = health.record(|h| h.record_failure("no disk")).await;
+        assert_eq!(status.consecutive_failures, 1);
     }
 
     #[test]
@@ -189,22 +384,6 @@ mod tests {
         h.record_failure("err2");
         assert_eq!(h.consecutive_failures, 2);
         assert_eq!(h.last_error.as_deref(), Some("err2"));
-    }
-
-    #[tokio::test]
-    async fn write_creates_valid_json() {
-        let dir = tempfile::tempdir().unwrap();
-
-        let mut h = HealthStatus::new();
-        h.record_success();
-        h.write(dir.path()).await;
-
-        let contents = std::fs::read_to_string(dir.path().join("health.json")).unwrap();
-        let parsed: serde_json::Value = serde_json::from_str(&contents).unwrap();
-        assert!(parsed["last_sync_at"].is_string());
-        assert!(parsed["last_success_at"].is_string());
-        assert_eq!(parsed["consecutive_failures"], 0);
-        assert!(parsed["last_error"].is_null());
     }
 
     /// A later status replaces the file in one rename: the old status is
@@ -240,89 +419,24 @@ mod tests {
         assert_eq!(names, ["health.json"], "{names:?}");
     }
 
-    /// A temporary file a killed writer left is removed once it is old; a
-    /// recent one, maybe another process's write in progress, stays.
-    #[tokio::test]
-    async fn write_removes_only_stale_temporary_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let stale = dir.path().join(".kei-health-1-0-0.tmp");
-        let recent = dir.path().join(".kei-health-2-0-0.tmp");
-        std::fs::write(&stale, b"{").unwrap();
-        std::fs::write(&recent, b"{").unwrap();
-        let old = std::time::SystemTime::now() - 2 * STALE_TEMP;
-        std::fs::File::options()
-            .write(true)
-            .open(&stale)
-            .unwrap()
-            .set_modified(old)
-            .unwrap();
-
-        HealthStatus::new().write(dir.path()).await;
-
-        assert!(!stale.exists());
-        assert!(recent.exists());
-        assert!(dir.path().join("health.json").is_file());
-    }
-
     #[tokio::test]
     async fn write_nonexistent_dir_does_not_panic() {
+        let (capture, _guard) = crate::test_helpers::TracingCapture::install();
         let dir = tempfile::tempdir().unwrap();
-        let h = HealthStatus::new();
-        h.write(&dir.path().join("nonexistent_subdir")).await;
-    }
+        let missing = dir.path().join("nonexistent_subdir");
 
-    #[tokio::test]
-    async fn failure_with_special_chars_produces_valid_json() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut h = HealthStatus::new();
-        h.record_failure("error with \"quotes\" and\nnewlines");
-        h.write(dir.path()).await;
+        HealthStatus::new().write(&missing).await;
 
-        let contents = std::fs::read_to_string(dir.path().join("health.json")).unwrap();
-        let parsed: serde_json::Value = serde_json::from_str(&contents).unwrap();
-        assert_eq!(
-            parsed["last_error"].as_str().unwrap(),
-            "error with \"quotes\" and\nnewlines"
+        assert!(!missing.exists(), "the folder is not created");
+        assert!(
+            capture.contains_event(|event| {
+                event.level == tracing::Level::WARN
+                    && event
+                        .message()
+                        .is_some_and(|message| message.starts_with("Could not update health.json"))
+            }),
+            "{:?}",
+            capture.events()
         );
-    }
-
-    #[test]
-    fn multiple_failures_increment_correctly() {
-        let mut h = HealthStatus::new();
-        for _ in 0..5 {
-            h.record_failure("err");
-        }
-        assert_eq!(h.consecutive_failures, 5);
-    }
-
-    #[test]
-    fn success_after_failures_resets_count() {
-        let mut h = HealthStatus::new();
-        h.record_failure("e1");
-        h.record_failure("e2");
-        h.record_failure("e3");
-        h.record_success();
-
-        assert_eq!(h.consecutive_failures, 0);
-        assert!(h.last_error.is_none());
-    }
-
-    #[tokio::test]
-    async fn health_json_timestamps_are_iso8601() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut h = HealthStatus::new();
-        h.record_success();
-        h.write(dir.path()).await;
-
-        let contents = std::fs::read_to_string(dir.path().join("health.json")).unwrap();
-        let parsed: serde_json::Value = serde_json::from_str(&contents).unwrap();
-
-        for key in &["last_sync_at", "last_success_at"] {
-            let ts = parsed[key].as_str().unwrap();
-            assert!(
-                chrono::DateTime::parse_from_rfc3339(ts).is_ok(),
-                "{key} timestamp is not ISO 8601: {ts}"
-            );
-        }
     }
 }

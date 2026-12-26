@@ -44,7 +44,7 @@ pub(crate) async fn core_state(
     let location =
         crate::sync_core::access::Location::resolve(&cookie_dir, &username, domain.as_str())
             .await?;
-    let owner = crate::state::db::account::AccountOwner::configured(&username, domain.as_str());
+    let owner = crate::account::AccountOwner::configured(&username, domain.as_str());
     let directory = download_directory(toml);
     let lock = crate::sync_core::access::AccountLock {
         cookie_dir: &cookie_dir,
@@ -90,13 +90,9 @@ pub(crate) const LISTING_CAP: usize = 200;
 /// Print the standard "... and N more" tail when a listing was capped.
 /// No-op when `total <= shown`. Callers decide whether to emit a leading
 /// blank line based on their surrounding section structure.
-#[allow(
-    clippy::print_stdout,
-    reason = "CLI subcommand output; callers already opt into print_stdout at their module level"
-)]
 pub(crate) fn print_truncation_tail(total: usize, shown: usize) {
     if total > shown {
-        println!(
+        crate::output::println!(
             "... and {} more (listing capped at {LISTING_CAP})",
             total - shown
         );

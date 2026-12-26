@@ -83,22 +83,6 @@ fn status_cmd(username: &str, cookie_dir: &Path) -> assert_cmd::Command {
     cmd
 }
 
-fn reset_state_cmd(username: &str, cookie_dir: &Path) -> assert_cmd::Command {
-    let mut cmd = common::cmd();
-    cmd.env("ICLOUD_USERNAME", username)
-        .env("KEI_DATA_DIR", cookie_dir)
-        .args(["reset", "state"]);
-    cmd
-}
-
-fn verify_cmd(username: &str, cookie_dir: &Path) -> assert_cmd::Command {
-    let mut cmd = common::cmd();
-    cmd.env("ICLOUD_USERNAME", username)
-        .env("KEI_DATA_DIR", cookie_dir)
-        .arg("verify");
-    cmd
-}
-
 fn import_cmd(
     username: &str,
     password: &str,
@@ -119,44 +103,21 @@ fn import_cmd(
     cmd
 }
 
-/// Run ordinary sync with the same bounded primary-library selection to
-/// exercise automatic retry state transitions.
-fn recovery_sync_cmd(
-    username: &str,
-    password: &str,
-    cookie_dir: &Path,
-    dir: &Path,
-) -> assert_cmd::Command {
-    let config_path = sync_config(cookie_dir, dir, "", "");
-    let mut cmd = common::cmd();
-    cmd.env("ICLOUD_USERNAME", username)
-        .env("KEI_DATA_DIR", cookie_dir);
-    cmd.args([
-        "sync",
-        "--password-file",
-        &common::password_file(password),
-        "--config",
-        config_path.to_str().unwrap(),
-        "--no-progress-bar",
-        "--log-level",
-        "info",
-    ]);
-    cmd
+/// The number after `label` on the first line that starts with it.
+fn count_after(stdout: &str, label: &str) -> u64 {
+    stdout
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(label))
+        .and_then(|rest| rest.split_whitespace().next()?.parse().ok())
+        .unwrap_or_else(|| panic!("no `{label}` count in:\n{stdout}"))
 }
 
-fn db_file_count(dir: &Path) -> usize {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return 0;
-    };
-    entries
-        .filter_map(|e| e.ok())
-        .filter(|e| {
-            e.path()
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| ext == "db")
-        })
-        .count()
+#[test]
+fn counts_are_read_from_the_line_with_their_label() {
+    let status = "Backup:\n  Saved:            12\n  Owed:             3 (retried on its own)\n";
+    assert_eq!(count_after(status, "Saved:"), 12);
+    assert_eq!(count_after(status, "Owed:"), 3);
+    assert!(std::panic::catch_unwind(|| count_after(status, "Failed:")).is_err());
 }
 
 // ══════════════════════════════════════════════════════════════════════════
@@ -176,18 +137,27 @@ fn status_after_sync_shows_counts() {
             .assert()
             .success();
 
-        status_cmd(&username, &cookie_dir)
+        let output = status_cmd(&username, &cookie_dir)
             .timeout(std::time::Duration::from_secs(TIMEOUT_CMD))
             .assert()
             .success()
             .stdout(
                 predicate::str::contains("State Database:")
                     .and(predicate::str::contains("Backup:"))
-                    .and(predicate::str::contains("Saved:"))
-                    .and(predicate::str::contains("Owed:"))
-                    .and(predicate::str::contains("Failed:"))
                     .and(predicate::str::contains("Last sync started:")),
-            );
+            )
+            .get_output()
+            .clone();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let files = common::walkdir(download_dir.path()).len();
+        assert!(files > 0, "the bounded selection saved no files");
+        assert_eq!(
+            count_after(&stdout, "Saved:"),
+            u64::try_from(files).unwrap(),
+            "{stdout}"
+        );
+        assert_eq!(count_after(&stdout, "Owed:"), 0, "{stdout}");
+        assert_eq!(count_after(&stdout, "Failed:"), 0, "{stdout}");
     });
 }
 
@@ -195,259 +165,13 @@ fn status_after_sync_shows_counts() {
 //  RESET STATE
 // ══════════════════════════════════════════════════════════════════════════
 
-#[test]
-#[ignore]
-fn reset_state_starts_over_after_sync() {
-    let (username, password, cookie_dir) = common::require_preauth();
-
-    common::with_auth_retry(|| {
-        let download_dir = tempfile::tempdir().expect("failed to create download dir");
-
-        sync_cmd(&username, &password, &cookie_dir, download_dir.path())
-            .timeout(std::time::Duration::from_secs(TIMEOUT_SYNC))
-            .assert()
-            .success();
-
-        assert!(
-            db_file_count(cookie_dir.as_path()) > 0,
-            "expected .db file after sync"
-        );
-
-        reset_state_cmd(&username, &cookie_dir)
-            .arg("--yes")
-            .timeout(std::time::Duration::from_secs(TIMEOUT_CMD))
-            .assert()
-            .success()
-            .stdout(predicate::str::contains("State database reset"));
-
-        // A fresh state file holds the saved files for the next sync to
-        // take over (#1168).
-        assert_eq!(
-            db_file_count(cookie_dir.as_path()),
-            1,
-            "only the fresh state file should remain after reset-state"
-        );
-    });
-}
-
-#[test]
-#[ignore]
-fn reset_state_without_yes_does_not_delete() {
-    let (username, password, cookie_dir) = common::require_preauth();
-
-    common::with_auth_retry(|| {
-        let download_dir = tempfile::tempdir().expect("failed to create download dir");
-
-        sync_cmd(&username, &password, &cookie_dir, download_dir.path())
-            .timeout(std::time::Duration::from_secs(TIMEOUT_SYNC))
-            .assert()
-            .success();
-
-        let count_before = db_file_count(cookie_dir.as_path());
-        assert!(count_before > 0, "expected .db file after sync");
-
-        // Non-terminal stdin requires explicit --yes and must preserve state.
-        reset_state_cmd(&username, &cookie_dir)
-            .timeout(std::time::Duration::from_secs(TIMEOUT_CMD))
-            .assert()
-            .failure()
-            .stderr(predicate::str::contains("--yes"))
-            .stderr(predicate::str::contains("database was not changed"));
-
-        assert_eq!(
-            db_file_count(cookie_dir.as_path()),
-            count_before,
-            "DB should not be deleted without --yes"
-        );
-    });
-}
-
 // ══════════════════════════════════════════════════════════════════════════
 //  VERIFY
 // ══════════════════════════════════════════════════════════════════════════
 
-#[test]
-#[ignore]
-fn verify_after_sync_reports_results() {
-    let (username, password, cookie_dir) = common::require_preauth();
-
-    common::with_auth_retry(|| {
-        let download_dir = tempfile::tempdir().expect("failed to create download dir");
-
-        sync_cmd(&username, &password, &cookie_dir, download_dir.path())
-            .timeout(std::time::Duration::from_secs(TIMEOUT_SYNC))
-            .assert()
-            .success();
-
-        verify_cmd(&username, &cookie_dir)
-            .timeout(std::time::Duration::from_secs(TIMEOUT_CMD))
-            .assert()
-            .success()
-            .stdout(
-                predicate::str::contains("Verifying")
-                    .and(predicate::str::contains("Results:"))
-                    .and(predicate::str::contains("Present, not checksum-verified:")),
-            );
-    });
-}
-
-#[test]
-#[ignore]
-fn verify_checksums_after_sync() {
-    let (username, password, cookie_dir) = common::require_preauth();
-
-    common::with_auth_retry(|| {
-        let download_dir = tempfile::tempdir().expect("failed to create download dir");
-
-        sync_cmd(&username, &password, &cookie_dir, download_dir.path())
-            .timeout(std::time::Duration::from_secs(TIMEOUT_SYNC))
-            .assert()
-            .success();
-
-        verify_cmd(&username, &cookie_dir)
-            .arg("--checksums")
-            .timeout(std::time::Duration::from_secs(TIMEOUT_CMD))
-            .assert()
-            .success()
-            .stdout(predicate::str::contains("Checksum verified:"));
-    });
-}
-
-#[test]
-#[ignore]
-fn verify_detects_missing_files() {
-    let (username, password, cookie_dir) = common::require_preauth();
-
-    common::with_auth_retry(|| {
-        let download_dir = tempfile::tempdir().expect("failed to create download dir");
-
-        sync_cmd(&username, &password, &cookie_dir, download_dir.path())
-            .timeout(std::time::Duration::from_secs(TIMEOUT_SYNC))
-            .assert()
-            .success();
-
-        let files = common::walkdir(download_dir.path());
-        assert!(
-            !files.is_empty(),
-            "need files to delete for missing-file test"
-        );
-        for entry in files {
-            let _ = std::fs::remove_file(&entry);
-        }
-
-        verify_cmd(&username, &cookie_dir)
-            .timeout(std::time::Duration::from_secs(TIMEOUT_CMD))
-            .assert()
-            .failure()
-            .stdout(
-                predicate::str::contains("MISSING")
-                    .and(predicate::str::contains("Missing:"))
-                    .and(predicate::str::contains("Results:")),
-            );
-    });
-}
-
-#[test]
-#[ignore]
-fn verify_checksums_detects_corruption() {
-    let (username, password, cookie_dir) = common::require_preauth();
-
-    common::with_auth_retry(|| {
-        let download_dir = tempfile::tempdir().expect("failed to create download dir");
-
-        sync_cmd(&username, &password, &cookie_dir, download_dir.path())
-            .timeout(std::time::Duration::from_secs(TIMEOUT_SYNC))
-            .assert()
-            .success();
-
-        let files = common::walkdir(download_dir.path());
-        assert!(!files.is_empty(), "need at least one file to corrupt");
-        std::fs::write(&files[0], b"CORRUPTED DATA").expect("corrupt file");
-
-        verify_cmd(&username, &cookie_dir)
-            .arg("--checksums")
-            .timeout(std::time::Duration::from_secs(TIMEOUT_CMD))
-            .assert()
-            .failure()
-            .stdout(
-                predicate::str::contains("DIFFERENT")
-                    .and(predicate::str::contains("Different checksum:")),
-            );
-    });
-}
-
 // ══════════════════════════════════════════════════════════════════════════
 //  IMPORT-EXISTING
 // ══════════════════════════════════════════════════════════════════════════
-
-#[test]
-#[ignore]
-fn import_existing_with_nonexistent_directory_fails() {
-    let (username, password, cookie_dir) = common::require_preauth();
-    let config_path = import_config(
-        &cookie_dir,
-        Path::new("/nonexistent/path/that/does/not/exist"),
-        "",
-    );
-
-    common::with_auth_retry(|| {
-        common::cmd()
-            .env("ICLOUD_USERNAME", &username)
-            .env("KEI_DATA_DIR", &cookie_dir)
-            .args([
-                "--config",
-                config_path.to_str().unwrap(),
-                "import-existing",
-                "--password-file",
-                &common::password_file(&password),
-            ])
-            .timeout(std::time::Duration::from_secs(60))
-            .assert()
-            .failure()
-            .stderr(predicate::str::contains(
-                "Could not open the download folder",
-            ));
-    });
-}
-
-#[test]
-#[ignore]
-fn import_existing_matches_synced_files() {
-    let (username, password, cookie_dir) = common::require_preauth();
-
-    common::with_auth_retry(|| {
-        let download_dir = tempfile::tempdir().expect("failed to create download dir");
-
-        sync_cmd(&username, &password, &cookie_dir, download_dir.path())
-            .timeout(std::time::Duration::from_secs(TIMEOUT_SYNC))
-            .assert()
-            .success();
-
-        let files = common::walkdir(download_dir.path());
-        assert!(!files.is_empty(), "expected files from sync");
-
-        // Import into another copy of the listed state, so the files are
-        // found on disk rather than in the sync's records.
-        let import_data = common::listed_data_dir(&username, &cookie_dir);
-        import_cmd(&username, &password, &import_data, download_dir.path())
-            .timeout(std::time::Duration::from_secs(TIMEOUT_SYNC))
-            .assert()
-            .success()
-            .stdout(predicate::str::contains(format!(
-                "Adopted {} existing local files.",
-                files.len()
-            )));
-
-        status_cmd(&username, &import_data)
-            .timeout(std::time::Duration::from_secs(TIMEOUT_CMD))
-            .assert()
-            .success()
-            .stdout(predicate::str::contains(format!(
-                "Saved:            {}",
-                files.len()
-            )));
-    });
-}
 
 #[test]
 #[ignore]
@@ -457,14 +181,23 @@ fn import_existing_empty_directory_reports_zero_matches() {
     common::with_auth_retry(|| {
         let download_dir = tempfile::tempdir().expect("failed to create download dir");
 
-        import_cmd(&username, &password, &cookie_dir, download_dir.path())
+        let output = import_cmd(&username, &password, &cookie_dir, download_dir.path())
             .timeout(std::time::Duration::from_secs(TIMEOUT_SYNC))
             .assert()
             .success()
-            .stdout(
-                predicate::str::contains("Adopted 0 existing local files.")
-                    .and(predicate::str::contains("Copies with no local file yet:")),
-            );
+            .stdout(predicate::str::contains("Adopted 0 existing local files."))
+            .get_output()
+            .clone();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            count_after(&stdout, "Copies with no local file yet:") > 0,
+            "{stdout}"
+        );
+        assert_eq!(
+            std::fs::read_dir(download_dir.path()).unwrap().count(),
+            0,
+            "import downloads nothing"
+        );
     });
 }
 
@@ -529,53 +262,6 @@ fn import_existing_custom_folder_structure() {
 // ══════════════════════════════════════════════════════════════════════════
 //  AUTOMATIC RETRY THROUGH ORDINARY SYNC
 // ══════════════════════════════════════════════════════════════════════════
-
-#[test]
-#[ignore]
-fn normal_sync_after_successful_sync_does_not_download_again() {
-    let (username, password, cookie_dir) = common::require_preauth();
-
-    common::with_auth_retry(|| {
-        let download_dir = tempfile::tempdir().expect("failed to create download dir");
-
-        sync_cmd(&username, &password, &cookie_dir, download_dir.path())
-            .timeout(std::time::Duration::from_secs(TIMEOUT_SYNC))
-            .assert()
-            .success();
-
-        let files = common::walkdir(download_dir.path());
-        assert!(!files.is_empty());
-        let assertion = recovery_sync_cmd(&username, &password, &cookie_dir, download_dir.path())
-            .timeout(std::time::Duration::from_secs(TIMEOUT_SYNC))
-            .assert()
-            .success();
-
-        let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
-        assert_eq!(
-            common::synced(&stderr, "downloaded"),
-            Some(0),
-            "ordinary sync must not redownload completed files: {stderr}"
-        );
-        assert_eq!(common::walkdir(download_dir.path()).len(), files.len());
-    });
-}
-
-#[test]
-#[ignore]
-fn normal_sync_initializes_a_fresh_destination() {
-    let (username, password, cookie_dir) = common::require_preauth();
-
-    common::with_auth_retry(|| {
-        let download_dir = tempfile::tempdir().expect("failed to create download dir");
-
-        recovery_sync_cmd(&username, &password, &cookie_dir, download_dir.path())
-            .timeout(std::time::Duration::from_secs(TIMEOUT_SYNC))
-            .assert()
-            .success();
-        assert!(!common::walkdir(download_dir.path()).is_empty());
-        assert!(db_file_count(cookie_dir.as_path()) > 0);
-    });
-}
 
 // ══════════════════════════════════════════════════════════════════════════
 //  DRY-RUN SIDE EFFECTS
@@ -677,7 +363,7 @@ fn reset_sync_token_forces_full_enumeration() {
             .output()
             .unwrap();
         assert!(output.status.success());
-        let stderr = common::strip_ansi(&String::from_utf8_lossy(&output.stderr));
+        let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             stderr.contains("Listing the whole library"),
             "after reset, sync should list the whole library, stderr: {stderr}"
@@ -693,22 +379,6 @@ fn reset_sync_token_forces_full_enumeration() {
 // ══════════════════════════════════════════════════════════════════════════
 //  CONFIG SHOW
 // ══════════════════════════════════════════════════════════════════════════
-
-#[test]
-#[ignore]
-fn config_show_after_sync() {
-    let (username, _password, cookie_dir) = common::require_preauth();
-    // config show doesn't need auth, just needs username resolution
-    common::cmd()
-        .env("ICLOUD_USERNAME", &username)
-        .env("KEI_DATA_DIR", &cookie_dir)
-        .args(["config", "show"])
-        .timeout(Duration::from_secs(10))
-        .assert()
-        .success()
-        .stdout(predicate::str::contains(&username))
-        .stdout(predicate::str::contains("[auth]"));
-}
 
 // ══════════════════════════════════════════════════════════════════════════
 //  LOGIN

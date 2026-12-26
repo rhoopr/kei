@@ -89,16 +89,19 @@ fn status_reports_backup_counts_and_lists_each_section() {
     )
     .unwrap();
 
-    let out = stdout(&mut kei(
+    let mut cmd = kei(
         dir.path(),
         &["status", "--failed", "--pending", "--downloaded"],
-    ));
+    );
+    let out = stdout(cmd.env("TZ", "XYZ-2"));
     for expected in [
         "Saved:            1",
         "Owed:             1",
         "Failed:           1",
         "Locally modified: 1",
         "PrimarySync: caught up",
+        #[cfg(unix)]
+        "Last sync started:   2023-11-15 00:13:20 +02:00\n",
         "Last sync finished:",
         "incomplete; 1 downloaded, 1 failed",
         "Owed:             1 (retried on its own",
@@ -111,6 +114,10 @@ fn status_reports_backup_counts_and_lists_each_section() {
     ] {
         assert!(out.contains(expected), "missing {expected:?} in:\n{out}");
     }
+    assert!(
+        out.starts_with("Backup record: "),
+        "whether the backup is complete comes first:\n{out}"
+    );
     assert!(
         !out.contains("Metadata:"),
         "no metadata output is enabled:\n{out}"
@@ -315,25 +322,14 @@ fn verify_never_fails_on_locally_modified_copies() {
 /// A copy the selection no longer wants is not part of the backup: whether
 /// its file is still there, removed, unreadable or changed, `kei verify`
 /// passes. Files still on disk are listed so the user can remove them,
-/// except one that is the file of a copy kei keeps: a selected copy in any
-/// state or a locally modified one. A path that differs only by case from
-/// such a copy's is listed where the disk keeps it a separate file, as on
-/// Linux, and not where it is the same file, as on most Mac and Windows
-/// disks (#1229).
+/// except one that may be the file of a copy kei keeps: a selected copy in
+/// any state or a locally modified one. A path that differs only by case from
+/// such a copy's is the same file on most Mac and Windows disks, so it is not
+/// listed on any (#1229).
 #[test]
 fn verify_lists_unselected_copies_and_never_fails_on_them() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    std::fs::write(root.join("probe"), b"").unwrap();
-    let case_sensitive = !root.join("PROBE").exists();
-    std::fs::remove_file(root.join("probe")).unwrap();
-    // A second path for one file: a hard link where the disk keeps the two
-    // spellings apart, and already the same file where it does not.
-    let alias = |path: &str, other: &str| {
-        if case_sensitive {
-            std::fs::hard_link(root.join(path), root.join(other)).unwrap();
-        }
-    };
     let state = core_state(root);
     std::fs::write(root.join("kept.jpg"), b"kept").unwrap();
     add_file(&state, "kept.jpg", "done", Some(&sha256_hex(b"kept")), None);
@@ -348,8 +344,9 @@ fn verify_lists_unselected_copies_and_never_fails_on_them() {
         Some(&sha256_hex(b"dir!")),
         None,
     );
-    // A path that differs only by case from a selected copy's: a separate
-    // file on a case-sensitive disk, that copy's file on any other.
+    // Paths that differ only by case from the path of a copy kei keeps, each
+    // with the same bytes there, since most Mac and Windows disks have one
+    // file for both. First a selected copy's.
     std::fs::write(root.join("SHARED.JPG"), b"mine").unwrap();
     add_file(
         &state,
@@ -358,22 +355,19 @@ fn verify_lists_unselected_copies_and_never_fails_on_them() {
         Some(&sha256_hex(b"mine")),
         None,
     );
-    if case_sensitive {
-        std::fs::write(root.join("shared.jpg"), b"same").unwrap();
-    }
+    std::fs::write(root.join("shared.jpg"), b"mine").unwrap();
     add_file(
         &state,
         "shared.jpg",
         "done",
-        Some(&sha256_hex(b"same")),
+        Some(&sha256_hex(b"mine")),
         None,
     );
-    // One file under two spellings: a selected copy still owed, and a
-    // locally modified copy no longer selected, each with a copy no longer
-    // selected at the other spelling.
+    // Then a selected copy still owed, and a locally modified copy no longer
+    // selected.
     std::fs::write(root.join("owed.jpg"), b"owed").unwrap();
     add_file(&state, "owed.jpg", "pending", None, None);
-    alias("owed.jpg", "OWED.JPG");
+    std::fs::write(root.join("OWED.JPG"), b"owed").unwrap();
     add_file(&state, "OWED.JPG", "done", Some(&sha256_hex(b"owed")), None);
     std::fs::write(root.join("edited.jpg"), b"mine").unwrap();
     add_file(
@@ -383,7 +377,7 @@ fn verify_lists_unselected_copies_and_never_fails_on_them() {
         Some(&sha256_hex(b"kei!")),
         None,
     );
-    alias("edited.jpg", "EDITED.JPG");
+    std::fs::write(root.join("EDITED.JPG"), b"mine").unwrap();
     add_file(
         &state,
         "EDITED.JPG",
@@ -401,11 +395,6 @@ fn verify_lists_unselected_copies_and_never_fails_on_them() {
         )
         .unwrap();
 
-    let (kept_back, listed_names): (usize, &[&str]) = if case_sensitive {
-        (2, &["dup.jpg", "shared.jpg"])
-    } else {
-        (3, &["dup.jpg"])
-    };
     for args in [&["verify"][..], &["verify", "--checksums"]] {
         let out = stdout(&mut kei(root, args));
         assert!(
@@ -413,11 +402,11 @@ fn verify_lists_unselected_copies_and_never_fails_on_them() {
             "{out}"
         );
         assert!(
-            out.contains(&format!(
+            out.contains(
                 "No longer selected:             7 (not part of the backup: 4 still on disk, 1 \
-                 removed, {kept_back} not listed because they are or may be the file of a copy \
-                 kei keeps, 1 unreadable, 1 locally modified, counted on that line)"
-            )),
+                 removed, 3 not listed because they may be the file of a copy kei keeps, 1 \
+                 unreadable, 1 locally modified, counted on that line)"
+            ),
             "{out}"
         );
         assert!(out.contains("Missing:                        0"), "{out}");
@@ -438,7 +427,7 @@ fn verify_lists_unselected_copies_and_never_fails_on_them() {
                 path.file_name().unwrap().to_string_lossy().into_owned()
             })
             .collect();
-        assert_eq!(listed, listed_names, "{out}");
+        assert_eq!(listed, ["dup.jpg"], "{out}");
     }
     let out = stdout(&mut kei(root, &["verify", "--checksums"]));
     assert!(out.contains("Checksum verified:              2"), "{out}");
@@ -528,6 +517,53 @@ fn status_counts_copies_carried_over_from_the_previous_state() {
     assert!(out.contains("Checksum verified:              1"), "{out}");
 }
 
+/// #1296: a metadata write's temporary file kei kept is counted and listed
+/// apart from the previous release's leftovers, drops out once deleted, and
+/// `kei reset leftovers` dismisses both lists without touching the files.
+#[test]
+fn status_lists_temporary_metadata_files_kei_kept_apart_from_leftovers() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = core_state(dir.path());
+    std::fs::create_dir(dir.path().join("2023")).unwrap();
+    let temp = "2023/kei-metadata-7-0.kei-tmp";
+    let gone = "2023/kei-metadata-7-1.kei-tmp";
+    std::fs::write(dir.path().join(temp), b"partial").unwrap();
+    std::fs::write(dir.path().join("old.jpg"), b"old").unwrap();
+    let conn = rusqlite::Connection::open(&state).unwrap();
+    conn.execute_batch(&format!(
+        "INSERT INTO leftovers (path, zone, rendition, size, sha256) VALUES
+             ('{temp}', 'PrimarySync', 'metadata-temp', 7, NULL),
+             ('{gone}', 'PrimarySync', 'metadata-temp', 3, NULL),
+             ('old.jpg', 'PrimarySync', 'original', 3, NULL);"
+    ))
+    .unwrap();
+    drop(conn);
+
+    let out = stdout(&mut kei(dir.path(), &["status"]));
+    assert!(
+        out.contains("  Leftovers:        1 (saved by the previous release"),
+        "{out}"
+    );
+    assert!(
+        out.contains("  Temporary files:  1 (left by a metadata write kei was stopped during"),
+        "{out}"
+    );
+    assert!(!out.contains(temp), "listed only with --leftovers:\n{out}");
+
+    let out = stdout(&mut kei(dir.path(), &["status", "--leftovers"]));
+    let listing = out.split_once("\nLeftover files").unwrap().1;
+    let (leftovers, temporary) = listing.split_once("\nTemporary metadata files").unwrap();
+    assert!(leftovers.contains("  old.jpg (3 bytes)"), "{out}");
+    assert!(temporary.contains(&format!("  {temp} (7 bytes)")), "{out}");
+    assert!(!out.contains(gone), "a deleted file is not listed:\n{out}");
+
+    stdout(&mut kei(dir.path(), &["reset", "leftovers"]));
+    let out = stdout(&mut kei(dir.path(), &["status", "--leftovers"]));
+    assert!(!out.contains("Temporary"), "{out}");
+    assert!(!out.contains("Leftover"), "{out}");
+    assert_eq!(std::fs::read(dir.path().join(temp)).unwrap(), b"partial");
+}
+
 #[test]
 fn reconcile_owes_missing_copies_again_and_dry_run_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();
@@ -557,6 +593,87 @@ fn reconcile_owes_missing_copies_again_and_dry_run_changes_nothing() {
     );
     assert_eq!(file_state(&state, "gone.jpg"), ("pending".to_owned(), None));
     assert_eq!(file_state(&state, "present.jpg").0, "done");
+}
+
+/// #1325: after `[download].directory` changes, `kei reconcile` uses the
+/// configured folder as it is: missing copies are owed again, a file that
+/// differs from the copy kei saved is kept and counted as locally modified,
+/// and the folder is recorded. No file is changed.
+#[test]
+fn reconcile_confirms_a_changed_download_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = core_state(dir.path());
+    std::fs::write(dir.path().join("same.jpg"), b"here").unwrap();
+    std::fs::write(dir.path().join("edited.jpg"), b"edited!").unwrap();
+    {
+        let conn = rusqlite::Connection::open(&state).unwrap();
+        for (path, sha) in [
+            ("same.jpg", sha256_hex(b"here")),
+            ("edited.jpg", sha256_hex(b"good")),
+            ("gone.jpg", sha256_hex(b"gone")),
+        ] {
+            conn.execute(
+                "INSERT INTO files (zone, asset, rendition, album, path, size, checksum,
+                     sha256, source_sha, state)
+                 VALUES ('PrimarySync', ?1, 'original', '', ?1, 4, 'AQID', ?2, ?2, 'done')",
+                rusqlite::params![path, sha],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO kv (key, value) VALUES ('download_directory', '/old/photos')
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [],
+        )
+        .unwrap();
+    }
+    let recorded = || -> String {
+        rusqlite::Connection::open(&state)
+            .unwrap()
+            .query_row(
+                "SELECT value FROM kv WHERE key = 'download_directory'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+
+    let out = stdout(&mut kei(dir.path(), &["reconcile", "--dry-run"]));
+    assert!(
+        out.contains("MISSING:") && out.contains("gone.jpg"),
+        "{out}"
+    );
+    assert!(
+        out.contains("DIFFERENT:") && out.contains("edited.jpg"),
+        "{out}"
+    );
+    assert!(!out.contains("same.jpg"), "{out}");
+    assert!(out.contains("Dry run: 1 missing files"), "{out}");
+    assert!(out.contains("instead of /old/photos"), "{out}");
+    assert_eq!(file_state(&state, "gone.jpg").0, "done");
+    assert_eq!(file_state(&state, "edited.jpg").0, "done");
+    assert_eq!(recorded(), "/old/photos");
+
+    let out = stdout(&mut kei(dir.path(), &["reconcile"]));
+    assert!(
+        out.contains("1 missing files will be downloaded again"),
+        "{out}"
+    );
+    assert!(out.contains("counts them as locally modified"), "{out}");
+    assert_eq!(file_state(&state, "gone.jpg"), ("pending".to_owned(), None));
+    assert_eq!(file_state(&state, "edited.jpg").0, "modified");
+    assert_eq!(file_state(&state, "same.jpg").0, "done");
+    assert_eq!(recorded(), dir.path().to_str().unwrap());
+    assert_eq!(
+        std::fs::read(dir.path().join("edited.jpg")).unwrap(),
+        b"edited!"
+    );
+
+    // The folder is recorded now, so reconcile is back to listing missing
+    // copies only.
+    let out = stdout(&mut kei(dir.path(), &["reconcile", "--dry-run"]));
+    assert!(!out.contains("DIFFERENT:"), "{out}");
+    assert!(!out.contains("instead of"), "{out}");
 }
 
 #[test]
@@ -707,6 +824,24 @@ fn manifest_exports_every_copy() {
     assert!(csv.contains("\"Trip, 2024/a.jpg\""), "{csv}");
 }
 
+/// `kei` as a plain process, for tests that replace one of its pipes.
+fn kei_process(dir: &std::path::Path, args: &[&str]) -> std::process::Command {
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_kei"));
+    command
+        .env_remove("ICLOUD_PASSWORD")
+        .env_remove("KEI_CONFIG")
+        .env_remove("KEI_DOWNLOAD_DIR")
+        .env_remove("KEI_LOG_LEVEL")
+        .env("ICLOUD_USERNAME", USER)
+        .env("KEI_DATA_DIR", dir)
+        .args(download_config_args(dir))
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    command
+}
+
 /// #748: a reader that goes away mid-export, as `kei manifest | head` does,
 /// ends the export with an error and exit status 1 instead of a panic, and
 /// kei stops writing.
@@ -728,19 +863,7 @@ fn manifest_stops_with_an_error_when_its_reader_goes_away() {
     tx.commit().unwrap();
     drop(conn);
     for format in ["json", "csv"] {
-        let config = download_config_args(dir.path());
-        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_kei"))
-            .env_remove("ICLOUD_PASSWORD")
-            .env_remove("KEI_CONFIG")
-            .env_remove("KEI_DOWNLOAD_DIR")
-            .env_remove("KEI_LOG_LEVEL")
-            .env("ICLOUD_USERNAME", USER)
-            .env("KEI_DATA_DIR", dir.path())
-            .args(&config)
-            .args(["manifest", "--format", format])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
+        let mut child = kei_process(dir.path(), &["manifest", "--format", format])
             .spawn()
             .unwrap();
         let mut stdout = child.stdout.take().unwrap();
@@ -756,6 +879,70 @@ fn manifest_stops_with_an_error_when_its_reader_goes_away() {
         );
         assert!(!stderr.contains("panicked"), "{format}: {stderr}");
     }
+}
+
+/// A command whose reader is gone, as in `kei status | head`, finishes with
+/// its usual exit status instead of a panic. The same holds for its messages
+/// on stderr.
+#[test]
+fn commands_finish_when_nobody_reads_their_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = core_state(dir.path());
+    add_file(&state, "a.jpg", "pending", None, None);
+    let run = |args: &[&str], closed: &str| {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let mut command = kei_process(dir.path(), args);
+        match closed {
+            "stdout" => command.stdout(writer),
+            _ => command.stderr(writer),
+        };
+        let output = command.spawn().unwrap().wait_with_output().unwrap();
+        let text = [output.stdout, output.stderr].concat();
+        let text = String::from_utf8_lossy(&text).into_owned();
+        assert!(!text.contains("panicked"), "{args:?}, {closed}: {text}");
+        output.status.code()
+    };
+    for args in [
+        &["--help"][..],
+        &["--version"],
+        &["status"],
+        &["config", "show"],
+        &["doctor"],
+        &["reset", "leftovers"],
+    ] {
+        let usual = kei(dir.path(), args).output().unwrap().status.code();
+        assert_ne!(usual, Some(101), "{args:?}");
+        assert_eq!(run(args, "stdout"), usual, "{args:?}");
+        assert_eq!(run(args, "stderr"), usual, "{args:?}");
+    }
+    // A failure keeps its own status when its message cannot be printed.
+    assert_eq!(run(&["no-such-command"], "stderr"), Some(2));
+    assert_eq!(
+        run(&["reconcile", "--inspect-path", "absent.jpg"], "stderr"),
+        Some(1)
+    );
+}
+
+/// Output that cannot be saved, as on a full disk, ends the command with an
+/// error instead of a panic, so a cut-off file does not look complete.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_command_fails_plainly_when_its_output_cannot_be_written() {
+    let dir = tempfile::tempdir().unwrap();
+    core_state(dir.path());
+    let full = std::fs::File::options()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let output = kei_process(dir.path(), &["config", "show"])
+        .stdout(full)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("Could not write the output"), "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
 }
 
 /// Startup does not create the download folder of a backup whose saved

@@ -32,7 +32,7 @@ Create `compose.yaml` next to the two folders:
 ```yaml
 services:
   kei:
-    image: ghcr.io/rhoopr/kei:0.30
+    image: ghcr.io/rhoopr/kei:0.31
     restart: unless-stopped
     stop_grace_period: 30s
     environment:
@@ -43,7 +43,7 @@ services:
       - ./photos:/photos
 ```
 
-Change `PUID` and `PGID` to your user's IDs, from `id -u` and `id -g`, so the files belong to you and not to root. The `0.30` tag gets fixes for v0.30 and stays on it when a newer version comes out, since a new minor version can change how kei works. To upgrade, read the [upgrade checklist](upgrade.md), then change the tag; see [Image tags](docker.md#image-tags).
+Change `PUID` and `PGID` to your user's IDs, from `id -u` and `id -g`, so the files belong to you and not to root. The `0.31` tag gets fixes for v0.31 and stays on it when a newer version comes out, since a new minor version can change how kei works. To upgrade, read the [upgrade checklist](upgrade.md), then change the tag; see [Image tags](docker.md#image-tags).
 
 ## Sign in
 
@@ -80,7 +80,7 @@ docker compose exec --user 1000:1000 kei kei login get-code
 docker compose exec --user 1000:1000 kei kei login submit-code 123456
 ```
 
-Use your `PUID:PGID` and the code from your device. kei carries on by itself. If more than 10 minutes have passed, send the code the same way, then run `docker compose restart kei`. [Monitor kei](monitoring.md#notification-scripts) shows how to get an alert when a code is needed.
+Use your `PUID:PGID` and the code from your device. kei carries on by itself. [Monitor kei](monitoring.md#notification-scripts) shows how to get an alert when a code is needed.
 
 ## Next steps
 

@@ -3,7 +3,7 @@
 use super::formats::native_file_type;
 use super::prepared::{
     EmbedTemp, PreparedMetadataFile, TmpGuard, create_embed_temp, fingerprint_bytes,
-    handle_identity, keep_source_mtime, lasting_unless_io,
+    finish_prepared_file, handle_identity, lasting_unless_io,
 };
 use super::values::MetadataWrite;
 use anyhow::{Context, Result};
@@ -19,32 +19,6 @@ pub(super) fn prepare_metadata_native<'a>(
     temp: impl Into<EmbedTemp<'a>>,
     expected_fingerprint: crate::download::file::ExistingFileFingerprint,
 ) -> Result<PreparedMetadataFile> {
-    // Unsupported HEIF must not reach the native JPEG/TIFF whole-file reader,
-    // including when an approved fingerprint bypassed early format routing.
-    use std::io::Read;
-    let mut source = std::fs::File::open(path)
-        .with_context(|| format!("Could not open {} to update its metadata", path.display()))?;
-    let mut head = [0; 12];
-    let count = source.read(&mut head)?;
-    if crate::download::file::is_heif_content(head.get(..count).unwrap_or(&[])) {
-        // An unreadable or changing approved source must not become an
-        // ordinary metadata failure followed by media publication.
-        if super::prepared::fingerprint_open_file(&mut source, path).ok()
-            != Some(expected_fingerprint)
-        {
-            return Err(
-                crate::download::file::ConditionalPublishTargetChanged::AfterPlanning {
-                    path: path.to_path_buf(),
-                }
-                .into(),
-            );
-        }
-        return Err(lasting_unless_io(anyhow::anyhow!(
-            "Cannot write metadata into {}: it is a HEIC file, and this kei build (without XMP support) writes only JPEG and TIFF files",
-            path.display()
-        )));
-    }
-    drop(source);
     let input = std::fs::read(path)
         .with_context(|| format!("Could not read {} to update its metadata", path.display()))?;
     let expected = fingerprint_bytes(&input)?;
@@ -54,15 +28,6 @@ pub(super) fn prepare_metadata_native<'a>(
                 path: path.to_path_buf(),
             }
             .into(),
-        );
-    }
-    // Checked on the bytes just matched against the plan, so a file that
-    // changed since then is reported as changed, not as a failure.
-    if write.orientation.is_some() {
-        anyhow::ensure!(
-            super::probe::orientation_missing_in(&input, path)?,
-            "kei can no longer confirm that {} has no orientation",
-            path.display()
         );
     }
     let source_permissions = std::fs::metadata(path)
@@ -79,7 +44,7 @@ pub(super) fn prepare_metadata_native<'a>(
         )));
     };
 
-    let mut metadata = match Metadata::new_from_vec(&input, file_type) {
+    let mut metadata = match super::exif_bounds::decode_native(&input, file_type) {
         Ok(metadata) => metadata,
         Err(e) if super::is_missing_native_metadata(&e) => Metadata::new(),
         // The bytes are already in memory, so this is little_exif rejecting
@@ -88,8 +53,7 @@ pub(super) fn prepare_metadata_native<'a>(
         // The log line names the file, so the message leaves its path out.
         Err(e) => {
             return Err(lasting_unless_io(anyhow::anyhow!(
-                "kei cannot read this photo's EXIF metadata ({})",
-                super::LittleExifReason(&e)
+                "kei cannot read this photo's EXIF metadata ({e})"
             )));
         }
     };
@@ -125,11 +89,6 @@ pub(super) fn prepare_metadata_native<'a>(
         ));
     }
     if let Some(orientation) = write.orientation {
-        anyhow::ensure!(
-            (1..=8).contains(&orientation)
-                && !(&metadata).into_iter().any(|tag| tag.as_u16() == 0x0112),
-            "Cannot replace existing or invalid orientation"
-        );
         metadata.set_tag(ExifTag::Orientation(vec![u16::from(orientation)]));
     }
     if let Some(dt) = &write.datetime {
@@ -182,7 +141,7 @@ pub(super) fn prepare_metadata_native<'a>(
         }
     }
     if let Some(rating) = write.rating {
-        let rating = u16::from(rating.min(5));
+        let rating = u16::from(rating);
         metadata.set_tag(ExifTag::UnknownINT16U(
             vec![rating],
             WINDOWS_RATING_TAG,
@@ -195,23 +154,15 @@ pub(super) fn prepare_metadata_native<'a>(
         ));
     }
 
-    let mut output = input;
+    let mut output = input.clone();
     metadata
         .write_to_vec(&mut output, file_type)
         .with_context(|| format!("Could not write EXIF metadata into {}", path.display()))?;
+    super::still_layout::validate_rewrite(&input, &output).map_err(lasting_unless_io)?;
     let output_fingerprint = fingerprint_bytes(&output)?;
     let (file, tmp_path) = create_embed_temp(path, temp.into())?;
     let temp_identity = handle_identity(&file);
-    let cleanup_permissions = file
-        .metadata()
-        .with_context(|| {
-            format!(
-                "Could not check the permissions of the updated copy of {}",
-                path.display()
-            )
-        })?
-        .permissions();
-    let guard = TmpGuard::with_cleanup_permissions(&tmp_path, cleanup_permissions);
+    let guard = TmpGuard::new(&tmp_path);
     let mut writer = std::io::BufWriter::new(file);
     std::io::Write::write_all(&mut writer, &output)
         .with_context(|| format!("Could not write the updated copy of {}", path.display()))?;
@@ -221,22 +172,9 @@ pub(super) fn prepare_metadata_native<'a>(
             path.display()
         )
     })?;
-    keep_source_mtime(&file, path);
-    file.set_permissions(source_permissions).with_context(|| {
-        format!(
-            "Could not copy the permissions of {} to its updated copy",
-            path.display()
-        )
-    })?;
-    file.sync_all().with_context(|| {
-        format!(
-            "Could not save the updated copy of {} to disk",
-            path.display()
-        )
-    })?;
+    finish_prepared_file(&file, path, source_permissions)?;
     drop(file);
     Ok(PreparedMetadataFile {
-        required_mtime: None,
         embedded_fields: Box::new(write.ownership_after(&before, &embedded_fields(&metadata))),
         guard,
         expected_input: expected,
@@ -245,7 +183,7 @@ pub(super) fn prepare_metadata_native<'a>(
     })
 }
 
-fn embedded_fields(metadata: &Metadata) -> crate::state::types::EmbeddedMetadataFields {
+fn embedded_fields(metadata: &Metadata) -> crate::photo_metadata::EmbeddedMetadataFields {
     let rating = |tag| {
         metadata
             .get_tag(&ExifTag::UnknownINT16U(vec![], tag, ExifTagGroup::GENERIC))
@@ -256,7 +194,7 @@ fn embedded_fields(metadata: &Metadata) -> crate::state::types::EmbeddedMetadata
                 _ => None,
             })
     };
-    crate::state::types::EmbeddedMetadataFields {
+    crate::photo_metadata::EmbeddedMetadataFields {
         gps: gps_tags().map(|tag| {
             metadata.get_tag(&tag).next().map(|value| {
                 data_encoding::HEXLOWER
@@ -320,13 +258,14 @@ mod native_tests {
     use super::super::embedded::apply_metadata;
     use super::super::prepared::publish_prepared_embed;
     use super::super::probe::probe_exif;
-    use super::super::test_support::fresh_jpeg;
+    use super::super::test_support::{assert_location, fresh_jpeg, minimal_jpeg, native_location};
     use super::super::values::{GpsCoords, MetadataWrite};
     use super::{WINDOWS_RATING_PERCENT_TAG, WINDOWS_RATING_TAG, prepare_metadata_native};
     use crate::download::metadata::test_support::current_fingerprint;
     use little_exif::exif_tag::ExifTag;
     use little_exif::ifd::ExifTagGroup;
     use little_exif::metadata::Metadata;
+    use little_exif::rational::uR64;
     use std::fs;
 
     fn first_unknown_int16(metadata: &Metadata, tag_id: u16) -> Option<u16> {
@@ -391,6 +330,19 @@ mod native_tests {
             });
         assert_eq!(description, Some("Beach day"));
 
+        assert_location(native_location(&path), (37.7749, -122.4194));
+        let altitude: Vec<_> = (&metadata)
+            .into_iter()
+            .filter(|tag| matches!(tag, ExifTag::GPSAltitude(_) | ExifTag::GPSAltitudeRef(_)))
+            .cloned()
+            .collect();
+        assert_eq!(altitude.len(), 2, "{altitude:?}");
+        assert!(altitude.contains(&ExifTag::GPSAltitude(vec![uR64 {
+            nominator: 17,
+            denominator: 1
+        }])));
+        assert!(altitude.contains(&ExifTag::GPSAltitudeRef(vec![0])));
+
         assert_eq!(first_unknown_int16(&metadata, WINDOWS_RATING_TAG), Some(5));
         assert_eq!(
             first_unknown_int16(&metadata, WINDOWS_RATING_PERCENT_TAG),
@@ -424,12 +376,39 @@ mod native_tests {
             "{error:#}"
         );
         let message = error.to_string();
-        assert_eq!(
-            message,
-            "kei cannot read this photo's EXIF metadata (Could not decode SubIFD EXIF: \
-             Illegal format for known tag! Tag: SceneType([]) Expected: UNDEF Got: INT16U)"
+        assert!(
+            message.starts_with("kei cannot read this photo's EXIF metadata (")
+                && message.contains("SceneType"),
+            "{message}"
         );
         assert_eq!(fs::read(&path).unwrap(), original);
+    }
+
+    /// A HEIC photo saved under a JPEG name is refused for good and left as
+    /// it is.
+    #[test]
+    fn a_heic_named_like_a_jpeg_is_a_lasting_refusal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("photo.JPG");
+        let original = include_bytes!("../../../tests/data/sample.heic");
+        fs::write(&path, original).unwrap();
+        let error = prepare_metadata_native(
+            &path,
+            &MetadataWrite {
+                rating: Some(3),
+                ..MetadataWrite::default()
+            },
+            ".kei-tmp",
+            current_fingerprint(&path),
+        )
+        .err()
+        .expect("a HEIC file cannot be rewritten as a JPEG");
+        assert!(
+            super::super::prepared::is_lasting_refusal(&error),
+            "{error:#}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]
@@ -667,62 +646,46 @@ mod native_tests {
     }
 
     #[test]
-    fn native_apply_metadata_uses_configured_temp_suffix() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = fresh_jpeg(dir.path(), "native_suffix.jpg");
-        let default_tmp = dir.path().join("native_suffix.jpg.meta-tmp");
-        let configured_tmp = dir.path().join("native_suffix.jpg.kei-tmp");
-        fs::write(&default_tmp, b"sentinel").unwrap();
+    fn native_builds_embed_only_into_jpeg_and_tiff() {
+        use super::super::formats::is_embed_writable_path;
 
-        apply_metadata(
+        let dir = tempfile::tempdir().unwrap();
+        let heic = b"\0\0\0\x18ftypheic\0\0\0\0heicmif1";
+        for (name, bytes, writable) in [
+            ("photo.jpg", &minimal_jpeg()[..], true),
+            ("scan.tif", b"II*\0", true),
+            ("jpeg-part.kei-tmp", &minimal_jpeg()[..], true),
+            ("photo.heic", heic, false),
+            ("heic-part.kei-tmp", heic, false),
+            ("image.png", b"\x89PNG\r\n\x1a\n", false),
+            ("movie.mov", b"\0\0\0\x14ftypqt  ", false),
+        ] {
+            let path = dir.path().join(name);
+            fs::write(&path, bytes).unwrap();
+            assert_eq!(is_embed_writable_path(&path), writable, "{name}");
+        }
+
+        // The writer refuses a HEIC name too.
+        let path = dir.path().join("photo.heic");
+        let error = prepare_metadata_native(
             &path,
             &MetadataWrite {
-                datetime: Some("2024:06:15 10:00:00".to_string()),
+                rating: Some(3),
                 ..MetadataWrite::default()
             },
             ".kei-tmp",
+            current_fingerprint(&path),
         )
-        .unwrap();
-
-        assert_eq!(
-            fs::read(&default_tmp).unwrap(),
-            b"sentinel",
-            "native metadata rewrite must not use the old .meta-tmp suffix"
+        .err()
+        .expect("a build without XMP cannot write HEIC metadata");
+        assert!(
+            error.to_string().contains("only JPEG and TIFF files"),
+            "{error:#}"
         );
         assert!(
-            !configured_tmp.exists(),
-            "configured native metadata temp path must be installed or cleaned up"
+            super::super::prepared::is_lasting_refusal(&error),
+            "{error:#}"
         );
-    }
-
-    #[test]
-    fn native_apply_metadata_skips_heic_without_xmp_feature() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("image.heic");
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(&0x18_u32.to_be_bytes());
-        bytes.extend_from_slice(b"ftyp");
-        bytes.extend_from_slice(b"heic");
-        bytes.extend_from_slice(&0_u32.to_be_bytes());
-        bytes.extend_from_slice(b"heic");
-        bytes.extend_from_slice(b"mif1");
-        fs::write(&path, &bytes).unwrap();
-
-        apply_metadata(
-            &path,
-            &MetadataWrite {
-                datetime: Some("2024:06:15 10:00:00".to_string()),
-                ..MetadataWrite::default()
-            },
-            ".kei-tmp",
-        )
-        .unwrap();
-
-        assert_eq!(
-            fs::read(&path).unwrap(),
-            bytes,
-            "HEIC should be skipped unchanged when XMP support is disabled"
-        );
-        assert!(!dir.path().join("image.heic.kei-tmp").exists());
+        assert_eq!(fs::read(&path).unwrap(), heic);
     }
 }

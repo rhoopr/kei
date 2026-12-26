@@ -5,15 +5,28 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 
 use super::fingerprint::{ExistingFileFingerprint, fingerprint_regular_file_blocking};
-use super::platform::fsync_parent_dir_best_effort_blocking;
-#[cfg(target_os = "macos")]
-use super::platform::rename_exchange_blocking;
-#[cfg(target_os = "linux")]
-use super::platform::renameat2_exchange_blocking;
 #[cfg(feature = "xmp")]
 use super::platform::{PublishResult, publish_part_no_replace};
 #[cfg(windows)]
 use super::platform::{move_file_no_replace_blocking, replace_file_with_backup_blocking};
+use crate::fs_util::ConfinedPath;
+
+/// The new file and the copy it replaces.
+#[derive(Debug)]
+pub(super) struct Entries {
+    pub(super) part: ConfinedPath,
+    pub(super) target: ConfinedPath,
+}
+
+impl Entries {
+    /// Both paths in their folders ([`super::platform::entries`]), for the
+    /// XMP sidecar and tests, which hold paths.
+    #[cfg(any(test, feature = "xmp"))]
+    pub(super) fn open(part_path: &Path, final_path: &Path) -> std::io::Result<Self> {
+        let (part, target) = super::platform::entries(part_path, final_path)?;
+        Ok(Self { part, target })
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub(in crate::download) enum ConditionalPublishTargetChanged {
@@ -49,9 +62,9 @@ fn list_paths(paths: &[PathBuf]) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::download) struct ConditionalPublishErrorDisposition {
     pub(in crate::download) target_changed: bool,
-    /// The filesystem cannot swap two files; Linux then moves the old one
-    /// aside instead.
-    #[cfg(target_os = "linux")]
+    /// The filesystem cannot swap two files; Linux and macOS then move the
+    /// old one aside instead.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(in crate::download) filesystem_unsupported: bool,
     pub(in crate::download) retained_paths: Vec<PathBuf>,
 }
@@ -65,17 +78,17 @@ pub(in crate::download) fn classify_conditional_publish_error(
         || error
             .downcast_ref::<std::io::Error>()
             .is_some_and(|source| source.kind() == std::io::ErrorKind::NotFound);
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let filesystem_unsupported = error
         .downcast_ref::<std::io::Error>()
-        .is_some_and(super::platform::is_renameat2_unsupported);
+        .is_some_and(crate::fs_util::is_flagged_rename_unsupported);
     let retained_paths = error
         .downcast_ref::<ConditionalPublishMustRetainPaths>()
         .map(|marker| marker.paths.clone())
         .unwrap_or_default();
     ConditionalPublishErrorDisposition {
         target_changed,
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         filesystem_unsupported,
         retained_paths,
     }
@@ -95,18 +108,6 @@ pub(in crate::download) enum FinalPublication {
     },
 }
 
-/// What a replacement knows about the new file's bytes.
-#[derive(Debug, Clone, Copy)]
-enum NewBytes {
-    /// Measured by the caller from the file it still holds open.
-    Known(ExistingFileFingerprint),
-    /// Approved by the caller; the file must still hold them, before and
-    /// after it is installed.
-    Approved(ExistingFileFingerprint),
-    /// Measured here.
-    Unmeasured,
-}
-
 /// Publish a prepared file only while the destination still matches the
 /// caller's initial observation. `None` means the destination did not exist;
 /// `Some` authorizes replacement of exactly those bytes and no others.
@@ -117,7 +118,11 @@ pub(in crate::download) async fn publish_file_if_unchanged(
     expected: Option<ExistingFileFingerprint>,
 ) -> anyhow::Result<()> {
     if let Some(expected) = expected {
-        return replace_file_if_unchanged(part_path, final_path, expected, None).await;
+        let (part_path, final_path) = (part_path.to_path_buf(), final_path.to_path_buf());
+        return tokio::task::spawn_blocking(move || {
+            replace_file_if_unchanged_blocking(&part_path, &final_path, expected, None)
+        })
+        .await?;
     }
 
     match publish_part_no_replace(part_path, final_path).await {
@@ -139,68 +144,215 @@ pub(in crate::download) async fn publish_file_if_unchanged(
     }
 }
 
-/// Replace `final_path` with `part_path` only while it still holds exactly
-/// `fingerprint`.
+/// Replace `entries.target` with `entries.part` only while it still holds
+/// exactly `fingerprint`. `replacement` is the new file's bytes, as the
+/// caller measured them from the file it holds open.
 pub(super) async fn replace_file_if_unchanged(
-    part_path: &Path,
-    final_path: &Path,
+    entries: Entries,
     fingerprint: ExistingFileFingerprint,
-    replacement: Option<ExistingFileFingerprint>,
+    replacement: ExistingFileFingerprint,
 ) -> anyhow::Result<()> {
-    let part_path = part_path.to_path_buf();
-    let final_path = final_path.to_path_buf();
-    let replacement = replacement.map_or(NewBytes::Unmeasured, NewBytes::Known);
     tokio::task::spawn_blocking(move || {
-        replace_file_if_unchanged_blocking(&part_path, &final_path, fingerprint, replacement, None)
+        // The swap leaves the old copy where the new one was. A download's
+        // staging name is where a later download of the same version
+        // resumes, so the new file first moves to a name of its own.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let staged = stage_for_swap(&entries, fingerprint, replacement)?;
+            let result =
+                replace_entries_if_unchanged_blocking(&staged, fingerprint, Some(replacement));
+            if result.is_err() {
+                unstage(&staged.part, &entries.part, replacement);
+            }
+            result
+        }
+        // Windows leaves the displaced copy at a backup name of its own.
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        replace_entries_if_unchanged_blocking(&entries, fingerprint, Some(replacement))
     })
     .await?
 }
 
+/// Replace the copy at `final_path` with the prepared file `prepared` while
+/// the copy still holds `expected`. `replacement` is `prepared`'s bytes, as
+/// its writer measured them. `final_path` is beside `prepared`, so both are
+/// checked against the download folder `prepared` was opened below.
+pub(in crate::download) fn publish_entry_if_unchanged_blocking(
+    prepared: &ConfinedPath,
+    final_path: &Path,
+    expected: ExistingFileFingerprint,
+    replacement: ExistingFileFingerprint,
+) -> anyhow::Result<()> {
+    let unverifiable = || ConditionalPublishTargetChanged::Unverifiable {
+        path: final_path.to_path_buf(),
+    };
+    let entries = Entries {
+        part: prepared.clone(),
+        target: prepared.sibling(final_path).with_context(unverifiable)?,
+    };
+    replace_entries_if_unchanged_blocking(&entries, expected, Some(replacement))
+}
+
+/// [`publish_entry_if_unchanged_blocking`] for tests that hold paths.
+#[cfg(test)]
 pub(in crate::download) fn publish_file_if_unchanged_blocking(
     part_path: &Path,
     final_path: &Path,
     expected: ExistingFileFingerprint,
-    expected_replacement: ExistingFileFingerprint,
+    replacement: ExistingFileFingerprint,
 ) -> anyhow::Result<()> {
-    replace_file_if_unchanged_blocking(
-        part_path,
-        final_path,
-        expected,
-        NewBytes::Approved(expected_replacement),
-        None,
-    )
+    replace_file_if_unchanged_blocking(part_path, final_path, expected, Some(replacement))
 }
 
-pub(in crate::download) fn publish_file_if_unchanged_at_mtime_blocking(
-    part_path: &Path,
-    final_path: &Path,
-    expected: ExistingFileFingerprint,
-    expected_replacement: ExistingFileFingerprint,
-    modified: std::time::SystemTime,
-) -> anyhow::Result<()> {
-    replace_file_if_unchanged_blocking(
-        part_path,
-        final_path,
-        expected,
-        NewBytes::Approved(expected_replacement),
-        Some(modified),
-    )
-}
-
+#[cfg(any(test, feature = "xmp"))]
 fn replace_file_if_unchanged_blocking(
     part_path: &Path,
     final_path: &Path,
     expected: ExistingFileFingerprint,
-    new_bytes: NewBytes,
-    modified: Option<std::time::SystemTime>,
+    replacement: Option<ExistingFileFingerprint>,
 ) -> anyhow::Result<()> {
+    let entries = Entries::open(part_path, final_path).context(
+        ConditionalPublishTargetChanged::Unverifiable {
+            path: final_path.to_path_buf(),
+        },
+    )?;
+    replace_entries_if_unchanged_blocking(&entries, expected, replacement)
+}
+
+/// The name beside the staging file `part` where a download's replacement
+/// keeps the new file for the swap, and where the swap leaves the copy it
+/// displaced: `<name>.swap.<ext>`, so it keeps the staging prefix and suffix
+/// that [`super::staging::displaced_candidates`] looks for.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn swap_path(part: &Path) -> PathBuf {
+    match part.extension() {
+        Some(extension) => {
+            let mut swap = std::ffi::OsString::from("swap.");
+            swap.push(extension);
+            part.with_extension(swap)
+        }
+        None => {
+            let mut name = part.as_os_str().to_os_string();
+            name.push(".swap");
+            PathBuf::from(name)
+        }
+    }
+}
+
+/// Test seam: where a swap leaves the copy it displaced, for the staging
+/// file `part`.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+pub(crate) fn swap_path_for_tests(part: &Path) -> PathBuf {
+    swap_path(part)
+}
+
+/// Move the new file from its download staging name to [`swap_path`], so
+/// the swap leaves the displaced copy there and never at the name a later
+/// download of the same version opens to resume. A file a stopped run left
+/// at that name is removed only while it holds the bytes this replacement
+/// is between (`expected` or `replacement`), and then only that file;
+/// anything else is kept and the replacement refused.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn stage_for_swap(
+    entries: &Entries,
+    expected: ExistingFileFingerprint,
+    replacement: ExistingFileFingerprint,
+) -> anyhow::Result<Entries> {
+    use super::platform::{PublishResult, publish_entry_no_replace};
+    use super::reconciliation::{RecordedTemp, remove_checked};
+
+    let part_path = entries.part.path();
+    let staged = entries.part.sibling(&swap_path(part_path))?;
+    let retain = || ConditionalPublishMustRetainPaths {
+        paths: vec![part_path.to_path_buf()],
+    };
+    for _ in 0..2 {
+        match publish_entry_no_replace(&entries.part, &staged)
+            .with_context(|| format!("Could not get {} ready to swap in", part_path.display()))
+            .with_context(retain)?
+        {
+            PublishResult::Published => {
+                return Ok(Entries {
+                    part: staged,
+                    target: entries.target.clone(),
+                });
+            }
+            PublishResult::DestinationExists => {
+                let folder = staged.path().parent().unwrap_or_else(|| Path::new("."));
+                let left = remove_checked(
+                    folder,
+                    staged.path(),
+                    |actual| *actual == expected || *actual == replacement,
+                    None,
+                )
+                .with_context(retain)?;
+                if let RecordedTemp::Kept(reason) = left {
+                    return Err(anyhow::anyhow!(
+                        "Did not replace {}: {} is in the way and kei keeps it ({reason}). Check it, then delete it",
+                        entries.target.path().display(),
+                        staged.path().display()
+                    ))
+                    .context(retain());
+                }
+            }
+        }
+    }
+    Err(anyhow::anyhow!(
+        "Did not replace {}: a file kept appearing at {}",
+        entries.target.path().display(),
+        staged.path().display()
+    ))
+    .context(retain())
+}
+
+/// After a replacement that did not happen, put the new file back at its
+/// staging name, where a later download resumes, while the swap name still
+/// holds its bytes and the staging name is free. Anything else stays where
+/// it is.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn unstage(staged: &ConfinedPath, part: &ConfinedPath, replacement: ExistingFileFingerprint) {
+    use super::platform::{PublishResult, publish_entry_no_replace};
+
+    let error = match super::fingerprint::fingerprint_entry_blocking(staged) {
+        Ok((fingerprint, _)) if fingerprint == replacement => {
+            match publish_entry_no_replace(staged, part) {
+                Ok(PublishResult::Published) => return,
+                Ok(PublishResult::DestinationExists) => {
+                    anyhow::anyhow!("another file appeared at {}", part.path().display())
+                }
+                Err(error) => error.into(),
+            }
+        }
+        // Something else is there, such as the old copy a failed restore
+        // left: the error that brought kei here names it.
+        Ok(_) => return,
+        Err(error) => error,
+    };
+    warn_left_at_swap(staged, &error);
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn warn_left_at_swap(staged: &ConfinedPath, error: &anyhow::Error) {
+    tracing::warn!(target: "kei::download::file",
+        path = %staged.path().display(),
+        error = %format!("{error:#}"),
+        "Left a downloaded file kei did not use; it is safe to delete while kei is not running"
+    );
+}
+
+/// `replacement` is the new file's bytes, as the caller measured them; `None`
+/// measures them here, as an XMP sidecar publication needs.
+fn replace_entries_if_unchanged_blocking(
+    entries: &Entries,
+    expected: ExistingFileFingerprint,
+    replacement: Option<ExistingFileFingerprint>,
+) -> anyhow::Result<()> {
+    let part_path = entries.part.path();
+    let final_path = entries.target.path();
     // A cheap look before the swap. The bytes are proven after it, on the
     // file the swap displaced, which is put back if they differ.
     match std::fs::symlink_metadata(final_path) {
-        Ok(meta)
-            if meta.is_file()
-                && meta.len() == expected.size
-                && modified.is_none_or(|time| meta.modified().ok() == Some(time)) => {}
+        Ok(meta) if meta.is_file() && meta.len() == expected.size => {}
         Ok(_) => {
             return Err(ConditionalPublishTargetChanged::AfterPlanning {
                 path: final_path.to_path_buf(),
@@ -214,65 +366,33 @@ fn replace_file_if_unchanged_blocking(
         }
     }
 
-    let expected_replacement = match new_bytes {
-        NewBytes::Approved(approved) => Some(approved),
-        NewBytes::Known(_) | NewBytes::Unmeasured => None,
+    let replacement = match replacement {
+        Some(replacement) => replacement,
+        None => fingerprint_regular_file_blocking(part_path)
+            .with_context(|| {
+                format!(
+                    "Could not check the new version before replacing {}",
+                    final_path.display()
+                )
+            })
+            .context(ConditionalPublishMustRetainPaths {
+                paths: vec![part_path.to_path_buf()],
+            })?,
     };
-    let replacement = match new_bytes {
-        NewBytes::Known(known) => known,
-        NewBytes::Approved(_) | NewBytes::Unmeasured => {
-            match fingerprint_regular_file_blocking(part_path) {
-                Ok(replacement) => replacement,
-                Err(error) => {
-                    return Err(error)
-                        .with_context(|| {
-                            format!(
-                                "Could not check the new version before replacing {}",
-                                final_path.display()
-                            )
-                        })
-                        .context(ConditionalPublishMustRetainPaths {
-                            paths: vec![part_path.to_path_buf()],
-                        });
-                }
-            }
-        }
-    };
-    if expected_replacement.is_some_and(|approved| approved != replacement) {
-        return Err(anyhow::anyhow!(
-            "Did not replace {}: the new version changed after kei checked it",
-            final_path.display()
-        ))
-        .context(ConditionalPublishMustRetainPaths {
-            paths: vec![part_path.to_path_buf()],
-        });
-    }
     // A file an interrupted replacement left beside the copy, and that kei
     // could not identify, blocks every route, not only the one that made
     // it: the user is told kei does not replace the copy until it is gone.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     super::move_aside::refuse_if_blocked(final_path)?;
     #[cfg(target_os = "linux")]
     if crate::kill_point::force_move_aside() {
-        return super::move_aside::replace(
-            part_path,
-            final_path,
-            expected,
-            expected_replacement,
-            modified,
-        );
+        return super::move_aside::replace(entries, expected);
     }
-    let displaced_path = match exchange_repair_files_blocking(part_path, final_path, expected) {
+    let displaced_path = match exchange_repair_files_blocking(entries, expected) {
         Ok(displaced_path) => displaced_path,
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         Err(error) if classify_conditional_publish_error(&error).filesystem_unsupported => {
-            return super::move_aside::replace(
-                part_path,
-                final_path,
-                expected,
-                expected_replacement,
-                modified,
-            );
+            return super::move_aside::replace(entries, expected);
         }
         Err(error) if classify_conditional_publish_error(&error).target_changed => {
             return Err(error).context(ConditionalPublishTargetChanged::Unverifiable {
@@ -290,41 +410,11 @@ fn replace_file_if_unchanged_blocking(
             };
         }
     };
-    if let Some(expected_replacement) = expected_replacement {
-        match fingerprint_regular_file_blocking(final_path) {
-            Ok(installed) if installed == expected_replacement => {}
-            Ok(_) => {
-                return Err(anyhow::anyhow!(
-                    "The new version changed right after kei saved it"
-                ))
-                .context(ConditionalPublishTargetChanged::Unverifiable {
-                    path: final_path.to_path_buf(),
-                })
-                .context(ConditionalPublishMustRetainPaths {
-                    paths: vec![displaced_path],
-                });
-            }
-            Err(error) => {
-                return Err(error)
-                    .context("Could not check the new version after saving it")
-                    .context(ConditionalPublishTargetChanged::Unverifiable {
-                        path: final_path.to_path_buf(),
-                    })
-                    .context(ConditionalPublishMustRetainPaths {
-                        paths: vec![displaced_path],
-                    });
-            }
-        }
-    }
     let displaced = match fingerprint_regular_file_blocking(&displaced_path) {
         Ok(displaced) => displaced,
         Err(error) => {
-            let restore_result = restore_repair_target_if_unchanged_blocking(
-                part_path,
-                final_path,
-                &displaced_path,
-                replacement,
-            );
+            let restore_result =
+                restore_repair_target_if_unchanged_blocking(entries, &displaced_path, replacement);
             return match restore_result {
                 Ok(true) => Err(error).context(
                     ConditionalPublishTargetChanged::DuringPublication {
@@ -350,20 +440,9 @@ fn replace_file_if_unchanged_blocking(
             };
         }
     };
-    if displaced != expected
-        || modified.is_some_and(|time| {
-            std::fs::metadata(&displaced_path)
-                .and_then(|m| m.modified())
-                .ok()
-                != Some(time)
-        })
-    {
-        let restore_result = restore_repair_target_if_unchanged_blocking(
-            part_path,
-            final_path,
-            &displaced_path,
-            replacement,
-        );
+    if displaced != expected {
+        let restore_result =
+            restore_repair_target_if_unchanged_blocking(entries, &displaced_path, replacement);
         return match restore_result {
             Ok(true) => Err(ConditionalPublishTargetChanged::DuringPublication {
                 path: final_path.to_path_buf(),
@@ -386,29 +465,33 @@ fn replace_file_if_unchanged_blocking(
         };
     }
 
-    if let Err(error) = std::fs::remove_file(&displaced_path) {
+    crate::kill_point::reached("replacement-swapped");
+    if let Err(error) = entries
+        .part
+        .sibling(&displaced_path)
+        .and_then(|displaced| displaced.remove_entry())
+    {
         tracing::warn!(target: "kei::download::file",
             path = %displaced_path.display(),
             %error,
             "Replaced the file, but could not remove the old version kei moved aside"
         );
     }
-    fsync_parent_dir_best_effort_blocking(final_path);
+    super::platform::sync_folder_best_effort(&entries.target);
     Ok(())
 }
 
 fn restore_repair_target_if_unchanged_blocking(
-    part_path: &Path,
-    final_path: &Path,
+    entries: &Entries,
     displaced_path: &Path,
     replacement: ExistingFileFingerprint,
 ) -> anyhow::Result<bool> {
     restore_repair_target_if_unchanged_with(
-        part_path,
-        final_path,
+        entries.part.path(),
+        entries.target.path(),
         displaced_path,
         replacement,
-        restore_exchanged_repair_files_blocking,
+        |_part, _target, displaced| restore_exchanged_repair_files_blocking(entries, displaced),
     )
 }
 
@@ -469,48 +552,47 @@ fn retained_restore_paths(part_path: &Path, displaced_path: &Path) -> Vec<PathBu
     paths
 }
 
-#[cfg(target_os = "linux")]
+/// Test seam: swaps below these folders fail as on a filesystem that
+/// cannot swap two files, such as an SMB share on macOS.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+static REFUSED_SWAPS: crate::fs_util::PathFaults<()> = crate::fs_util::PathFaults::new();
+
+/// Make swaps below `directory` fail as unsupported until the guard drops.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+pub(crate) fn refuse_swaps_for_tests(directory: &Path) -> crate::fs_util::FaultGuard<()> {
+    REFUSED_SWAPS.add(directory.to_path_buf(), ())
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+fn swap_refused_for_tests(path: &Path) -> std::io::Result<()> {
+    if REFUSED_SWAPS.below(path).is_some() {
+        return Err(std::io::Error::from_raw_os_error(libc::EOPNOTSUPP));
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn exchange_repair_files_blocking(
-    part_path: &Path,
-    final_path: &Path,
+    entries: &Entries,
     _expected: ExistingFileFingerprint,
 ) -> anyhow::Result<PathBuf> {
-    renameat2_exchange_blocking(part_path, final_path)?;
-    Ok(part_path.to_path_buf())
+    #[cfg(test)]
+    swap_refused_for_tests(entries.target.path())?;
+    entries.part.exchange_with(&entries.target)?;
+    Ok(entries.part.path().to_path_buf())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn restore_exchanged_repair_files_blocking(
-    part_path: &Path,
-    final_path: &Path,
+    entries: &Entries,
     _displaced_path: &Path,
 ) -> std::io::Result<()> {
-    renameat2_exchange_blocking(part_path, final_path)
-}
-
-#[cfg(target_os = "macos")]
-fn exchange_repair_files_blocking(
-    part_path: &Path,
-    final_path: &Path,
-    _expected: ExistingFileFingerprint,
-) -> anyhow::Result<PathBuf> {
-    rename_exchange_blocking(part_path, final_path)?;
-    Ok(part_path.to_path_buf())
-}
-
-#[cfg(target_os = "macos")]
-fn restore_exchanged_repair_files_blocking(
-    part_path: &Path,
-    final_path: &Path,
-    _displaced_path: &Path,
-) -> std::io::Result<()> {
-    rename_exchange_blocking(part_path, final_path)
+    entries.part.exchange_with(&entries.target)
 }
 
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
 fn exchange_repair_files_blocking(
-    _part_path: &Path,
-    _final_path: &Path,
+    _entries: &Entries,
     _expected: ExistingFileFingerprint,
 ) -> anyhow::Result<PathBuf> {
     Err(std::io::Error::new(
@@ -522,8 +604,7 @@ fn exchange_repair_files_blocking(
 
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
 fn restore_exchanged_repair_files_blocking(
-    _part_path: &Path,
-    _final_path: &Path,
+    _entries: &Entries,
     _displaced_path: &Path,
 ) -> std::io::Result<()> {
     Err(std::io::Error::new(
@@ -532,28 +613,23 @@ fn restore_exchanged_repair_files_blocking(
     ))
 }
 
-/// How many `.repair-backup-N` names are tried before a replacement is
-/// refused.
-#[cfg(windows)]
-const REPAIR_BACKUP_NAMES: u32 = 100;
-
-/// The first free backup name beside `part_path`: `<part>.repair-backup`,
-/// then `<part>.repair-backup-1` and so on. `ReplaceFileW` overwrites an
-/// existing backup, and one left by an earlier run may hold bytes nobody
-/// checked, so a taken name is never reused; it no longer blocks every
-/// later replacement of the file either.
+/// The first free name of [`super::staging::REPAIR_BACKUPS`] beside
+/// `part_path`. `ReplaceFileW` overwrites an existing backup, and one left by
+/// an earlier run may hold bytes nobody checked, so a taken name is never
+/// reused.
 #[cfg(windows)]
 fn repair_backup_path(part_path: &Path) -> std::io::Result<PathBuf> {
-    for number in 0..REPAIR_BACKUP_NAMES {
+    let candidates = super::staging::REPAIR_BACKUPS.map(|backup| {
         let mut name = part_path.as_os_str().to_os_string();
-        name.push(".repair-backup");
-        if number > 0 {
-            name.push(format!("-{number}"));
-        }
-        let candidate = PathBuf::from(name);
+        name.push(backup);
+        PathBuf::from(name)
+    });
+    for candidate in &candidates {
         // symlink_metadata: a dangling link still takes the name.
-        match std::fs::symlink_metadata(&candidate) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(candidate),
+        match std::fs::symlink_metadata(candidate) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(candidate.clone());
+            }
             Err(error) => return Err(error),
             Ok(_) => {}
         }
@@ -561,18 +637,18 @@ fn repair_backup_path(part_path: &Path) -> std::io::Result<PathBuf> {
     Err(std::io::Error::new(
         std::io::ErrorKind::AlreadyExists,
         format!(
-            "{REPAIR_BACKUP_NAMES} repair backups already exist beside {}",
-            part_path.display()
+            "{} are in the way and may hold an earlier version of the file. Check them, then delete them",
+            list_paths(&candidates)
         ),
     ))
 }
 
 #[cfg(windows)]
 fn exchange_repair_files_blocking(
-    part_path: &Path,
-    final_path: &Path,
+    entries: &Entries,
     expected: ExistingFileFingerprint,
 ) -> anyhow::Result<PathBuf> {
+    let (part_path, final_path) = (entries.part.path(), entries.target.path());
     let backup_path = repair_backup_path(part_path)?;
     let replace_result = replace_file_with_backup_blocking(final_path, part_path, &backup_path);
     finish_windows_repair_exchange_blocking(final_path, &backup_path, expected, replace_result)
@@ -634,7 +710,6 @@ fn finish_windows_repair_exchange_blocking(
                         paths: vec![backup_path.to_path_buf()],
                     });
             }
-            fsync_parent_dir_best_effort_blocking(final_path);
             Err(source).with_context(|| {
                 format!(
                     "Windows could not finish replacing {}; kei put the original back",
@@ -648,10 +723,10 @@ fn finish_windows_repair_exchange_blocking(
 
 #[cfg(windows)]
 fn restore_exchanged_repair_files_blocking(
-    part_path: &Path,
-    final_path: &Path,
+    entries: &Entries,
     displaced_path: &Path,
 ) -> std::io::Result<()> {
+    let (part_path, final_path) = (entries.part.path(), entries.target.path());
     if part_path.try_exists()? {
         return Err(std::io::Error::new(
             std::io::ErrorKind::AlreadyExists,

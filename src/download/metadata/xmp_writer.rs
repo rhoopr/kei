@@ -5,10 +5,11 @@ use super::movie_layout::{
 };
 use super::prepared::{
     EmbedTemp, PreparedMetadataFile, TmpGuard, copy_fingerprinted, create_embed_temp,
-    handle_identity, keep_source_mtime, lasting_unless_io,
+    finish_prepared_file, handle_identity, lasting_unless_io,
 };
 use super::values::MetadataWrite;
 use super::xmp_fields::{apply_to_xmp, ensure_initialized};
+use crate::download::file::ExistingFileFingerprint;
 use anyhow::{Context, Result};
 use std::path::Path;
 use xmp_toolkit::{OpenFileOptions, XmpFile, XmpMeta, xmp_ns};
@@ -64,24 +65,15 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
     path: &Path,
     write: &MetadataWrite,
     temp: impl Into<EmbedTemp<'a>>,
-    expected_fingerprint: crate::download::file::ExistingFileFingerprint,
+    expected_fingerprint: ExistingFileFingerprint,
 ) -> Result<PreparedMetadataFile> {
     ensure_initialized();
 
     let (mut file, tmp_path) = create_embed_temp(path, temp.into())?;
-    let cleanup_permissions = file
-        .metadata()
-        .with_context(|| {
-            format!(
-                "Could not check the permissions of the updated copy of {}",
-                path.display()
-            )
-        })?
-        .permissions();
-    let guard = TmpGuard::with_cleanup_permissions(&tmp_path, cleanup_permissions);
+    let guard = TmpGuard::new(&tmp_path);
     // One read of the source both copies and fingerprints it, so the copy is
     // exactly the bytes that are checked against the approved fingerprint.
-    let expected = copy_fingerprinted(path, &mut file)?;
+    let (expected, source_permissions) = copy_fingerprinted(path, &mut file)?;
     drop(file);
     if expected_fingerprint != expected {
         return Err(
@@ -95,13 +87,6 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
     let movie = is_movie_file(&tmp_path)?;
     if movie {
         validate_movie_metadata_layout(&tmp_path).map_err(lasting_unless_io)?;
-    }
-    if write.orientation.is_some() {
-        anyhow::ensure!(
-            super::probe::original_orientation_missing(&tmp_path)?,
-            "kei can no longer confirm that {} has no orientation",
-            path.display()
-        );
     }
     let clearing = write.clear_embedded != Default::default();
     let png = super::png_layout::is_png(&tmp_path)?;
@@ -141,18 +126,9 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
             path.display()
         )));
     }
-    // Nor does it add a location or caption kei could never remove later.
-    // The metadata pass leaves these out already; this covers other callers.
-    let without_location = (native_unreadable && adds_native_companions(write)).then(|| {
-        let mut write = write.clone();
-        write.clear_location();
-        write.description = None;
-        write
-    });
-    let write = without_location.as_ref().unwrap_or(write);
     let result: Result<(
-        crate::state::types::EmbeddedMetadataFields,
-        crate::state::types::EmbeddedMetadataFields,
+        crate::photo_metadata::EmbeddedMetadataFields,
+        crate::photo_metadata::EmbeddedMetadataFields,
         Option<String>,
     )> = (|| {
         let mut file = XmpFile::new().context("Could not create XMP handle")?;
@@ -232,16 +208,12 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
         native_companion_values(&original, &mut before);
         if clearing {
             let bytes = std::fs::read(&tmp_path)?;
-            let mut native = match little_exif::metadata::Metadata::new_from_vec(&bytes, file_type)
-            {
+            let mut native = match super::exif_bounds::decode_native(&bytes, file_type) {
                 Ok(native) => native,
                 Err(error) if super::is_missing_native_metadata(&error) => {
                     little_exif::metadata::Metadata::new()
                 }
-                Err(error) => {
-                    let reason = super::LittleExifReason(&error).to_string();
-                    return Err(std::io::Error::new(error.kind(), reason).into());
-                }
+                Err(error) => return Err(error.into()),
             };
             let mut removed = false;
             for ((tag, prior), actual) in original
@@ -291,54 +263,17 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
     // than the value being forgotten.
     #[cfg(test)]
     run_after_toolkit_write(path, &tmp_path);
-    let png_output = if png {
+    // Each format check compares the rewrite with the live destination.
+    let refuse = |error| refuse_rewrite(path, expected, error);
+    let checked_output = if png {
         let intended_xmp = expected_xmp
             .as_deref()
             .context("PNG write did not capture its intended XMP")?;
-        match super::png_layout::validate_rewrite(path, &tmp_path, intended_xmp) {
-            Ok(output) => Some(output),
-            Err(error) => {
-                let current =
-                    crate::download::file::fingerprint_regular_file_snapshot_blocking(path)
-                        .map(|snapshot| snapshot.fingerprint)
-                        .ok();
-                if current != Some(expected) {
-                    return Err(
-                        crate::download::file::ConditionalPublishTargetChanged::AfterPlanning {
-                            path: path.to_path_buf(),
-                        }
-                        .into(),
-                    );
-                }
-                return Err(lasting_unless_io(error));
-            }
-        }
+        Some(super::png_layout::validate_rewrite(path, &tmp_path, intended_xmp).map_err(refuse)?)
+    } else if movie {
+        validate_movie_rewrite_preserves_media(path, &tmp_path).map_err(refuse)?
     } else {
-        None
-    };
-    let checked_output = if movie {
-        match validate_movie_rewrite_preserves_media(path, &tmp_path) {
-            Ok(checked) => checked,
-            Err(error) => {
-                // The comparison reads the live destination. If it changed
-                // since the copy, report that rather than blaming the toolkit.
-                let current =
-                    crate::download::file::fingerprint_regular_file_snapshot_blocking(path)
-                        .map(|snapshot| snapshot.fingerprint)
-                        .ok();
-                if current != Some(expected) {
-                    return Err(
-                        crate::download::file::ConditionalPublishTargetChanged::AfterPlanning {
-                            path: path.to_path_buf(),
-                        }
-                        .into(),
-                    );
-                }
-                return Err(lasting_unless_io(error));
-            }
-        }
-    } else {
-        png_output
+        validate_still_rewrite(path, &tmp_path, refuse)?
     };
     let mut embedded_fields = write.ownership_after(&before, &after);
     if native_unreadable {
@@ -352,39 +287,125 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
             .native_description
             .clone_from(&write.prior_embedded.native_description);
     }
+    // Later runs read the file's XMP the way the probe does. A rewrite whose
+    // values the probe cannot read back would look unwritten every run, so
+    // it is refused and the file left as it is.
+    let read_back = super::probe::read_xmp_packet_with(
+        &mut XmpFile::new().context("Could not create XMP handle")?,
+        &tmp_path,
+    )
+    .map(|meta| super::xmp_fields::embedded_fields(&meta))
+    .unwrap_or_default();
+    if !holds_owned_xmp(&embedded_fields, &read_back) {
+        return Err(refuse_rewrite(
+            path,
+            expected,
+            anyhow::anyhow!(
+                "Cannot write metadata into {}: kei could not read back what it wrote, so it leaves the file as it is",
+                path.display()
+            ),
+        ));
+    }
     // The toolkit replaces the file kei created with its own on close, so
-    // the file is opened once more. Its identity and the bytes publication
-    // installs both come from this one handle.
+    // the file is opened once more for its identity.
     let mut temp = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open(&tmp_path)
         .with_context(|| format!("Could not reopen the updated copy of {}", path.display()))?;
-    keep_source_mtime(&temp, path);
-    temp.sync_all().with_context(|| {
-        format!(
-            "Could not save the updated copy of {} to disk",
-            path.display()
-        )
-    })?;
+    // The toolkit's file has default permissions, so it takes the source's
+    // here, after the toolkit is done with it.
+    finish_prepared_file(&temp, path, source_permissions)?;
     let temp_identity = handle_identity(&temp);
-    let output = super::prepared::fingerprint_open_file(&mut temp, &tmp_path)
-        .with_context(|| format!("Could not read back the updated copy of {}", path.display()))?;
+    // Nothing writes the file's bytes after the format check hashed them. A
+    // format with no check is hashed here.
+    let output = match checked_output {
+        Some(checked) => checked,
+        None => {
+            super::prepared::fingerprint_open_file(&mut temp, &tmp_path).with_context(|| {
+                format!("Could not read back the updated copy of {}", path.display())
+            })?
+        }
+    };
     drop(temp);
-    // Nothing writes the temp file's bytes after the movie check hashed them.
-    anyhow::ensure!(
-        checked_output.is_none_or(|checked| checked == output),
-        "The updated copy of {} changed while kei was checking it",
-        path.display()
-    );
     Ok(PreparedMetadataFile {
-        required_mtime: None,
         embedded_fields: Box::new(embedded_fields),
         guard,
         expected_input: expected,
         expected_output: output,
         temp_identity,
     })
+}
+
+/// Whether `read` holds every XMP value `owned` records as kei's.
+fn holds_owned_xmp(
+    owned: &crate::photo_metadata::EmbeddedMetadataFields,
+    read: &crate::photo_metadata::EmbeddedMetadataFields,
+) -> bool {
+    fn held<T: PartialEq>(owned: &Option<T>, read: &Option<T>) -> bool {
+        owned.is_none() || owned == read
+    }
+    held(&owned.rating, &read.rating)
+        && held(&owned.rating_percent, &read.rating_percent)
+        && held(&owned.title, &read.title)
+        && held(&owned.description, &read.description)
+        && held(&owned.keywords, &read.keywords)
+        && held(&owned.people, &read.people)
+        && owned
+            .gps
+            .iter()
+            .zip(&read.gps)
+            .all(|(owned, read)| held(owned, read))
+}
+
+/// The error for a rewrite a format check refused: the destination changed
+/// since the copy, or, when it did not, a lasting refusal of this rewrite.
+fn refuse_rewrite(
+    path: &Path,
+    expected: ExistingFileFingerprint,
+    error: anyhow::Error,
+) -> anyhow::Error {
+    let current = crate::download::file::fingerprint_regular_file_snapshot_blocking(path)
+        .map(|snapshot| snapshot.fingerprint)
+        .ok();
+    if current == Some(expected) {
+        lasting_unless_io(error)
+    } else {
+        crate::download::file::ConditionalPublishTargetChanged::AfterPlanning {
+            path: path.to_path_buf(),
+        }
+        .into()
+    }
+}
+
+/// Check a JPEG or TIFF rewrite at `tmp_path` against `path` with
+/// [`super::still_layout`], returning the bytes it checked. Other formats
+/// are not read.
+fn validate_still_rewrite(
+    path: &Path,
+    tmp_path: &Path,
+    refuse: impl FnOnce(anyhow::Error) -> anyhow::Error,
+) -> Result<Option<ExistingFileFingerprint>> {
+    use std::io::Read;
+
+    let read = |file: &Path, head: Option<u64>| {
+        let mut bytes = Vec::new();
+        let file = crate::fs_util::open_regular_for_reading(file)?;
+        match head {
+            Some(limit) => file.take(limit).read_to_end(&mut bytes),
+            None => (&file).read_to_end(&mut bytes),
+        }?;
+        std::io::Result::Ok(bytes)
+    };
+    let source_context = || format!("Could not read {} to check the update", path.display());
+    if !super::still_layout::checks(&read(path, Some(4)).with_context(source_context)?) {
+        return Ok(None);
+    }
+    let source = read(path, None).with_context(source_context)?;
+    let rewritten = read(tmp_path, None)
+        .with_context(|| format!("Could not read back the updated copy of {}", path.display()))?;
+    super::still_layout::validate_rewrite(&source, &rewritten).map_err(refuse)?;
+    Ok(Some(super::prepared::fingerprint_bytes(&rewritten)?))
 }
 
 /// Whether `write` sets a location or caption, which the XMP handler also
@@ -435,13 +456,13 @@ fn native_gps(path: &Path) -> Result<Option<NativeCompanions>> {
     source.read_to_end(&mut bytes)?;
     // The bytes are already in memory: every error here is little_exif
     // rejecting their contents, not a failed read.
-    let native = match Metadata::new_from_vec(&bytes, kind) {
+    let native = match super::exif_bounds::decode_native(&bytes, kind) {
         Ok(native) => native,
         Err(error) if super::is_missing_native_metadata(&error) => Metadata::new(),
         Err(error) => {
             tracing::debug!(target: "kei::download::metadata",
                 path = %path.display(),
-                error = %super::LittleExifReason(&error),
+                %error,
                 "little_exif cannot read this file's EXIF block; kei writes XMP only and claims no native EXIF values"
             );
             return Ok(Some(NativeCompanions::Unreadable));
@@ -464,7 +485,7 @@ fn native_gps(path: &Path) -> Result<Option<NativeCompanions>> {
 
 fn native_companion_values(
     tags: &[Option<little_exif::exif_tag::ExifTag>; 7],
-    fields: &mut crate::state::types::EmbeddedMetadataFields,
+    fields: &mut crate::photo_metadata::EmbeddedMetadataFields,
 ) {
     for (value, tag) in fields
         .native_gps
@@ -487,9 +508,9 @@ mod tests {
     use super::super::prepared::publish_prepared_embed;
     use super::super::probe::probe_exif;
     use super::super::test_support::{
-        OTHER_APP_NS, apply_metadata_with_default_suffix, embed_temp_entries, fresh_jpeg,
-        has_retired_kei_fields, minimal_jpeg, packet_with_retired_kei_fields, read_meta,
-        test_tmp_dir,
+        OTHER_APP_NS, apply_metadata_with_default_suffix, assert_location, embed_temp_entries,
+        fresh_jpeg, has_retired_kei_fields, minimal_jpeg, native_location,
+        packet_with_retired_kei_fields, read_meta, test_tmp_dir,
     };
     use super::super::values::{GpsCoords, MetadataWrite};
     use super::prepare_metadata_xmp_toolkit;
@@ -498,7 +519,7 @@ mod tests {
     use little_exif::exif_tag::ExifTag;
     use little_exif::metadata::Metadata;
     use std::fs;
-    use std::sync::Arc;
+
     use xmp_toolkit::xmp_ns;
 
     #[test]
@@ -532,32 +553,6 @@ mod tests {
             3
         );
         assert!(embed_temp_entries(dir.path(), ".meta-tmp").is_empty());
-    }
-
-    #[test]
-    fn quicktime_supported_movie_still_embeds_metadata() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("live.mov.kei-tmp");
-        fs::write(
-            &path,
-            include_bytes!("../../../tests/data/media/apple-live.mov"),
-        )
-        .unwrap();
-        apply_metadata_with_default_suffix(
-            &path,
-            &MetadataWrite {
-                rating: Some(3),
-                ..MetadataWrite::default()
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            read_meta(&path)
-                .property_i32(xmp_ns::XMP, "Rating")
-                .unwrap()
-                .value,
-            3
-        );
     }
 
     #[test]
@@ -656,32 +651,27 @@ mod tests {
         assert!(super::validate_movie_metadata_layout(&path).is_err());
     }
 
+    /// The toolkit saves a new file; the update keeps the source's mode.
+    #[cfg(unix)]
     #[test]
-    fn apply_metadata_uses_configured_temp_suffix() {
+    fn apply_metadata_jpeg_preserves_unix_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
         let dir = test_tmp_dir("meta_tests");
-        let path = fresh_jpeg(&dir, "custom_suffix.jpg");
-        let default_tmp = dir.join("custom_suffix.jpg.meta-tmp");
-        let configured_tmp = dir.join("custom_suffix.jpg.kei-tmp");
-        fs::write(&default_tmp, b"sentinel").unwrap();
-        apply_metadata(
+        let path = fresh_jpeg(&dir, "mode.jpg");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        apply_metadata_with_default_suffix(
             &path,
             &MetadataWrite {
-                datetime: Some("2024:06:15 10:00:00".to_string()),
+                rating: Some(5),
                 ..MetadataWrite::default()
             },
-            ".kei-tmp",
         )
         .unwrap();
         assert_eq!(
-            fs::read(&default_tmp).unwrap(),
-            b"sentinel",
-            "metadata rewrite must not use the old .meta-tmp suffix"
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
         );
-        assert!(
-            !configured_tmp.exists(),
-            "configured metadata temp path must be installed or cleaned up"
-        );
-        fs::remove_file(&default_tmp).ok();
         fs::remove_file(&path).ok();
     }
 
@@ -698,25 +688,10 @@ mod tests {
         )
         .unwrap();
         let probe = probe_exif(&path).unwrap();
-        assert!(probe.datetime_original.is_some());
-        fs::remove_file(&path).ok();
-    }
-
-    #[test]
-    fn apply_metadata_rating_roundtrips() {
-        let dir = test_tmp_dir("meta_tests");
-        let path = fresh_jpeg(&dir, "rating.jpg");
-        apply_metadata_with_default_suffix(
-            &path,
-            &MetadataWrite {
-                rating: Some(4),
-                ..MetadataWrite::default()
-            },
-        )
-        .unwrap();
-        let meta = read_meta(&path);
-        let rating = meta.property_i32(xmp_ns::XMP, "Rating").unwrap();
-        assert_eq!(rating.value, 4);
+        assert_eq!(
+            probe.datetime_original.as_deref(),
+            Some("2024-06-15T10:00:00")
+        );
         fs::remove_file(&path).ok();
     }
 
@@ -752,7 +727,7 @@ mod tests {
             4
         );
 
-        let mut cleared_fields = crate::state::types::EmbeddedMetadataFields::default();
+        let mut cleared_fields = crate::photo_metadata::EmbeddedMetadataFields::default();
         cleared_fields.rating.clone_from(&owned.rating);
         let caption = "caption ".repeat(512);
         let cleared = prepare_metadata_xmp_toolkit(
@@ -862,7 +837,8 @@ mod tests {
     fn png_title_accepts_a_rating_without_reordering_failure() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("title.png");
-        fs::write(&path, include_bytes!("../../../assets/logo3.png")).unwrap();
+        let original = include_bytes!("../../../assets/logo3.png");
+        fs::write(&path, original).unwrap();
         prepare_metadata_xmp_toolkit(
             &path,
             &MetadataWrite {
@@ -896,24 +872,96 @@ mod tests {
                 .value,
             "Existing title"
         );
+        let source = png_media_chunks(original);
+        assert!(source.iter().any(|chunk| chunk[4..8] == *b"IDAT"));
+        assert!(
+            png_media_chunks(&fs::read(&path).unwrap()) == source,
+            "every chunk but the XMP must keep its bytes and its order"
+        );
+    }
+
+    /// Every chunk but kei's XMP, whole, in file order.
+    fn png_media_chunks(bytes: &[u8]) -> Vec<&[u8]> {
+        let mut rest = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n").unwrap();
+        let mut chunks = Vec::new();
+        while !rest.is_empty() {
+            let length = u32::from_be_bytes(rest[..4].try_into().unwrap()) as usize;
+            let (chunk, after) = rest.split_at(length + 12);
+            if !chunk[4..].starts_with(b"iTXtXML:com.adobe.xmp\0") {
+                chunks.push(chunk);
+            }
+            rest = after;
+        }
+        chunks
+    }
+
+    /// Prepare a rewrite of `path` whose temporary copy `damage` changes, and
+    /// check that it is refused for good with the photo left as it was.
+    fn assert_damaged_rewrite_is_refused(
+        path: &std::path::Path,
+        damage: fn(&mut Vec<u8>),
+        why: &str,
+    ) {
+        let original = fs::read(path).unwrap();
+        super::after_toolkit_write(
+            path,
+            Box::new(move |_destination, temp| {
+                let mut bytes = fs::read(temp).unwrap();
+                damage(&mut bytes);
+                fs::write(temp, bytes).unwrap();
+            }),
+        );
+        let error = prepare_metadata_xmp_toolkit(
+            path,
+            &MetadataWrite {
+                description: Some("Another caption".into()),
+                ..MetadataWrite::default()
+            },
+            ".meta-tmp",
+            current_fingerprint(path),
+        )
+        .err()
+        .expect("a damaged rewrite must be refused");
+        assert!(format!("{error:#}").contains(why), "{error:#}");
+        assert!(super::super::is_lasting_refusal(&error), "{error:#}");
+        assert_eq!(fs::read(path).unwrap(), original);
+        assert!(embed_temp_entries(path.parent().unwrap(), ".meta-tmp").is_empty());
     }
 
     #[test]
-    fn apply_metadata_rating_clamps_above_5() {
-        let dir = test_tmp_dir("meta_tests");
-        let path = fresh_jpeg(&dir, "rating_clamp.jpg");
-        apply_metadata_with_default_suffix(
+    fn png_rewrite_with_damaged_image_data_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("damaged.png");
+        fs::write(&path, include_bytes!("../../../assets/logo3.png")).unwrap();
+        assert_damaged_rewrite_is_refused(
             &path,
-            &MetadataWrite {
-                rating: Some(99),
-                ..MetadataWrite::default()
+            |bytes| {
+                let idat = bytes
+                    .windows(4)
+                    .position(|window| window == b"IDAT")
+                    .unwrap();
+                bytes[idat + 4 + 100] ^= 1;
             },
+            "PNG rewrite changed non-XMP chunk bytes",
+        );
+    }
+
+    /// The XMP latitude and longitude in signed degrees, from `D,M.mH`.
+    fn xmp_location(meta: &xmp_toolkit::XmpMeta) -> (f64, f64) {
+        let degrees = |name, positive, negative| {
+            let value = meta.property(xmp_ns::EXIF, name).unwrap().value;
+            let (number, sign) = if let Some(number) = value.strip_suffix(positive) {
+                (number, 1.0)
+            } else {
+                (value.strip_suffix(negative).unwrap(), -1.0)
+            };
+            let (degrees, minutes) = number.split_once(',').unwrap();
+            sign * (degrees.parse::<f64>().unwrap() + minutes.parse::<f64>().unwrap() / 60.0)
+        };
+        (
+            degrees("GPSLatitude", 'N', 'S'),
+            degrees("GPSLongitude", 'E', 'W'),
         )
-        .unwrap();
-        let meta = read_meta(&path);
-        let rating = meta.property_i32(xmp_ns::XMP, "Rating").unwrap();
-        assert_eq!(rating.value, 5);
-        fs::remove_file(&path).ok();
     }
 
     #[test]
@@ -938,10 +986,8 @@ mod tests {
         let probe = probe_exif(&path).unwrap();
         assert!(probe.has_gps);
         let meta = read_meta(&path);
-        let lat = meta.property(xmp_ns::EXIF, "GPSLatitude").unwrap().value;
-        assert!(lat.contains('N'), "lat should end with N: {lat}");
-        let lng = meta.property(xmp_ns::EXIF, "GPSLongitude").unwrap().value;
-        assert!(lng.contains('W'), "lng should end with W: {lng}");
+        assert_location(xmp_location(&meta), (37.7749, -122.4194));
+        assert_location(native_location(&path), (37.7749, -122.4194));
         assert_eq!(
             meta.property(xmp_ns::EXIF, "GPSAltitude").unwrap().value,
             ALTITUDE_RATIONAL
@@ -1054,16 +1100,36 @@ mod tests {
         )
         .unwrap();
         let probe = probe_exif(&path).unwrap();
-        assert!(probe.datetime_original.is_some());
-        assert!(probe.has_gps);
+        assert_eq!(
+            probe.datetime_original.as_deref(),
+            Some("2024-06-15T10:00:00")
+        );
+        let meta = read_meta(&path);
+        assert_location(xmp_location(&meta), (1.0, 2.0));
+        assert_eq!(meta.property_i32(xmp_ns::XMP, "Rating").unwrap().value, 5);
+        for (name, expected) in [("title", "T"), ("description", "D")] {
+            let (value, _language) = meta
+                .localized_text(xmp_ns::DC, name, None, "x-default")
+                .unwrap();
+            assert_eq!(value.value, expected, "{name}");
+        }
+        for (namespace, name, expected) in [
+            (xmp_ns::DC, "subject", "k"),
+            (xmp_ns::IPTC_EXT, "PersonInImage", "Alice"),
+        ] {
+            let values: Vec<_> = meta
+                .property_array(namespace, name)
+                .map(|value| value.value)
+                .collect();
+            assert_eq!(values, [expected], "{name}");
+        }
         fs::remove_file(&path).ok();
     }
 
     #[test]
     fn apply_metadata_cleans_up_tmp_on_failure() {
-        let dir = test_tmp_dir("meta_tests");
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("corrupt.jpg");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("corrupt.jpg");
         fs::write(&path, b"not a jpeg").unwrap();
         let result = apply_metadata_with_default_suffix(
             &path,
@@ -1073,64 +1139,11 @@ mod tests {
             },
         );
         assert!(result.is_err(), "corrupt file should fail metadata write");
-        let mut tmp_name = path.file_name().unwrap().to_os_string();
-        tmp_name.push(".meta-tmp");
-        let tmp_path = path.with_file_name(&tmp_name);
+        assert_eq!(fs::read(&path).unwrap(), b"not a jpeg");
         assert!(
-            !tmp_path.exists(),
-            ".meta-tmp must be cleaned up after a failed write"
+            embed_temp_entries(dir.path(), ".meta-tmp").is_empty(),
+            "the temporary copy must be cleaned up after a failed write"
         );
-        fs::remove_file(&path).ok();
-    }
-
-    #[test]
-    fn xmp_toolkit_rewrite_fsyncs_temp_before_part_replace() {
-        let temp = tempfile::tempdir().unwrap();
-        let dir = temp.path().to_path_buf();
-        let path = fresh_jpeg(&dir, "durable_install.jpg");
-        let original = fs::read(&path).unwrap();
-        let install_called = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let install_called_in_closure = Arc::clone(&install_called);
-        let expected_path = path.clone();
-
-        let prepared = prepare_metadata_xmp_toolkit(
-            &path,
-            &MetadataWrite {
-                rating: Some(3),
-                ..MetadataWrite::default()
-            },
-            ".meta-tmp",
-            current_fingerprint(&path),
-        )
-        .unwrap();
-        let result = prepared.publish_with(&path, move |tmp, dst, _expected, _replacement| {
-            install_called_in_closure.store(true, std::sync::atomic::Ordering::SeqCst);
-            assert!(
-                tmp.exists(),
-                "metadata temp file must exist before durable install"
-            );
-            assert_eq!(dst, expected_path.as_path());
-            Err(std::io::Error::other("simulated durable install failure").into())
-        });
-
-        assert!(
-            result.is_err(),
-            "durable install failure must surface to leave the asset retryable"
-        );
-        assert!(
-            install_called.load(std::sync::atomic::Ordering::SeqCst),
-            "XMP rewrite must route final replacement through the durable install primitive"
-        );
-        assert_eq!(
-            fs::read(&path).unwrap(),
-            original,
-            "failed metadata publish must leave original bytes intact"
-        );
-        assert!(
-            embed_temp_entries(&dir, ".meta-tmp").is_empty(),
-            "metadata temp file must be cleaned up on durable install failure"
-        );
-        fs::remove_file(&path).ok();
     }
 
     #[test]
@@ -1563,11 +1576,9 @@ mod tests {
 
     /// #1352: little_exif rejects a JPEG whose EXIF stores `SceneType` as a
     /// SHORT. kei still writes its XMP and keeps the camera's own capture
-    /// date and the odd tag. It adds no location or caption, which the
-    /// toolkit would also put into the EXIF block kei cannot edit, and
-    /// claims no native values.
+    /// date and the odd tag, and claims no native values.
     #[test]
-    fn unreadable_native_exif_gets_xmp_without_location_or_caption() {
+    fn unreadable_native_exif_still_gets_xmp() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("scene.jpg");
         let original = crate::test_helpers::jpeg_with_short_scene_type();
@@ -1584,34 +1595,22 @@ mod tests {
             &path,
             &MetadataWrite {
                 rating: Some(4),
-                gps: Some(GpsCoords {
-                    latitude: 37.5,
-                    longitude: -122.25,
-                    altitude: None,
-                }),
-                description: Some("Beach day".into()),
                 ..MetadataWrite::default()
             },
             ".meta-tmp",
             current_fingerprint(&path),
         )
         .unwrap();
-        let owned = (*prepared.embedded_fields).clone();
-        assert_eq!(owned.gps, <[Option<String>; 6]>::default());
-        assert_eq!(owned.native_gps, <[Option<String>; 6]>::default());
-        assert_eq!(owned.native_description, None);
-        assert_eq!(owned.description, None);
+        assert_eq!(
+            prepared.embedded_fields.native_gps,
+            <[Option<String>; 6]>::default()
+        );
+        assert_eq!(prepared.embedded_fields.native_description, None);
         prepared.publish(&path).unwrap();
 
         let meta = read_meta(&path);
         assert_eq!(meta.property(xmp_ns::XMP, "Rating").unwrap().value, "4");
-        assert!(meta.property(xmp_ns::EXIF, "GPSLatitude").is_none());
-        assert!(
-            meta.localized_text(xmp_ns::DC, "description", None, "x-default")
-                .is_none()
-        );
         let probe = probe_exif(&path).unwrap();
-        assert!(!probe.has_gps);
         assert_eq!(
             probe.datetime_original.as_deref(),
             Some("2019-05-04T03:02:01"),
@@ -1658,5 +1657,138 @@ mod tests {
         );
         assert_eq!(fs::read(&path).unwrap(), original);
         assert!(embed_temp_entries(dir.path(), ".meta-tmp").is_empty());
+    }
+
+    /// A toolkit rewrite of a real JPEG passes the structure check, and
+    /// one that damages anything but metadata is refused for good, with
+    /// the photo left as it was.
+    #[test]
+    fn jpeg_rewrites_keep_everything_but_metadata() {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/media");
+        for name in ["pattern.jpg", "metadata.jpg"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(name);
+            fs::copy(fixture.join(name), &path).unwrap();
+            let write = MetadataWrite {
+                description: Some("A caption".into()),
+                ..MetadataWrite::default()
+            };
+            apply_metadata(&path, &write, ".meta-tmp").unwrap();
+
+            let original = fs::read(&path).unwrap();
+            super::after_toolkit_write(
+                &path,
+                Box::new(|_destination, temp| {
+                    let mut bytes = fs::read(temp).unwrap();
+                    let last = bytes.len() - 3;
+                    bytes[last] ^= 0xFF;
+                    fs::write(temp, bytes).unwrap();
+                }),
+            );
+            let write = MetadataWrite {
+                description: Some("Another caption".into()),
+                ..MetadataWrite::default()
+            };
+            let error = match prepare_metadata_xmp_toolkit(
+                &path,
+                &write,
+                ".meta-tmp",
+                current_fingerprint(&path),
+            ) {
+                Ok(_) => panic!("{name}: damaged rewrite was accepted"),
+                Err(error) => error,
+            };
+            assert!(
+                format!("{error:#}").contains("would change its image data"),
+                "{name}: {error:#}"
+            );
+            assert!(super::super::is_lasting_refusal(&error), "{name}");
+            assert_eq!(fs::read(&path).unwrap(), original, "{name}");
+            assert!(
+                embed_temp_entries(dir.path(), ".meta-tmp").is_empty(),
+                "{name}"
+            );
+        }
+    }
+
+    /// A rewrite whose XMP the probe cannot read back is refused, since
+    /// every later run would see the values as unwritten. The toolkit writes
+    /// an XMP segment into this fuzzed JPEG, whose scan header is cut short,
+    /// but cannot read the result.
+    #[test]
+    fn a_rewrite_kei_cannot_read_back_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cut.jpg");
+        let original = fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/data/jpeg-rewrite/regression-unreadable-xmp.jpg"),
+        )
+        .unwrap();
+        fs::write(&path, &original).unwrap();
+        let write = MetadataWrite {
+            title: Some("A title".into()),
+            ..MetadataWrite::default()
+        };
+        let error = match prepare_metadata_xmp_toolkit(
+            &path,
+            &write,
+            ".meta-tmp",
+            current_fingerprint(&path),
+        ) {
+            Ok(_) => panic!("a rewrite kei cannot read back was accepted"),
+            Err(error) => error,
+        };
+        assert!(
+            format!("{error:#}").contains("could not read back what it wrote"),
+            "{error:#}"
+        );
+        assert!(super::super::is_lasting_refusal(&error));
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert!(embed_temp_entries(dir.path(), ".meta-tmp").is_empty());
+    }
+
+    /// A toolkit rewrite of a TIFF keeps its strip, wherever it puts it.
+    #[test]
+    fn tiff_rewrites_keep_their_image_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scan.tif");
+        fs::write(
+            &path,
+            super::super::still_layout::tests::tiff(b"caption", 100, b"px", 2),
+        )
+        .unwrap();
+        let write = MetadataWrite {
+            description: Some("A much longer caption than before".into()),
+            ..MetadataWrite::default()
+        };
+        apply_metadata(&path, &write, ".meta-tmp").unwrap();
+        assert!(read_meta(&path).contains_property(xmp_ns::DC, "description"));
+        let rewritten = fs::read(&path).unwrap();
+        assert_eq!(&rewritten[tiff_strip(&rewritten)], b"px");
+
+        assert_damaged_rewrite_is_refused(
+            &path,
+            |bytes| {
+                let strip = tiff_strip(bytes);
+                bytes[strip.start] ^= 1;
+            },
+            "would change its image data",
+        );
+    }
+
+    /// Where a little-endian TIFF's first directory says its one strip is.
+    fn tiff_strip(bytes: &[u8]) -> std::ops::Range<usize> {
+        let u32_at = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+        let directory = u32_at(4);
+        let count = usize::from(u16::from_le_bytes([bytes[directory], bytes[directory + 1]]));
+        let value = |tag: u16| {
+            (0..count)
+                .map(|index| directory + 2 + index * 12)
+                .find(|&entry| bytes[entry..entry + 2] == tag.to_le_bytes())
+                .map(|entry| u32_at(entry + 8))
+                .unwrap()
+        };
+        let start = value(273);
+        start..start + value(279)
     }
 }

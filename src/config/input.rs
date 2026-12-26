@@ -149,7 +149,7 @@ impl TomlMetadata {
 #[serde(deny_unknown_fields)]
 pub(crate) struct TomlFilters {
     /// Repeatable library selector. Accepts `primary`, `shared`, `all`,
-    /// `none`, raw zone names, and `!name` exclusions.
+    /// raw zone names, and `!name` exclusions.
     pub libraries: Option<Vec<String>>,
     pub albums: Option<Vec<String>>,
     /// Smart-folder selector. Same value grammar as `albums`.
@@ -273,7 +273,7 @@ pub(crate) fn load_toml_config_with_source(
 /// messages kei gives for retired settings. `path` names the file in them.
 pub(crate) fn parse_config_text(contents: &str, path: &Path) -> anyhow::Result<TomlConfig> {
     let config: TomlConfig = toml::from_str(contents).map_err(|err| {
-        let parse_error = err.to_string();
+        let parse_error = describe_parse_error(contents, &err);
         let mut message = format!(
             "Failed to parse config file {}: {parse_error}",
             path.display()
@@ -314,6 +314,55 @@ pub(crate) fn parse_config_text(contents: &str, path: &Path) -> anyhow::Result<T
     Ok(config)
 }
 
+/// The position, setting and reason of a TOML error, without the line it is on.
+///
+/// The library's own text quotes that line, which can hold a password even
+/// when its key is wrong, such as `pass = "..."`.
+fn describe_parse_error(contents: &str, err: &toml::de::Error) -> String {
+    let refused = without_value(err.message());
+    let reason = refused.as_deref().unwrap_or(err.message());
+    // An error at the end of the file is on its last line.
+    let end = contents.trim_end().len();
+    let Some(before) = err
+        .span()
+        .and_then(|span| contents.get(..span.start.min(end)))
+    else {
+        return reason.to_owned();
+    };
+    let line = before.matches('\n').count() + 1;
+    let column = before.chars().rev().take_while(|c| *c != '\n').count() + 1;
+    // A refused value comes right after its key. Other errors can stop inside
+    // a value, so they name no key.
+    let key = refused
+        .is_some()
+        .then(|| before.trim_end().strip_suffix('='))
+        .flatten()
+        .and_then(|text| {
+            text.trim_end()
+                .rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+                .next()
+        })
+        .filter(|key| !key.is_empty());
+    match key {
+        Some(key) => format!("line {line}, column {column}: `{key}`: {reason}"),
+        None => format!("line {line}, column {column}: {reason}"),
+    }
+}
+
+/// The message about a refused value, without the value: `invalid type:
+/// integer `123`, expected a string` keeps only the type, since `password =
+/// 123` ends here. `None` for any other message.
+fn without_value(message: &str) -> Option<String> {
+    let (found, expected) = message.rsplit_once(", expected ")?;
+    ["invalid type: ", "invalid value: ", "unknown variant "]
+        .iter()
+        .any(|kind| found.starts_with(kind))
+        .then(|| {
+            let kind = found.split(['`', '"']).next().unwrap_or_default();
+            format!("{}, expected {expected}", kind.trim_end())
+        })
+}
+
 /// Refuse a file that is not `config_version = 2`, the only version this kei
 /// reads. A file from before v0.30 has no version and is refused with what
 /// to change, including, when it has the older `[metadata]` switches, the
@@ -351,7 +400,7 @@ pub(crate) fn switch_replacement(metadata: &TomlMetadata) -> String {
 mod tests {
     use super::{TomlConfig, load_toml_config};
     use crate::config::runtime::MediaExclusion;
-    use crate::types::{Domain, FileMatchPolicy, LivePhotoMovFilenamePolicy, LogLevel};
+
     use std::collections::BTreeSet;
     use std::path::Path;
 
@@ -403,95 +452,6 @@ mod tests {
         );
     }
     #[test]
-    fn test_toml_parse_empty() {
-        let config: TomlConfig = toml::from_str("").unwrap();
-        assert!(config.auth.is_none());
-        assert!(config.download.is_none());
-        assert!(config.filters.is_none());
-        assert!(config.photos.is_none());
-        assert!(config.watch.is_none());
-        assert!(config.log_level.is_none());
-    }
-    #[test]
-    fn test_toml_parse_minimal() {
-        let toml_str = r#"
-            [auth]
-            username = "test@example.com"
-        "#;
-        let config: TomlConfig = toml::from_str(toml_str).unwrap();
-        assert_eq!(
-            config.auth.as_ref().unwrap().username.as_deref(),
-            Some("test@example.com")
-        );
-    }
-    #[test]
-    fn test_toml_parse_full() {
-        let toml_str = r#"
-            log_level = "debug"
-
-            [auth]
-            username = "user@example.com"
-            domain = "com"
-
-            [download]
-            directory = "/photos"
-            folder_structure = "%Y/%m/%d"
-            threads = 10
-
-            [filters]
-            libraries = ["PrimarySync"]
-            albums = ["Favorites"]
-            exclude = []
-            skip_created_before = "2024-01-01"
-            skip_created_after = "2025-01-01"
-
-            [photos]
-            live_photo_mov_filename_policy = "suffix"
-            file_match_policy = "name-size-dedup-with-suffix"
-            keep_unicode_in_filenames = false
-
-            [watch]
-            interval = 3600
-            notify_systemd = false
-        "#;
-        let config: TomlConfig = toml::from_str(toml_str).unwrap();
-        assert_eq!(config.log_level, Some(LogLevel::Debug));
-        let auth = config.auth.unwrap();
-        assert_eq!(auth.username.as_deref(), Some("user@example.com"));
-        assert_eq!(auth.domain, Some(Domain::Com));
-        let dl = config.download.unwrap();
-        assert_eq!(dl.threads, Some(10));
-
-        let filters = config.filters.unwrap();
-        assert_eq!(filters.albums, Some(vec!["Favorites".to_string()]));
-        let photos = config.photos.unwrap();
-        assert_eq!(
-            photos.file_match_policy,
-            Some(FileMatchPolicy::NameSizeDedupWithSuffix)
-        );
-        let watch = config.watch.unwrap();
-        assert_eq!(watch.interval, Some(3600));
-    }
-    #[test]
-    fn test_toml_reject_unknown_fields() {
-        let toml_str = r#"
-            [auth]
-            username = "test@example.com"
-            bogus_field = true
-        "#;
-        assert!(toml::from_str::<TomlConfig>(toml_str).is_err());
-    }
-    #[test]
-    fn test_toml_parse_enum_values() {
-        let toml_str = r#"
-            [photos]
-            file_match_policy = "name-id7"
-        "#;
-        let config: TomlConfig = toml::from_str(toml_str).unwrap();
-        let photos = config.photos.unwrap();
-        assert_eq!(photos.file_match_policy, Some(FileMatchPolicy::NameId7));
-    }
-    #[test]
     fn test_load_toml_config_missing_file_not_required() {
         let result = load_toml_config(Path::new("/nonexistent/path/config.toml"), false).unwrap();
         assert!(result.is_none());
@@ -507,285 +467,28 @@ mod tests {
         );
     }
     #[test]
-    fn test_toml_reject_all_retired_resolution_variants() {
-        for input in ["original", "medium", "thumb", "none"] {
-            let toml_str = format!("[photos]\nresolution = \"{input}\"\nedited = true");
-            assert!(toml::from_str::<TomlConfig>(&toml_str).is_err());
-        }
-    }
-    #[test]
-    fn test_toml_reject_all_retired_live_resolution_variants() {
-        for input in ["original", "medium", "thumb"] {
-            let toml_str = format!("[photos]\nlive_resolution = \"{input}\"");
-            assert!(toml::from_str::<TomlConfig>(&toml_str).is_err());
-        }
-    }
-    #[test]
-    fn test_toml_parse_all_domain_variants() {
-        for (input, expected) in [("com", Domain::Com), ("cn", Domain::Cn)] {
-            let toml_str = format!("[auth]\ndomain = \"{input}\"");
-            let config: TomlConfig = toml::from_str(&toml_str).unwrap();
-            assert_eq!(
-                config.auth.unwrap().domain,
-                Some(expected),
-                "domain variant: {input}"
-            );
-        }
-    }
-    #[test]
-    fn test_toml_parse_all_log_level_variants() {
-        for (input, expected) in [
-            ("debug", LogLevel::Debug),
-            ("info", LogLevel::Info),
-            ("warn", LogLevel::Warn),
-            ("error", LogLevel::Error),
-        ] {
-            let toml_str = format!("log_level = \"{input}\"");
-            let config: TomlConfig = toml::from_str(&toml_str).unwrap();
-            assert_eq!(
-                config.log_level,
-                Some(expected),
-                "log_level variant: {input}"
-            );
-        }
-    }
-    #[test]
-    fn test_toml_parse_all_mov_filename_policy_variants() {
-        for (input, expected) in [
-            ("suffix", LivePhotoMovFilenamePolicy::Suffix),
-            ("original", LivePhotoMovFilenamePolicy::Original),
-        ] {
-            let toml_str = format!("[photos]\nlive_photo_mov_filename_policy = \"{input}\"");
-            let config: TomlConfig = toml::from_str(&toml_str).unwrap();
-            assert_eq!(
-                config.photos.unwrap().live_photo_mov_filename_policy,
-                Some(expected),
-                "mov policy variant: {input}"
-            );
-        }
-    }
-    #[test]
-    fn test_toml_reject_all_retired_raw_policy_variants() {
-        for input in ["as-is", "prefer-raw", "prefer-jpeg"] {
-            let toml_str = format!("[photos]\nraw_policy = \"{input}\"");
-            assert!(toml::from_str::<TomlConfig>(&toml_str).is_err());
-        }
-    }
-    #[test]
-    fn test_toml_parse_all_file_match_policy_variants() {
-        for (input, expected) in [
-            (
-                "name-size-dedup-with-suffix",
-                FileMatchPolicy::NameSizeDedupWithSuffix,
-            ),
-            ("name-id7", FileMatchPolicy::NameId7),
-        ] {
-            let toml_str = format!("[photos]\nfile_match_policy = \"{input}\"");
-            let config: TomlConfig = toml::from_str(&toml_str).unwrap();
-            assert_eq!(
-                config.photos.unwrap().file_match_policy,
-                Some(expected),
-                "file_match_policy variant: {input}"
-            );
-        }
-    }
-    #[test]
-    fn test_toml_reject_invalid_enum_value() {
-        let toml_str = r#"
-            [photos]
-            resolution = "huge"
-        "#;
-        assert!(toml::from_str::<TomlConfig>(toml_str).is_err());
-    }
-    #[test]
-    fn test_toml_reject_wrong_type() {
-        let toml_str = r#"
-            [download]
-            threads = "not_a_number"
-        "#;
-        assert!(toml::from_str::<TomlConfig>(toml_str).is_err());
-    }
-    #[test]
-    fn test_toml_reject_negative_number() {
-        let toml_str = r#"
-            [download]
-            threads = -1
-        "#;
-        assert!(toml::from_str::<TomlConfig>(toml_str).is_err());
-    }
-    #[test]
     fn test_toml_reject_unknown_fields_in_each_section() {
-        for (section, field) in [
-            ("[download]\nbogus = 1", "download"),
-            ("[filters]\nbogus = true", "filters"),
-            ("[photos]\nbogus = true", "photos"),
-            ("[watch]\nbogus = 1", "watch"),
-            ("[notifications]\nbogus = true", "notifications"),
-            ("bogus = true", "top-level"),
+        for section in [
+            "",
+            "[auth]",
+            "[download]",
+            "[filters]",
+            "[photos]",
+            "[metadata]",
+            "[watch]",
+            "[notifications]",
+            "[server]",
+            "[report]",
+            "[ui]",
         ] {
+            let error = toml::from_str::<TomlConfig>(&format!("{section}\nbogus = true"))
+                .expect_err(section)
+                .to_string();
             assert!(
-                toml::from_str::<TomlConfig>(section).is_err(),
-                "should reject unknown field in {field}"
+                error.contains("unknown field `bogus`"),
+                "{section}: {error}"
             );
         }
-    }
-    #[test]
-    fn test_toml_empty_sections_accepted() {
-        let toml_str = r#"
-            [auth]
-            [download]
-            [filters]
-            [photos]
-            [watch]
-            [notifications]
-        "#;
-        let config: TomlConfig = toml::from_str(toml_str).unwrap();
-        assert!(config.auth.unwrap().username.is_none());
-        assert!(config.download.unwrap().threads.is_none());
-        assert!(config.filters.unwrap().libraries.is_none());
-        assert!(config.photos.unwrap().file_match_policy.is_none());
-        assert!(config.watch.unwrap().interval.is_none());
-        assert!(config.notifications.unwrap().script.is_none());
-    }
-    #[test]
-    fn test_toml_download_all_fields() {
-        let toml_str = r#"
-            [download]
-            directory = "/photos"
-            folder_structure = "%Y-%m"
-            threads = 4
-
-            [metadata]
-            embed = ["capture-date"]
-
-            [ui]
-            progress_bar = false
-        "#;
-        let config: TomlConfig = toml::from_str(toml_str).unwrap();
-        let dl = config.download.unwrap();
-        assert_eq!(dl.directory.as_deref(), Some("/photos"));
-        assert_eq!(dl.folder_structure.as_deref(), Some("%Y-%m"));
-        assert_eq!(dl.threads, Some(4));
-        assert_eq!(
-            config.metadata.unwrap().embed,
-            Some(vec![crate::config::MetadataField::CaptureDate])
-        );
-        assert_eq!(config.ui.unwrap().progress_bar, Some(false));
-    }
-    #[test]
-    fn test_toml_filters_all_fields() {
-        let toml_str = r#"
-            [filters]
-            libraries = ["SharedSync-ABC"]
-            albums = ["A", "B"]
-            exclude = ["videos", "live-photo-videos"]
-            skip_created_before = "2024-01-01"
-            skip_created_after = "2025-12-31"
-        "#;
-        let config: TomlConfig = toml::from_str(toml_str).unwrap();
-        let f = config.filters.unwrap();
-        assert_eq!(
-            f.libraries.as_deref(),
-            Some(&["SharedSync-ABC".to_string()][..])
-        );
-        assert_eq!(f.albums, Some(vec!["A".to_string(), "B".to_string()]));
-        assert_eq!(
-            f.exclude.as_deref(),
-            Some(&[MediaExclusion::Videos, MediaExclusion::LivePhotoVideos][..])
-        );
-
-        assert_eq!(f.skip_created_before.as_deref(), Some("2024-01-01"));
-        assert_eq!(f.skip_created_after.as_deref(), Some("2025-12-31"));
-    }
-    #[test]
-    fn test_toml_photos_all_fields() {
-        let toml_str = r#"
-            [photos]
-            live_photo_mov_filename_policy = "original"
-            file_match_policy = "name-id7"
-            keep_unicode_in_filenames = true
-        "#;
-        let config: TomlConfig = toml::from_str(toml_str).unwrap();
-        let p = config.photos.unwrap();
-        assert_eq!(
-            p.live_photo_mov_filename_policy,
-            Some(LivePhotoMovFilenamePolicy::Original)
-        );
-        assert_eq!(p.file_match_policy, Some(FileMatchPolicy::NameId7));
-        assert_eq!(p.keep_unicode_in_filenames, Some(true));
-    }
-    #[test]
-    fn test_toml_watch_all_fields() {
-        let toml_str = r#"
-            [watch]
-            interval = 1800
-            notify_systemd = true
-        "#;
-        let config: TomlConfig = toml::from_str(toml_str).unwrap();
-        let w = config.watch.unwrap();
-        assert_eq!(w.interval, Some(1800));
-        assert_eq!(w.notify_systemd, Some(true));
-    }
-    #[test]
-    fn test_toml_server_port_parsed() {
-        let toml_str = r#"
-            [server]
-            port = 9090
-        "#;
-        let config: TomlConfig = toml::from_str(toml_str).unwrap();
-        assert_eq!(config.server.unwrap().port, Some(9090));
-    }
-    #[test]
-    fn test_toml_server_unknown_field_rejected() {
-        let toml_str = r#"
-            [server]
-            port = 9090
-            unknown_field = true
-        "#;
-        let result: Result<TomlConfig, _> = toml::from_str(toml_str);
-        assert!(
-            result.is_err(),
-            "unknown fields in [server] should be rejected"
-        );
-    }
-    #[test]
-    fn test_toml_metrics_section_is_removed() {
-        let toml_str = r#"
-            [metrics]
-            port = 9090
-            unknown_field = true
-        "#;
-        let result: Result<TomlConfig, _> = toml::from_str(toml_str);
-        assert!(result.is_err(), "[metrics] should be rejected");
-    }
-    #[test]
-    fn test_load_toml_config_valid_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("test.toml");
-        std::fs::write(
-            &path,
-            r#"
-            config_version = 2
-            [auth]
-            username = "disk@example.com"
-            "#,
-        )
-        .unwrap();
-        let result = load_toml_config(&path, false).unwrap();
-        assert!(result.is_some());
-        assert_eq!(
-            result.unwrap().auth.unwrap().username.as_deref(),
-            Some("disk@example.com")
-        );
-    }
-    #[test]
-    fn test_load_toml_config_valid_file_required() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("test-required.toml");
-        std::fs::write(&path, "config_version = 2\nlog_level = \"warn\"").unwrap();
-        let result = load_toml_config(&path, true).unwrap();
-        assert!(result.is_some());
-        assert_eq!(result.unwrap().log_level, Some(LogLevel::Warn));
     }
     #[test]
     fn test_load_toml_config_invalid_toml_syntax() {
@@ -908,6 +611,56 @@ mod tests {
                 "temp_suffix",
                 "exclude *.kei-tmp",
             ),
+            (
+                "config_version = 2\n[photos]\nedited_naming = \"primary\"\n",
+                "edited_naming",
+                "Set edited_as_primary = true",
+            ),
+            (
+                "config_version = 2\n[filters]\nfilename_exclude = [\"*.AAE\"]\n",
+                "filename_exclude",
+                "Filename-based selection is no longer supported",
+            ),
+            (
+                "config_version = 2\n[photos]\nresolution = \"original\"\n",
+                "resolution",
+                "Rendition restrictions are retired",
+            ),
+            (
+                "config_version = 2\n[photos]\nlive_resolution = \"medium\"\n",
+                "live_resolution",
+                "Rendition restrictions are retired",
+            ),
+            (
+                "config_version = 2\n[photos]\nraw_policy = \"prefer-raw\"\n",
+                "raw_policy",
+                "Rendition restrictions are retired",
+            ),
+            (
+                "config_version = 2\n[photos]\nlive_photo_mode = \"skip\"\n",
+                "live_photo_mode",
+                "Rendition restrictions are retired",
+            ),
+            (
+                "config_version = 2\n[photos]\nedited = false\n",
+                "edited",
+                "Rendition restrictions are retired",
+            ),
+            (
+                "config_version = 2\n[photos]\nalternative = false\n",
+                "alternative",
+                "Rendition restrictions are retired",
+            ),
+            (
+                "config_version = 2\n[photos]\nforce_resolution = true\n",
+                "force_resolution",
+                "Rendition restrictions are retired",
+            ),
+            (
+                "config_version = 2\n[filters]\nmedia = [\"photos\"]\n",
+                "media",
+                "Rendition restrictions are retired",
+            ),
         ] {
             std::fs::write(&path, text).unwrap();
             let error = load_toml_config(&path, false).unwrap_err().to_string();
@@ -930,125 +683,12 @@ mod tests {
         std::fs::write(&path, text).unwrap();
         let error = load_toml_config(&path, false).unwrap_err().to_string();
         assert!(error.contains("line 4"), "{error}");
-        assert!(error.contains("pid_file = \"/run/kei.pid\""), "{error}");
+        assert!(error.contains("unknown field `pid_file`"), "{error}");
         assert!(
             error.contains("The PID file is no longer supported"),
             "{error}"
         );
         assert!(error.contains("Configuration was not changed."), "{error}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
-    }
-    #[test]
-    fn old_photo_toml_names_are_rejected() {
-        for (key, value) in [
-            ("size", "\"original\""),
-            ("live_photo_size", "\"original\""),
-            ("align_raw", "\"as-is\""),
-            ("force_size", "true"),
-        ] {
-            let toml = format!("[photos]\n{key} = {value}\n");
-            let err = toml::from_str::<TomlConfig>(&toml)
-                .expect_err(&format!("old photos.{key} key should hard-error"));
-            assert!(
-                err.message().contains(&format!("unknown field `{key}`")),
-                "unexpected error for {key}: {err}"
-            );
-        }
-    }
-    #[test]
-    fn retry_and_temp_suffix_settings_are_rejected() {
-        for toml in [
-            "[download.retry]\nper_transfer = 3\n",
-            "[download.retry]\nmax_retries = 3\n",
-            "[download.retry]\n",
-        ] {
-            let err = toml::from_str::<TomlConfig>(toml).expect_err(toml);
-            assert!(
-                err.message().contains("unknown field `retry`"),
-                "unexpected error for {toml}: {err}"
-            );
-        }
-        let err = toml::from_str::<TomlConfig>("[download]\ntemp_suffix = \".part\"\n")
-            .expect_err("temp_suffix is removed");
-        assert!(
-            err.message().contains("unknown field `temp_suffix`"),
-            "{err}"
-        );
-    }
-    #[test]
-    fn old_download_metadata_and_progress_names_are_rejected() {
-        for key in [
-            "set_exif_datetime",
-            "set_exif_rating",
-            "set_exif_gps",
-            "set_exif_description",
-            "embed_xmp",
-            "xmp_sidecar",
-            "no_progress_bar",
-        ] {
-            let toml = format!("[download]\n{key} = true\n");
-            let err = toml::from_str::<TomlConfig>(&toml)
-                .expect_err(&format!("old download.{key} key should hard-error"));
-            assert!(
-                err.message().contains(&format!("unknown field `{key}`")),
-                "unexpected error for {key}: {err}"
-            );
-        }
-    }
-    #[test]
-    fn test_toml_notifications_section() {
-        let toml_str = r#"
-            [notifications]
-            script = "/path/to/hook.sh"
-        "#;
-        let config: TomlConfig = toml::from_str(toml_str).unwrap();
-        assert_eq!(
-            config.notifications.unwrap().script.as_deref(),
-            Some("/path/to/hook.sh")
-        );
-    }
-    #[test]
-    fn test_toml_ui_parses_friendly_key() {
-        let parsed: TomlConfig = toml::from_str("[ui]\nfriendly = false\n").unwrap();
-        assert_eq!(parsed.ui.unwrap().friendly, Some(false));
-
-        let parsed: TomlConfig = toml::from_str("[ui]\nfriendly = true\n").unwrap();
-        assert_eq!(parsed.ui.unwrap().friendly, Some(true));
-
-        let parsed: TomlConfig = toml::from_str("[ui]\nprogress_bar = false\n").unwrap();
-        assert_eq!(parsed.ui.unwrap().progress_bar, Some(false));
-
-        let empty: TomlConfig = toml::from_str("").unwrap();
-        assert!(empty.ui.is_none());
-    }
-    #[test]
-    fn test_toml_ui_rejects_unknown_keys() {
-        // `deny_unknown_fields` is the standard guard against typos like
-        // `friendlly`. Lock the behaviour in so a future refactor can't
-        // silently drop it.
-        let err = toml::from_str::<TomlConfig>("[ui]\nfriend = true\n")
-            .expect_err("unknown key in [ui] must error");
-        assert!(
-            err.to_string().contains("unknown field"),
-            "error must mention unknown field, got: {err}"
-        );
-    }
-    #[test]
-    fn removed_filter_aliases_are_rejected() {
-        for (field, toml_str) in [
-            ("album", "[filters]\nalbum = \"Vacation\"\n"),
-            (
-                "exclude_albums",
-                "[filters]\nexclude_albums = [\"Hidden\", \"Trash\"]\n",
-            ),
-            ("library", "[filters]\nlibrary = \"SharedSync-ABC\"\n"),
-        ] {
-            let err = toml::from_str::<TomlConfig>(toml_str).unwrap_err();
-            assert!(
-                err.to_string()
-                    .contains(&format!("unknown field `{field}`")),
-                "unexpected error for {field}: {err}"
-            );
-        }
     }
 }

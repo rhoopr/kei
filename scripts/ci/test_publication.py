@@ -160,21 +160,22 @@ class PublicationTests(unittest.TestCase):
                     publication.validate(repo, run_id, tag, api)
                 self.assertEqual(api.calls, [])
 
-    def test_writes_only_validated_outputs(self):
+    def test_a_tag_without_a_commit_is_rejected(self):
+        for target in ({'type': 'tree', 'sha': SHA}, {'type': 'commit', 'sha': 'main'}):
+            with self.subTest(target=target):
+                data = routes()
+                data[REF]['object'] = target
+                with self.assertRaises(ValueError):
+                    self.accept(data)
+
+    def test_writes_the_outputs_the_release_job_reads(self):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / 'output'
             with patch.dict(os.environ, {'GITHUB_OUTPUT': str(target)}):
-                publication.write_output(
-                    {'sha': SHA, 'tag': TAG, 'version': '1.2.3', 'run_id': RUN}
-                )
+                publication.write_output(self.accept(routes()))
             self.assertEqual(
                 target.read_text().splitlines(),
-                [
-                    'sha=' + SHA,
-                    'tag=' + TAG,
-                    'version=1.2.3',
-                    'run_id=' + RUN,
-                ],
+                ['sha=' + SHA, 'tag=' + TAG, 'version=1.2.3', 'run_id=' + RUN],
             )
 
 

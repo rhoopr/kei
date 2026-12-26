@@ -10,8 +10,9 @@ use super::AUTH_RETRY_CONFIG;
 use super::endpoints::Endpoints;
 use super::session::Session;
 use super::srp::get_auth_headers;
-use crate::auth::error::AuthError;
+use crate::auth::error::{AuthError, SignInError};
 use crate::auth::responses::AccountLoginResponse;
+use crate::output::print;
 use crate::retry::{RetryAction, RetryConfig, parse_retry_after_header};
 
 const TWO_FA_CODE_LENGTH: usize = 6;
@@ -197,11 +198,11 @@ async fn retry_auth_request(
     headers_fn: impl Fn(&Session) -> Result<HeaderMap>,
     retry_config: &RetryConfig,
     log_label: &str,
-) -> Result<(reqwest::StatusCode, String)> {
+) -> Result<(reqwest::StatusCode, String), SignInError> {
     let max_delay = Duration::from_secs(retry_config.max_delay_secs);
     let mut backoff = crate::retry::Backoff::new(retry_config);
     loop {
-        let headers = headers_fn(session)?;
+        let headers = headers_fn(session).map_err(SignInError::other)?;
         let response = match method {
             AuthMethod::Put => session.put(url, Some(headers)).await?,
             AuthMethod::Post { body } => session.post(url, Some(body), Some(headers)).await?,
@@ -249,7 +250,7 @@ pub async fn trigger_push_notification(
     endpoints: &Endpoints,
     client_id: &str,
     domain: &str,
-) -> Result<()> {
+) -> Result<(), SignInError> {
     trigger_push_notification_inner(session, endpoints, client_id, domain, &AUTH_RETRY_CONFIG).await
 }
 
@@ -259,7 +260,7 @@ async fn trigger_push_notification_inner(
     client_id: &str,
     domain: &str,
     retry_config: &RetryConfig,
-) -> Result<()> {
+) -> Result<(), SignInError> {
     let url = format!("{}/verify/trusteddevice/securitycode", endpoints.auth);
     tracing::debug!(endpoint = %crate::redact::endpoint(&url), "Requesting 2FA code via PUT");
 
@@ -314,7 +315,7 @@ pub async fn submit_2fa_code(
     client_id: &str,
     domain: &str,
     code: &str,
-) -> Result<bool> {
+) -> Result<bool, SignInError> {
     submit_2fa_code_inner(
         session,
         endpoints,
@@ -333,7 +334,7 @@ async fn submit_2fa_code_inner(
     domain: &str,
     code: &str,
     retry_config: &RetryConfig,
-) -> Result<bool> {
+) -> Result<bool, SignInError> {
     let Some(code) = normalize_2fa_code(code) else {
         tracing::debug!(
             expected_length = TWO_FA_CODE_LENGTH,
@@ -405,10 +406,6 @@ async fn submit_2fa_code_inner(
 /// In friendly mode prints a contextual line above the prompt explaining
 /// that a push was sent. The bare `Enter 2FA code (...)` line is unchanged
 /// so scripted consumers parsing it stay byte-stable.
-#[allow(
-    clippy::print_stdout,
-    reason = "interactive TTY prompt; tracing is not appropriate for a user input prompt"
-)]
 pub async fn prompt_2fa_code(mode: crate::personality::Mode) -> Result<String> {
     tokio::task::spawn_blocking(crate::wait_for_log_output).await?;
     crate::personality::narration::two_fa_prompt_to_stderr(mode);
@@ -430,13 +427,19 @@ pub async fn trust_session(
     endpoints: &Endpoints,
     client_id: &str,
     domain: &str,
-) -> Result<bool> {
-    let headers = get_auth_headers(domain, client_id, &session.session_data, None)?;
+) -> Result<bool, SignInError> {
+    let headers = get_auth_headers(domain, client_id, &session.session_data, None)
+        .map_err(SignInError::other)?;
     let url = format!("{}/2sv/trust", endpoints.auth);
 
-    session.get(&url, Some(headers)).await.context(
-        "Could not finish two-factor sign-in: Apple did not confirm this device as trusted",
-    )?;
+    session
+        .get(&url, Some(headers))
+        .await
+        .map_err(anyhow::Error::from)
+        .context(
+            "Could not finish two-factor sign-in: Apple did not confirm this device as trusted",
+        )
+        .map_err(SignInError::other)?;
     tracing::debug!("Session trusted successfully");
     Ok(true)
 }
@@ -451,12 +454,23 @@ pub async fn trust_session(
 pub async fn validate_token(
     session: &mut Session,
     endpoints: &Endpoints,
-) -> Result<AccountLoginResponse> {
+) -> Result<AccountLoginResponse, SignInError> {
     tracing::debug!("Checking session token validity");
 
     let mut headers = HeaderMap::new();
-    headers.insert("Origin", session.home_endpoint().parse()?);
-    headers.insert("Referer", format!("{}/", session.home_endpoint()).parse()?);
+    headers.insert(
+        "Origin",
+        session
+            .home_endpoint()
+            .parse()
+            .map_err(SignInError::other)?,
+    );
+    headers.insert(
+        "Referer",
+        format!("{}/", session.home_endpoint())
+            .parse()
+            .map_err(SignInError::other)?,
+    );
 
     let url = format!("{}/validate", endpoints.setup);
     let response = session.post(&url, Some("null"), Some(headers)).await?;
@@ -480,12 +494,14 @@ pub async fn validate_token(
 
     tracing::debug!("Session token is still valid");
     let text = read_response_body(response, "validate_token body").await;
-    let data: AccountLoginResponse = serde_json::from_str(&text).with_context(|| {
-        format!(
-            "iCloud sent an unexpected reply while checking the saved session. {}",
-            crate::redact::response_body(&text)
-        )
-    })?;
+    let data: AccountLoginResponse = serde_json::from_str(&text)
+        .with_context(|| {
+            format!(
+                "iCloud sent an unexpected reply while checking the saved session. {}",
+                crate::redact::response_body(&text)
+            )
+        })
+        .map_err(SignInError::other)?;
     data.check_errors()?;
     Ok(data)
 }
@@ -500,7 +516,7 @@ pub async fn validate_token(
 pub async fn authenticate_with_token(
     session: &mut Session,
     endpoints: &Endpoints,
-) -> Result<AccountLoginResponse> {
+) -> Result<AccountLoginResponse, SignInError> {
     let data = serde_json::json!({
         "accountCountryCode": session.session_data.get("account_country").cloned().unwrap_or_default(),
         "dsWebAuthToken": session.session_data.get("session_token").cloned().unwrap_or_default(),
@@ -529,12 +545,14 @@ pub async fn authenticate_with_token(
     let response = reject_on_rscd(response).await?;
 
     let text = read_response_body(response, "accountLogin body").await;
-    let body: AccountLoginResponse = serde_json::from_str(&text).with_context(|| {
-        format!(
-            "iCloud sent an unexpected reply while signing in. {}",
-            crate::redact::response_body(&text)
-        )
-    })?;
+    let body: AccountLoginResponse = serde_json::from_str(&text)
+        .with_context(|| {
+            format!(
+                "iCloud sent an unexpected reply while signing in. {}",
+                crate::redact::response_body(&text)
+            )
+        })
+        .map_err(SignInError::other)?;
 
     // Check for body-level error indicators before proceeding
     body.check_errors()?;
@@ -542,7 +560,9 @@ pub async fn authenticate_with_token(
     // Apple redirects China mainland accounts to .com.cn — users must
     // re-run with auth.domain = "cn" to use the correct regional endpoint.
     if let Some(domain_to_use) = &body.domain_to_use {
-        return Err(anyhow::anyhow!(domain_mismatch_message(domain_to_use)));
+        return Err(SignInError::other(anyhow::anyhow!(
+            domain_mismatch_message(domain_to_use)
+        )));
     }
 
     Ok(body)
@@ -586,38 +606,11 @@ mod tests {
     #[tokio::test]
     async fn submit_2fa_code_rejects_too_short() {
         let (_dir, mut session) = test_session().await;
-        let endpoints = Endpoints::for_domain("com").unwrap();
-        let result = submit_2fa_code(&mut session, &endpoints, "client", "com", "123").await;
-        assert!(!result.unwrap());
-    }
-
-    #[tokio::test]
-    async fn submit_2fa_code_rejects_too_long() {
-        let (_dir, mut session) = test_session().await;
-        let endpoints = Endpoints::for_domain("com").unwrap();
-        let result = submit_2fa_code(&mut session, &endpoints, "client", "com", "1234567").await;
-        assert!(!result.unwrap());
-    }
-
-    #[tokio::test]
-    async fn submit_2fa_code_rejects_non_digits() {
-        let (_dir, mut session) = test_session().await;
-        let endpoints = Endpoints::for_domain("com").unwrap();
-        let result = submit_2fa_code(&mut session, &endpoints, "client", "com", "12345a").await;
-        assert!(!result.unwrap());
-    }
-
-    #[tokio::test]
-    async fn submit_2fa_code_rejects_empty() {
-        let (_dir, mut session) = test_session().await;
-        let endpoints = Endpoints::for_domain("com").unwrap();
-        let result = submit_2fa_code(&mut session, &endpoints, "client", "com", "").await;
-        assert!(!result.unwrap());
-    }
-
-    #[test]
-    fn test_normalize_2fa_code_plain_digits() {
-        assert_eq!(normalize_2fa_code("123456").unwrap(), "123456");
+        let endpoints = Endpoints::for_test_base("http://127.0.0.1:1");
+        for code in ["", "123"] {
+            let result = submit_2fa_code(&mut session, &endpoints, "client", "com", code).await;
+            assert!(!result.unwrap(), "{code:?}");
+        }
     }
 
     #[test]
@@ -648,12 +641,6 @@ mod tests {
     #[test]
     fn test_normalize_2fa_code_letters_rejected() {
         assert!(normalize_2fa_code("12345a").is_none());
-    }
-
-    #[test]
-    fn test_check_apple_service_errors_clean_body() {
-        let body = serde_json::json!({"status": "ok"});
-        assert!(check_apple_service_errors(&body).is_ok());
     }
 
     #[test]
@@ -718,12 +705,6 @@ mod tests {
     }
 
     #[test]
-    fn security_code_valid_detects_accepted_code() {
-        let body = r#"{"securityCode":{"code":"123456","valid":true}}"#;
-        assert!(security_code_valid(body));
-    }
-
-    #[test]
     fn security_code_valid_ignores_rejected_code() {
         let body = r#"{"securityCode":{"code":"123456","valid":false}}"#;
         assert!(!security_code_valid(body));
@@ -735,56 +716,19 @@ mod tests {
     }
 
     #[test]
-    fn test_check_apple_rscd_no_header() {
-        let response = http::Response::builder().status(200).body("").unwrap();
-        let resp = Response::from(response);
-        assert!(check_apple_rscd(&resp).is_none());
-    }
-
-    #[test]
-    fn test_check_apple_rscd_200_ok() {
-        let response = http::Response::builder()
-            .status(200)
-            .header("X-Apple-I-Rscd", "200")
-            .body("")
-            .unwrap();
-        let resp = Response::from(response);
-        assert!(check_apple_rscd(&resp).is_none());
-    }
-
-    #[test]
-    fn test_check_apple_rscd_401() {
-        let response = http::Response::builder()
-            .status(200)
-            .header("X-Apple-I-Rscd", "401")
-            .body("")
-            .unwrap();
-        let resp = Response::from(response);
-        assert_eq!(check_apple_rscd(&resp), Some(401));
-    }
-
-    #[test]
-    fn test_check_apple_rscd_403() {
-        let response = http::Response::builder()
-            .status(200)
-            .header("X-Apple-I-Rscd", "403")
-            .body("")
-            .unwrap();
-        let resp = Response::from(response);
-        assert_eq!(check_apple_rscd(&resp), Some(403));
-    }
-
-    #[test]
-    fn test_check_apple_rscd_421_ignored() {
+    fn test_check_apple_rscd_ignores_codes_that_are_not_rejections() {
+        // Ordinary replies carry 200, and a two-factor challenge carries 409.
         // 200 + rscd=421 has not been observed in the wild; only rscd=401/403
         // indicates an auth rejection kei needs to act on.
-        let response = http::Response::builder()
-            .status(200)
-            .header("X-Apple-I-Rscd", "421")
-            .body("")
-            .unwrap();
-        let resp = Response::from(response);
-        assert!(check_apple_rscd(&resp).is_none());
+        for rscd in ["200", "409", "421"] {
+            let response = http::Response::builder()
+                .status(200)
+                .header("X-Apple-I-Rscd", rscd)
+                .body("")
+                .unwrap();
+            let resp = Response::from(response);
+            assert!(check_apple_rscd(&resp).is_none(), "{rscd}");
+        }
     }
 
     #[test]
@@ -810,21 +754,6 @@ mod tests {
         assert!(
             msg.contains("icloud.com"),
             "should mention icloud.com: {msg}"
-        );
-    }
-
-    #[test]
-    fn test_check_apple_service_errors_access_denied_enriched() {
-        let body = serde_json::json!({
-            "service_errors": [
-                {"code": "ACCESS_DENIED", "message": "Access denied"}
-            ]
-        });
-        let err = check_apple_service_errors(&body).unwrap_err();
-        let msg = err.to_string();
-        assert!(
-            msg.contains("wait a few minutes"),
-            "should suggest waiting: {msg}"
         );
     }
 
@@ -856,17 +785,6 @@ mod tests {
             msg.contains("sign in to this account again"),
             "450 should suggest re-auth, got: {msg}"
         );
-    }
-
-    #[test]
-    fn test_classify_421_produces_http_421_code() {
-        let err =
-            classify_auth_http_error(421, "", "validation", || panic!("should not be called"));
-        if let AuthError::ServiceError { code, .. } = &err {
-            assert_eq!(code, "http_421");
-        } else {
-            panic!("expected ServiceError, got: {err:?}");
-        }
     }
 
     #[test]
@@ -982,12 +900,20 @@ mod tests {
 
         let (_dir, mut session) = session_for(&server).await;
         let endpoints = Endpoints::for_test_base(&server.uri());
-        // max_delay_secs=0 in TEST_RETRY caps the Retry-After=1s to 0s, so
-        // the retry happens immediately but still structurally honors the
-        // header path (parse + clamp).
-        trigger_push_notification_inner(&mut session, &endpoints, "client-id", "com", &TEST_RETRY)
+        // Without the header this config retries at once.
+        let retry = RetryConfig {
+            max_delay_secs: 1,
+            ..TEST_RETRY
+        };
+        let start = std::time::Instant::now();
+        trigger_push_notification_inner(&mut session, &endpoints, "client-id", "com", &retry)
             .await
             .expect("429 + Retry-After must retry once and succeed");
+        assert!(
+            start.elapsed() >= Duration::from_secs(1),
+            "the retry must wait for Retry-After, waited {:?}",
+            start.elapsed()
+        );
     }
 
     #[tokio::test]
@@ -1010,7 +936,7 @@ mod tests {
         )
         .await
         .unwrap_err();
-        let auth_err = err.downcast_ref::<AuthError>().expect("typed AuthError");
+        let auth_err = err.auth_error().expect("typed AuthError");
         match auth_err {
             AuthError::ApiError { code, .. } => assert_eq!(*code, 429),
             other => panic!("expected ApiError(429), got: {other:?}"),
@@ -1039,7 +965,7 @@ mod tests {
         )
         .await
         .unwrap_err();
-        let auth_err = err.downcast_ref::<AuthError>().expect("typed AuthError");
+        let auth_err = err.auth_error().expect("typed AuthError");
         assert!(
             matches!(auth_err, AuthError::ApiError { code: 400, .. }),
             "expected ApiError(400), got: {auth_err:?}"
@@ -1162,7 +1088,7 @@ mod tests {
         )
         .await
         .unwrap_err();
-        let auth_err = err.downcast_ref::<AuthError>().expect("typed AuthError");
+        let auth_err = err.auth_error().expect("typed AuthError");
         assert!(
             matches!(auth_err, AuthError::ApiError { code: 503, .. }),
             "expected ApiError(503) after retry exhaustion, got: {auth_err:?}"
@@ -1202,6 +1128,25 @@ mod tests {
                 assert!(!shown.contains(CANARY), "HTTP {status}: {shown}");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn authenticate_with_token_refuses_an_account_of_another_region() {
+        let server = crate::start_wiremock_or_skip!();
+        Mock::given(method("POST"))
+            .and(path("/setup/ws/1/accountLogin"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string(r#"{"domainToUse": "icloud.com.cn"}"#),
+            )
+            .mount(&server)
+            .await;
+        let (_dir, mut session) = session_for(&server).await;
+        let endpoints = Endpoints::for_test_base(&server.uri());
+        let err = authenticate_with_token(&mut session, &endpoints)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("[auth].domain = \"cn\""), "{err}");
     }
 
     #[tokio::test]

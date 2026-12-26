@@ -28,10 +28,6 @@ impl<'a> VersionsView<'a> {
     }
 }
 
-fn url_seen(version: &AssetVersion, seen_urls: &[&str]) -> bool {
-    seen_urls.iter().any(|seen| *seen == version.url.as_ref())
-}
-
 pub(super) fn select_primary<'a>(
     asset: &crate::icloud::photos::PhotoAsset,
     config: &PathDerivationConfig,
@@ -52,7 +48,6 @@ pub(super) fn select_edited_extra<'a>(
     asset: &crate::icloud::photos::PhotoAsset,
     config: &PathDerivationConfig,
     versions: &VersionsView<'a>,
-    seen_urls: &[&str],
 ) -> Option<(&'a AssetVersion, AssetVersionSize)> {
     if asset.is_live_photo()
         && matches!(
@@ -63,15 +58,13 @@ pub(super) fn select_edited_extra<'a>(
         return None;
     }
     let key = AssetVersionSize::Adjusted;
-    let version = versions.get(key)?;
-    (!url_seen(version, seen_urls)).then_some((version, key))
+    versions.get(key).map(|version| (version, key))
 }
 
 pub(super) fn select_live_edited_extra<'a>(
     asset: &crate::icloud::photos::PhotoAsset,
     config: &PathDerivationConfig,
     versions: &VersionsView<'a>,
-    seen_urls: &[&str],
 ) -> Option<(&'a AssetVersion, AssetVersionSize)> {
     if !matches!(
         config.live_photo_mode,
@@ -82,15 +75,13 @@ pub(super) fn select_live_edited_extra<'a>(
         return None;
     }
     let key = AssetVersionSize::LiveAdjusted;
-    let version = versions.get(key)?;
-    (!url_seen(version, seen_urls)).then_some((version, key))
+    versions.get(key).map(|version| (version, key))
 }
 
 pub(super) fn select_alternative_extra<'a>(
     asset: &crate::icloud::photos::PhotoAsset,
     config: &PathDerivationConfig,
     versions: &VersionsView<'a>,
-    seen_urls: &[&str],
 ) -> Option<(&'a AssetVersion, AssetVersionSize)> {
     if asset.is_live_photo()
         && matches!(
@@ -100,15 +91,14 @@ pub(super) fn select_alternative_extra<'a>(
     {
         return None;
     }
-    let version = versions.get(AssetVersionSize::Alternative)?;
-    (!url_seen(version, seen_urls)).then_some((version, AssetVersionSize::Alternative))
+    let key = AssetVersionSize::Alternative;
+    versions.get(key).map(|version| (version, key))
 }
 
 pub(super) fn select_mov_companion<'a>(
     asset: &crate::icloud::photos::PhotoAsset,
     config: &PathDerivationConfig,
     versions: &VersionsView<'a>,
-    seen_urls: &[&str],
 ) -> Option<(&'a AssetVersion, AssetVersionSize)> {
     if !matches!(
         config.live_photo_mode,
@@ -120,6 +110,5 @@ pub(super) fn select_mov_companion<'a>(
         return None;
     }
     let key = AssetVersionSize::LiveOriginal;
-    let version = versions.get(key)?;
-    (!url_seen(version, seen_urls)).then_some((version, key))
+    versions.get(key).map(|version| (version, key))
 }

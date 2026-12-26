@@ -15,23 +15,13 @@ pub(super) const NUMERIC_STATS: &[&str] = &[
     "exif_failures",
     "elapsed_secs",
     "interrupted",
+    "rate_limited",
 ];
 
 /// `SyncStats::full_enumeration_reason` labels.
 const FULL_ENUMERATION_REASONS: &[&str] = &["no_stored_token", "position_rejected"];
 
-/// Cycle outcomes: the sync's cycle statuses, the startup record's shutdown
-/// outcomes, a record still running, and the replacement for a saved value
-/// outside this set.
-const CYCLE_OUTCOMES: &[&str] = &[
-    "running",
-    "success",
-    "partial_failure",
-    "interrupted",
-    "unknown",
-];
-
-pub(super) fn scalar(value: &Value) -> bool {
+fn scalar(value: &Value) -> bool {
     value.is_number() || value.is_boolean() || value.is_null()
 }
 
@@ -58,10 +48,6 @@ pub(super) fn stats(value: &Value) -> Value {
         map.insert("full_enumeration_reason".into(), reason.into());
     }
     out
-}
-
-pub(super) fn cycle_outcome(value: &str) -> bool {
-    CYCLE_OUTCOMES.contains(&value)
 }
 
 /// What a field may hold.
@@ -93,47 +79,6 @@ const ERROR_CLASSES: &[&str] = &[
     "request_failed",
     "size_mismatch",
     "invalid_content",
-];
-
-/// Owner categories from `icloud::photos::owner_diagnostic_shape`, never the owner itself.
-const OWNERS: &[&str] = &[
-    "absent",
-    "null",
-    "empty",
-    "private_default",
-    "other_string",
-    "malformed",
-];
-const OWNER_TYPES: &[&str] = &[
-    "absent", "null", "string", "number", "boolean", "array", "object",
-];
-
-const DISCOVERY: &[(&str, Rule)] = &[
-    (
-        "phase",
-        Rule::Label(&[
-            "name_only_indexing",
-            "primary_discovery",
-            "selected_qualified_indexing",
-            "primary_publication",
-        ]),
-    ),
-    ("database", Rule::Label(&["private", "shared"])),
-    ("zone_class", Rule::Label(&["primary", "other"])),
-    ("listing_validated", Rule::Bool),
-    (
-        "primary_eligibility",
-        Rule::Label(&[
-            "eligible",
-            "no_primary",
-            "primary_deleted",
-            "owner_unqualified",
-        ]),
-    ),
-    ("owner", Rule::Label(OWNERS)),
-    ("owner_type", Rule::Label(OWNER_TYPES)),
-    ("selected_indexing", Rule::Bool),
-    ("qualification_published", Rule::Bool),
 ];
 
 const METADATA: &[(&str, Rule)] = &[
@@ -177,9 +122,8 @@ const STARTUP: &[(&str, Rule)] = &[
 ];
 
 /// The diagnostic kinds current producers write, with their field contracts.
-/// Adding a tracing field alone cannot broaden the export.
+/// Recording another field does not add it to the export.
 const CONTRACTS: &[(&str, &[(&str, Rule)])] = &[
-    ("support_discovery_v1", DISCOVERY),
     ("support_metadata_v1", METADATA),
     ("support_task_error_v1", TASK_ERROR),
     ("support_startup_v1", STARTUP),
@@ -190,10 +134,6 @@ fn contract(kind: &str) -> Option<&'static [(&'static str, Rule)]> {
         .iter()
         .find(|(name, _)| *name == kind)
         .map(|(_, fields)| *fields)
-}
-
-pub(super) fn known_kind(kind: &str) -> bool {
-    contract(kind).is_some()
 }
 
 fn allowed(rule: Rule, value: &Value) -> bool {

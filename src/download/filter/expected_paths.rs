@@ -3,8 +3,6 @@
 use std::borrow::Cow;
 use std::path::PathBuf;
 
-use chrono::{DateTime, FixedOffset};
-
 use crate::download::paths;
 use crate::icloud::photos::types::AssetVersion;
 use crate::types::{AssetVersionSize, FileMatchPolicy, LivePhotoMode, LivePhotoMovFilenamePolicy};
@@ -153,7 +151,7 @@ fn live_photo_motion_filename_for_primary(
 pub(in crate::download) struct DerivationContext<'a> {
     pub(in crate::download) base_filename: String,
     /// `None` for a photo iCloud sent without a capture date.
-    pub(in crate::download) created_local: Option<DateTime<FixedOffset>>,
+    pub(in crate::download) created_local: Option<crate::dates::LocalTime>,
     pub(in crate::download) versions: VersionsView<'a>,
 }
 
@@ -209,7 +207,7 @@ pub(crate) fn other_day_dirs(
     let (Some(created), Some(local)) = (asset.created(), asset.created_local()) else {
         return Vec::new();
     };
-    let dir = |at: &DateTime<FixedOffset>| {
+    let dir = |at: &crate::dates::LocalTime| {
         paths::local_download_dir(
             &config.directory,
             config.folder_structure.as_str(),
@@ -222,10 +220,10 @@ pub(crate) fn other_day_dirs(
     // A date only moves forward as the offset grows, so whole hours reach
     // every date any offset in the range gives.
     for hours in -12..=14 {
-        let Some(offset) = FixedOffset::east_opt(hours * 3600) else {
+        let Some(offset) = crate::dates::capture_offset(hours * 3600) else {
             continue;
         };
-        let other = dir(&created.with_timezone(&offset));
+        let other = dir(&crate::dates::LocalTime::new(created, offset));
         if other != current && !dirs.contains(&other) {
             dirs.push(other);
         }
@@ -243,15 +241,10 @@ pub(in crate::download) fn derive_primary(
 ) -> Option<DerivedPath> {
     let (version, effective_size) = select_primary(asset, config, &ctx.versions)?;
 
-    let mapped = mapped_version_filename(asset.state_id(), &ctx.base_filename, &version.asset_type);
-    let sized = match effective_size {
-        AssetVersionSize::Medium => paths::insert_suffix(&mapped, "medium"),
-        AssetVersionSize::Thumb => paths::insert_suffix(&mapped, "thumb"),
-        _ => mapped,
-    };
+    let mapped = mapped_version_filename(asset.id(), &ctx.base_filename, &version.asset_type);
     let filename = match config.file_match_policy {
-        FileMatchPolicy::NameId7 => paths::apply_name_id7(&sized, asset.state_id()),
-        FileMatchPolicy::NameSizeDedupWithSuffix => sized,
+        FileMatchPolicy::NameId7 => paths::apply_name_id7(&mapped, asset.id()),
+        FileMatchPolicy::NameSizeDedupWithSuffix => mapped,
     };
     let path = ctx.download_path(config, &filename);
 
@@ -280,10 +273,10 @@ fn derive_suffixed_extra(
     key: AssetVersionSize,
     suffix: &str,
 ) -> DerivedPath {
-    let mapped = mapped_version_filename(asset.state_id(), &ctx.base_filename, &version.asset_type);
+    let mapped = mapped_version_filename(asset.id(), &ctx.base_filename, &version.asset_type);
     let suffixed = paths::insert_literal_suffix(&mapped, suffix);
     let filename = match config.file_match_policy {
-        FileMatchPolicy::NameId7 => paths::apply_name_id7(&suffixed, asset.state_id()),
+        FileMatchPolicy::NameId7 => paths::apply_name_id7(&suffixed, asset.id()),
         FileMatchPolicy::NameSizeDedupWithSuffix => suffixed,
     };
     let path = ctx.download_path(config, &filename);
@@ -304,7 +297,7 @@ pub(in crate::download) fn derive_edited_extra(
     ctx: &DerivationContext<'_>,
     seen_urls: &[Box<str>],
 ) -> Option<DerivedPath> {
-    let (version, key) = select_edited_extra(asset, config, &ctx.versions, &[])?;
+    let (version, key) = select_edited_extra(asset, config, &ctx.versions)?;
     if boxed_url_seen(version, seen_urls) {
         return None;
     }
@@ -319,7 +312,7 @@ pub(in crate::download) fn derive_alternative_extra(
     ctx: &DerivationContext<'_>,
     seen_urls: &[Box<str>],
 ) -> Option<DerivedPath> {
-    let (version, key) = select_alternative_extra(asset, config, &ctx.versions, &[])?;
+    let (version, key) = select_alternative_extra(asset, config, &ctx.versions)?;
     if boxed_url_seen(version, seen_urls) {
         return None;
     }
@@ -339,7 +332,7 @@ pub(in crate::download) fn derive_live_edited_extra(
     ctx: &DerivationContext<'_>,
     seen_urls: &[Box<str>],
 ) -> Option<DerivedPath> {
-    let (version, key) = select_live_edited_extra(asset, config, &ctx.versions, &[])?;
+    let (version, key) = select_live_edited_extra(asset, config, &ctx.versions)?;
     if boxed_url_seen(version, seen_urls) {
         return None;
     }
@@ -362,13 +355,12 @@ pub(in crate::download) fn derive_mov_companion(
     ctx: &DerivationContext<'_>,
     primary_effective_filename: Option<&str>,
 ) -> Option<DerivedPath> {
-    let (live_version, effective_live_size) =
-        select_mov_companion(asset, config, &ctx.versions, &[])?;
+    let (live_version, effective_live_size) = select_mov_companion(asset, config, &ctx.versions)?;
 
     let live_base = match config.file_match_policy {
         FileMatchPolicy::NameId7 => {
             let base = usable_asset_base_filename(asset, ctx);
-            paths::apply_name_id7(&base, asset.state_id())
+            paths::apply_name_id7(&base, asset.id())
         }
         FileMatchPolicy::NameSizeDedupWithSuffix => primary_effective_filename.map_or_else(
             || usable_asset_base_filename(asset, ctx),
@@ -407,10 +399,6 @@ pub(in crate::download) fn derive_expected_paths(
     asset: &crate::icloud::photos::PhotoAsset,
     config: &PathDerivationConfig,
 ) -> Vec<DerivedPath> {
-    if !asset.has_valid_id() {
-        return Vec::new();
-    }
-
     let ctx = DerivationContext::build(asset, config);
     let mut out = Vec::<DerivedPath>::with_capacity(5);
     let mut seen_urls = Vec::<Box<str>>::with_capacity(4);
@@ -489,7 +477,7 @@ fn apply_primary_naming(
             let Some(version) = version else {
                 continue;
             };
-            mapped_version_filename(asset.state_id(), &base, &version.asset_type)
+            mapped_version_filename(asset.id(), &base, &version.asset_type)
         } else {
             // Only Original and Adjusted reach here; every other key is a
             // rendition and was skipped above.
@@ -497,10 +485,10 @@ fn apply_primary_naming(
             let Some(version) = version else {
                 continue;
             };
-            mapped_version_filename(asset.state_id(), &ctx.base_filename, &version.asset_type)
+            mapped_version_filename(asset.id(), &ctx.base_filename, &version.asset_type)
         };
         let base = match config.file_match_policy {
-            FileMatchPolicy::NameId7 => paths::apply_name_id7(&base, asset.state_id()),
+            FileMatchPolicy::NameId7 => paths::apply_name_id7(&base, asset.id()),
             FileMatchPolicy::NameSizeDedupWithSuffix => base,
         };
         p.filename = paths::role_filename(&base, "", role.suffix());

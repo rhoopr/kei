@@ -1,0 +1,84 @@
+#![cfg(test)]
+// The parent already gates this module; the inner attribute also marks the
+// file as test-only for `tests/branch_static.rs`, which scans `src/` files.
+//! Media kinds, live photos and file naming.
+
+use super::*;
+
+#[test]
+fn edited_as_primary_controls_effective_edited_naming() {
+    use crate::types::EditedNaming;
+    for (input, expected) in [
+        ("", EditedNaming::Suffix),
+        ("[photos]\nedited_as_primary = false", EditedNaming::Suffix),
+        ("[photos]\nedited_as_primary = true", EditedNaming::Primary),
+    ] {
+        let toml: TomlConfig = toml::from_str(input).unwrap();
+        let cfg = Config::build(
+            &default_globals(),
+            &default_password(),
+            default_sync(),
+            Some(&toml),
+        )
+        .unwrap();
+        assert_eq!(cfg.photos.edited_naming, expected, "input: {input}");
+        let fields = resolve_path_derivation_fields(Some(&toml)).unwrap();
+        assert_eq!(fields.edited_naming, expected, "input: {input}");
+    }
+    let cfg = Config::build(
+        &default_globals(),
+        &default_password(),
+        default_sync(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(cfg.photos.edited_naming, EditedNaming::Suffix);
+}
+
+#[test]
+fn test_build_skip_videos_and_photos_with_image_only_allowed() {
+    let cfg = build_from_toml("[filters]\nexclude = ['photos', 'videos', 'live-photo-videos']\n")
+        .unwrap();
+    assert_eq!(cfg.filters.media.to_kinds(), vec![MediaKind::LivePhotos]);
+    assert_eq!(cfg.photos.live_photo_mode, LivePhotoMode::ImageOnly);
+}
+#[test]
+fn test_build_skip_videos_and_photos_with_video_only_allowed() {
+    // Obscure but legitimate: user wants only Live Photo MOV
+    // companions. video-only mode keeps the MOV while excluding photos
+    // and videos drops everything else. Must not error.
+    let cfg = build_from_toml("[filters]\nexclude = ['photos', 'videos', 'live-photo-stills']\n")
+        .unwrap();
+    assert!(!cfg.filters.media.videos);
+    assert!(!cfg.filters.media.photos);
+    assert_eq!(cfg.photos.live_photo_mode, LivePhotoMode::VideoOnly);
+}
+#[test]
+fn test_build_skip_videos_and_photos_with_both_allowed() {
+    // Default live-photo-mode is Both. With photos and videos excluded,
+    // Live Photo MOVs still download (`videos` targets pure videos, not
+    // Live Photo video companions). Must not error.
+    let cfg = build_from_toml("[filters]\nexclude = ['photos', 'videos']\n").unwrap();
+    assert_eq!(cfg.photos.live_photo_mode, LivePhotoMode::Both);
+}
+#[test]
+fn test_build_media_from_toml() {
+    let toml_str = r#"
+        [filters]
+        exclude = ["photos"]
+    "#;
+    let toml: TomlConfig = toml::from_str(toml_str).unwrap();
+    let cfg = Config::build(
+        &default_globals(),
+        &default_password(),
+        default_sync(),
+        Some(&toml),
+    )
+    .unwrap();
+    assert_eq!(
+        cfg.filters.media.to_kinds(),
+        vec![MediaKind::Videos, MediaKind::LivePhotos]
+    );
+    assert!(!cfg.filters.media.photos);
+    assert!(cfg.filters.media.videos);
+}

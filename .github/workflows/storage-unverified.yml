@@ -1,8 +1,9 @@
 name: Storage matrix (unverified)
 
 # exFAT, and NFS and SMB shares served from localhost: the unverified tier.
-# Run by hand, for example after changing how kei publishes files. The suites
-# are known not to pass on exFAT; see Nightly operation in docs/dev/ci.md.
+# Run by hand, for example after changing how kei publishes files. Each volume
+# passes when its failures match scripts/ci/storage-baseline.toml; see Nightly
+# operation in docs/dev/ci.md.
 on:
   workflow_dispatch:
 
@@ -27,3 +28,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: exFAT, and NFS and SMB on localhost
         run: bash scripts/ci/storage-matrix.sh unverified
+      - name: Keep each volume's full test log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: storage-unverified-logs
+          path: ${{ runner.temp }}/kei-storage/*.log
+          if-no-files-found: warn
+          retention-days: 14

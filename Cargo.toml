@@ -1,6 +1,6 @@
 [package]
 name = "kei"
-version = "0.30.2"
+version = "0.31.0"
 license = "MIT"
 edition = "2024"
 # The oldest toolchain CI builds and tests with (RUST_STABLE_TOOLCHAIN in the
@@ -75,14 +75,14 @@ secrecy = "0.10"
 aes-gcm = "0.10"
 
 # Dates
-chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+jiff = { version = "0.2.46", features = ["serde"] }
 
 # Logging
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # `non_blocking` writer wraps stderr so that a slow consumer (Docker stdout
 # pipe, screen PTY, journald) cannot back-pressure into every tracing call
-# and stall the runtime. Configured `lossy(true)` in `lib.rs` so events drop
+# and stall the runtime. Configured `lossy(true)` in `logging.rs` so events drop
 # under saturation instead of parking spawn-blocking workers and the
 # heartbeat task on the writer mutex (issue #347).
 tracing-appender = "0.2"
@@ -95,9 +95,8 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 indicatif = "0.18"
 rpassword = "7"
 dialoguer = "0.12"
-# Already pulled in transitively by indicatif; declared explicitly so the
-# personality layer can use `console::Style` for friendly-mode glyph color
-# without depending on indicatif's internals.
+# Already pulled in transitively by indicatif; declared because kei uses it for
+# terminal styles and to tell whether a terminal takes color.
 console = "0.16"
 
 # XMP metadata via Adobe's XMP Toolkit (vendored C++ source).
@@ -208,6 +207,11 @@ path = "tests/state_auth.rs"
 [[test]]
 name = "kill_recovery"
 path = "tests/kill_recovery.rs"
+required-features = ["__test_kill_points"]
+
+[[test]]
+name = "bench"
+path = "tests/bench.rs"
 required-features = ["__test_kill_points"]
 
 [lints.clippy]

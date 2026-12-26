@@ -37,7 +37,7 @@ RUN export TARGET=$(cat /tmp/target) && \
     export PKG_CONFIG_ALLOW_CROSS=1 && \
     export PKG_CONFIG_PATH=/usr/lib/aarch64-linux-gnu/pkgconfig && \
     mkdir src && echo 'fn main() {}' > src/main.rs && \
-    cargo build --release --target $TARGET && \
+    cargo build --locked --release --target $TARGET && \
     rm -rf src target/$TARGET/release/deps/kei*
 
 COPY src/ src/
@@ -48,14 +48,14 @@ RUN export TARGET=$(cat /tmp/target) && \
     export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_CXX=aarch64-linux-gnu-g++ && \
     export PKG_CONFIG_ALLOW_CROSS=1 && \
     export PKG_CONFIG_PATH=/usr/lib/aarch64-linux-gnu/pkgconfig && \
-    cargo build --release --target $TARGET && \
+    cargo build --locked --release --target $TARGET && \
     cp target/$TARGET/release/kei /kei
 
 # ── Runtime stage ────────────────────────────────────────────────────
 FROM debian:bookworm-20261218-slim
 
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends bash curl ca-certificates libdbus-1-3 gosu && \
+    apt-get install -y --no-install-recommends bash curl ca-certificates libdbus-1-3 gosu tzdata && \
     rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /kei /usr/local/bin/kei

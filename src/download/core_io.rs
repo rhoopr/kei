@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 use super::error::DownloadError;
 use super::file::{
     DownloadClient, DownloadLimits, DownloadOpts, ExistingFileFingerprint, FinalPublication,
-    download_file,
+    PublicationOutcome, download_file,
 };
 use super::filter::{PathDerivationConfig, derive_expected_paths, is_asset_filtered};
 use crate::icloud::photos::PhotoAsset;
@@ -107,8 +107,8 @@ pub(crate) async fn fetch<C: DownloadClient>(
         request.retry,
         request.temp_suffix,
         DownloadOpts {
-            root: Some(request.root),
-            expected_size: Some(request.size),
+            root: request.root,
+            expected_size: request.size,
         },
         DownloadLimits {
             shutdown_token: Some(request.cancel),
@@ -123,11 +123,28 @@ pub(crate) async fn fetch<C: DownloadClient>(
         Err(error) => return Err(FetchError::Failed(error.into())),
     };
     let fingerprint = downloaded.fingerprint().await.map_err(FetchError::Failed)?;
+    // The transfer counted the bytes it wrote. The file itself is longer when
+    // an earlier release of kei with its own data folder, which appends,
+    // wrote to the same partial file.
+    if fingerprint.size != request.size {
+        downloaded.discard().await;
+        return Err(FetchError::Failed(
+            DownloadError::ContentLengthMismatch {
+                path: request.path.display().to_string().into(),
+                expected: request.size,
+                received: fingerprint.size,
+            }
+            .into(),
+        ));
+    }
     downloaded
         .set_times(file_times(request.modified))
         .await
         .map_err(FetchError::Failed)?;
     let sha256 = data_encoding::HEXLOWER.encode(&fingerprint.sha256);
+    // CONTRACT: FILE_PUBLISH_NO_OVERWRITE
+    // Replacement is asked for only with the bytes the caller recorded;
+    // every other download publishes without replacing.
     let publication = match request.replace {
         Some(recorded) => FinalPublication::ReplaceLocal {
             fingerprint: recorded,
@@ -137,8 +154,8 @@ pub(crate) async fn fetch<C: DownloadClient>(
     };
     if request.replace.is_some() {
         // CONTRACT: READ_ONLY_COPY_IS_NEVER_REPLACED
-        // Checked again just before the replacement: the copy may have
-        // become read-only since its batch was prepared.
+        // Checked again before anything is recorded for the replacement:
+        // the copy may have become read-only since its batch was prepared.
         if read_only(request.path).await.map_err(FetchError::Failed)? == Some(true) {
             downloaded.discard().await;
             return Err(FetchError::ReadOnly);
@@ -147,10 +164,23 @@ pub(crate) async fn fetch<C: DownloadClient>(
     }
     // Installed and identical-existing bytes both leave exactly the verified
     // content at the path; the recorded hash is the same either way.
-    let _installed_or_identical = downloaded
+    let outcome = downloaded
         .publish(request.path, publication)
         .await
         .map_err(FetchError::Failed)?;
+    if matches!(outcome, PublicationOutcome::Installed) {
+        // Publication closed the write handle, which on NFS resets the file's
+        // time to the current time (#1348). Set the capture time again on the
+        // published file. An identical file that was already at the path keeps
+        // its own time.
+        if let Err(error) = downloaded.set_times(file_times(request.modified)).await {
+            tracing::warn!(target: "kei::download::file",
+                path = %request.path.display(),
+                error = %format_args!("{error:#}"),
+                "Saved the file, but could not set its file date to the time it was taken. The file is complete; only its date may show the download time"
+            );
+        }
+    }
     crate::fs_util::fsync_parent_dir_async(request.path)
         .await
         .map_err(|error| FetchError::Failed(error.into()))?;
@@ -206,27 +236,22 @@ pub(crate) fn staging_path_for_tests(path: &Path, checksum: &str, suffix: &str) 
 
 pub(crate) use super::file::RecordedTemp;
 
-/// Remove the temporary file at `path` only while it is the file kei
-/// recorded: `identity`, where the filesystem gave one, and `size` and
-/// `sha256` (lowercase hex) of the bytes kei wrote. Its folder is synced
-/// after a removal. `root` is the download folder `path` is below.
-pub(crate) async fn remove_recorded_temp(
+/// Remove the regular file at `path`, a metadata rewrite's temporary file,
+/// only while `may_remove` accepts the SHA-256 (lowercase hex) of its bytes.
+/// Its folder is synced after a removal. `root` is the download folder
+/// `path` is below.
+pub(crate) async fn remove_temp_if(
     root: &Path,
     path: &Path,
-    size: u64,
-    sha256: &str,
-    identity: Option<crate::fs_util::FileIdentity>,
+    may_remove: impl FnOnce(&str) -> bool + Send + 'static,
 ) -> anyhow::Result<RecordedTemp> {
-    let Some(sha256) = parse_sha256(sha256) else {
-        return Ok(RecordedTemp::Kept("its recorded SHA-256 is malformed"));
-    };
     let (root, path) = (root.to_path_buf(), path.to_path_buf());
     tokio::task::spawn_blocking(move || {
-        super::file::remove_recorded_temp_blocking(
+        super::file::remove_checked(
             &root,
             &path,
-            ExistingFileFingerprint { size, sha256 },
-            identity,
+            |actual| may_remove(&data_encoding::HEXLOWER.encode(&actual.sha256)),
+            None,
         )
     })
     .await?
@@ -284,14 +309,19 @@ pub(crate) async fn read_only(path: &Path) -> anyhow::Result<Option<bool>> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     };
+    Ok(Some(is_read_only(&meta)))
+}
+
+fn is_read_only(meta: &std::fs::Metadata) -> bool {
     #[cfg(unix)]
-    let read_only = {
+    {
         use std::os::unix::fs::PermissionsExt;
         meta.permissions().mode() & 0o200 == 0
-    };
+    }
     #[cfg(not(unix))]
-    let read_only = meta.permissions().readonly();
-    Ok(Some(read_only))
+    {
+        meta.permissions().readonly()
+    }
 }
 
 pub(crate) fn parse_sha256(value: &str) -> Option<[u8; 32]> {

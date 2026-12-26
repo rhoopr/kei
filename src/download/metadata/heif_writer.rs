@@ -1,15 +1,13 @@
 //! HEIF-family metadata preparation with media-preservation checks.
 
 use super::prepared::{
-    EmbedTemp, PreparedMetadataFile, TmpGuard, create_embed_temp, handle_identity,
-    keep_source_mtime, lasting_unless_io,
+    EmbedTemp, PreparedMetadataFile, TmpGuard, create_embed_temp, finish_prepared_file,
+    handle_identity, lasting_unless_io,
 };
 use super::values::MetadataWrite;
 use super::xmp_fields::{apply_to_xmp, ensure_initialized};
 use crate::download::heif;
 use anyhow::{Context, Result};
-use little_exif::filetype::FileExtension;
-use little_exif::metadata::Metadata;
 use std::path::Path;
 use xmp_toolkit::XmpMeta;
 
@@ -27,7 +25,6 @@ pub(super) fn prepare_metadata_heif<'a>(
     expected_fingerprint: crate::download::file::ExistingFileFingerprint,
 ) -> Result<PreparedMetadataFile> {
     let temp = temp.into();
-    let _admission = super::prepared::admit_heif_metadata();
 
     // CONTRACT: HEIF_EMBED_REWRITE_REQUIRES_STABLE_INPUT
     ensure_initialized();
@@ -101,16 +98,7 @@ pub(super) fn prepare_metadata_heif<'a>(
 
         let (file, tmp_path) = create_embed_temp(path, temp)?;
         let temp_identity = handle_identity(&file);
-        let cleanup_permissions = file
-            .metadata()
-            .with_context(|| {
-                format!(
-                    "Could not check the permissions of the updated copy of {}",
-                    path.display()
-                )
-            })?
-            .permissions();
-        let guard = TmpGuard::with_cleanup_permissions(&tmp_path, cleanup_permissions);
+        let guard = TmpGuard::new(&tmp_path);
         let mut writer = std::io::BufWriter::new(file);
         layout
             .rewrite(&mut source, &xmp, capture, &mut writer)
@@ -134,7 +122,6 @@ pub(super) fn prepare_metadata_heif<'a>(
                 hook(path, &tmp_path);
             }
         });
-        validate_heif_post_rewrite(&mut file, path)?;
         let rewritten_fingerprint = super::prepared::fingerprint_open_file(&mut file, &tmp_path)?;
         let rewritten = heif::FileLayout::read(&mut file, rewritten_fingerprint.size)?;
         layout
@@ -146,27 +133,6 @@ pub(super) fn prepare_metadata_heif<'a>(
                 )
             })?;
         if capture.is_some() {
-            let native_tiff = rewritten
-                .tiff(&mut file)
-                .with_context(|| {
-                    format!(
-                        "Could not read the EXIF metadata in the updated copy of {}",
-                        path.display()
-                    )
-                })?
-                .ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "The updated copy of {} lost its EXIF metadata",
-                        path.display()
-                    )
-                })?;
-            Metadata::new_from_vec(&native_tiff, FileExtension::TIFF).with_context(|| {
-                format!(
-                    "Could not read the EXIF metadata in the updated copy of {}",
-                    path.display()
-                )
-            })?;
-            drop(native_tiff);
             let native_probe = rewritten
                 .capture_time(&mut file)?
                 .ok_or_else(|| anyhow::anyhow!("Rewritten HEIC lost its native capture time"))?;
@@ -221,22 +187,9 @@ pub(super) fn prepare_metadata_heif<'a>(
                 rewritten_xmp.len()
             );
         }
-        keep_source_mtime(&file, path);
-        file.set_permissions(source_permissions).with_context(|| {
-            format!(
-                "Could not copy the permissions of {} to its updated copy",
-                path.display()
-            )
-        })?;
-        file.sync_all().with_context(|| {
-            format!(
-                "Could not save the permissions of the updated copy of {} to disk",
-                path.display()
-            )
-        })?;
+        finish_prepared_file(&file, path, source_permissions)?;
         drop(file);
         Ok(PreparedMetadataFile {
-            required_mtime: None,
             embedded_fields: Box::new(embedded_fields),
             guard,
             expected_input: expected,
@@ -258,55 +211,21 @@ pub(super) fn prepare_metadata_heif<'a>(
     result
 }
 
-/// Read the first 12 bytes of `file` and verify it starts with an
-/// ISO-BMFF `ftyp` box whose major brand is in the HEIF family. Used as
-/// a sanity check between `rewrite_xmp` and guarded publication so a
-/// malformed rewrite never lands on disk. Reads from the still-open
-/// rewrite handle (seeks back to 0) to avoid reopening the temporary file
-/// immediately after `sync_all`; `path`, the photo being updated, is only
-/// used for diagnostics.
-fn validate_heif_post_rewrite(file: &mut std::fs::File, path: &Path) -> Result<()> {
-    use std::io::{Read, Seek, SeekFrom};
-    file.seek(SeekFrom::Start(0)).with_context(|| {
-        format!(
-            "Could not read back the updated copy of {} to check it",
-            path.display()
-        )
-    })?;
-    let mut head = [0u8; 12];
-    file.read_exact(&mut head).with_context(|| {
-        format!(
-            "Could not read back the start of the updated copy of {}",
-            path.display()
-        )
-    })?;
-    if !heif::is_heif_content(&head) {
-        anyhow::bail!(
-            "Updating the metadata of {} produced an invalid HEIC file: its first 12 bytes have no ftyp/HEIF brand (got {:02x?})",
-            path.display(),
-            head
-        );
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 #[allow(clippy::unused_result_ok, reason = "test cleanup is best-effort")]
 mod tests {
     #[cfg(test)]
     use super::super::embedded::apply_metadata_with_expected_fingerprint;
     use super::super::prepared::fingerprint_bytes;
-    #[cfg(test)]
-    use super::super::test_support::temp_path_for;
     use super::super::test_support::{
         OTHER_APP_NS, SAMPLE_AVIF, SAMPLE_HEIC, apply_metadata_with_default_suffix,
-        embed_temp_entries, fresh_heic, has_retired_kei_fields, heic_with_xmp_packet, minimal_jpeg,
+        embed_temp_entries, fresh_heic, has_retired_kei_fields, heic_with_xmp_packet,
         packet_with_retired_kei_fields, test_tmp_dir, write_seeded_heic,
     };
     use super::super::values::{GpsCoords, MetadataWrite};
     #[cfg(test)]
     use super::super::xmp_fields::build_xmp_packet;
-    use super::{prepare_metadata_heif, validate_heif_post_rewrite};
+    use super::prepare_metadata_heif;
     use crate::download::heif;
     use crate::download::metadata::test_support::current_fingerprint;
     use crate::test_helpers::heif_ftyp_without_meta_bytes;
@@ -336,69 +255,6 @@ mod tests {
         assert!(format!("{error:#}").contains("is damaged"), "{error:#}");
         assert_eq!(fs::read(&path).unwrap(), original);
         assert!(embed_temp_entries(dir.path(), ".meta-tmp").is_empty());
-    }
-
-    /// MS-6: validate_heif_post_rewrite must accept a real HEIC head and
-    /// reject anything that doesn't begin with an ISO-BMFF ftyp/HEIF
-    /// brand. The probe reads only the first 12 bytes, so a minimal
-    /// fixture is sufficient.
-    #[test]
-    fn validate_heif_post_rewrite_accepts_known_heif_brand() {
-        let dir = test_tmp_dir("ms6_validate");
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("good.heic");
-        // ftyp box: size=0x18, kind=ftyp, major_brand=heic, minor_version=0,
-        // compatible_brands=[heic, mif1].
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(&0x18_u32.to_be_bytes());
-        bytes.extend_from_slice(b"ftyp");
-        bytes.extend_from_slice(b"heic");
-        bytes.extend_from_slice(&0_u32.to_be_bytes());
-        bytes.extend_from_slice(b"heic");
-        bytes.extend_from_slice(b"mif1");
-        fs::write(&path, &bytes).unwrap();
-        let mut f = fs::File::open(&path).unwrap();
-        validate_heif_post_rewrite(&mut f, &path).expect("known-good heic head must validate");
-        fs::remove_file(&path).ok();
-    }
-
-    #[test]
-    fn validate_heif_post_rewrite_rejects_jpeg_magic() {
-        let dir = test_tmp_dir("ms6_validate");
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("bad-jpeg.heic");
-        // 12 bytes of JPEG SOI + FFD8FFE0 + JFIF header — definitely not HEIF.
-        fs::write(
-            &path,
-            [
-                0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F', 0x00, 0x01,
-            ],
-        )
-        .unwrap();
-        let mut f = fs::File::open(&path).unwrap();
-        let err = validate_heif_post_rewrite(&mut f, &path).unwrap_err();
-        assert!(err.to_string().contains("ftyp/HEIF brand"), "msg: {err}");
-        fs::remove_file(&path).ok();
-    }
-
-    #[test]
-    fn validate_heif_post_rewrite_rejects_non_heif_iso_bmff() {
-        let dir = test_tmp_dir("ms6_validate");
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("mp4.heic");
-        // ftyp present but with mp42 brand — valid ISO-BMFF, not HEIF.
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(&0x18_u32.to_be_bytes());
-        bytes.extend_from_slice(b"ftyp");
-        bytes.extend_from_slice(b"mp42");
-        bytes.extend_from_slice(&0_u32.to_be_bytes());
-        bytes.extend_from_slice(b"mp42");
-        bytes.extend_from_slice(b"isom");
-        fs::write(&path, &bytes).unwrap();
-        let mut f = fs::File::open(&path).unwrap();
-        let err = validate_heif_post_rewrite(&mut f, &path).unwrap_err();
-        assert!(err.to_string().contains("ftyp/HEIF brand"), "msg: {err}");
-        fs::remove_file(&path).ok();
     }
 
     #[test]
@@ -433,6 +289,84 @@ mod tests {
         fs::remove_file(&path).ok();
     }
 
+    /// The end of a Samsung motion photo at `offset`: the video, then
+    /// Samsung's own data, which gives the video's place in the file.
+    fn samsung_trailer(offset: usize) -> Vec<u8> {
+        let video = b"the whole video as an MP4";
+        let mut record = b"\0\0\x30\x0a\x10\0\0\0MotionPhoto_Datampv2".to_vec();
+        record.extend(u32::try_from(offset + 8).unwrap().to_be_bytes());
+        record.extend(u32::try_from(video.len()).unwrap().to_be_bytes());
+        let length = u32::try_from(record.len()).unwrap().to_le_bytes();
+        let mut table = b"SEFH\x6b\0\0\0\x01\0\0\0\0\0\x30\x0a".to_vec();
+        table.extend([length, length].concat());
+        table.extend(u32::try_from(table.len()).unwrap().to_le_bytes());
+        table.extend(b"SEFT");
+        let mut trailer = Vec::new();
+        for (kind, body) in [(b"mpvd", &video[..]), (b"sefd", &[record, table].concat())] {
+            trailer.extend(u32::try_from(body.len() + 8).unwrap().to_be_bytes());
+            trailer.extend(kind);
+            trailer.extend(body);
+        }
+        trailer
+    }
+
+    /// Phones find a motion photo's video by counting back from the end of
+    /// the file, or by its place in Samsung's data. The first write adds the
+    /// metadata, the second needs more room than the first, and both ways
+    /// still work.
+    #[test]
+    fn apply_metadata_keeps_a_motion_photo_video_last() {
+        let dir = test_tmp_dir("meta_heic_tests");
+        let path = fresh_heic(&dir, "motion.heic");
+        let mut source = fs::read(&path).unwrap();
+        source.extend(samsung_trailer(source.len()));
+        fs::write(&path, &source).unwrap();
+        for title in ["Vacation".to_owned(), "Beach ".repeat(2000)] {
+            apply_metadata_with_default_suffix(
+                &path,
+                &MetadataWrite {
+                    title: Some(title.clone()),
+                    ..MetadataWrite::default()
+                },
+            )
+            .expect("motion photo metadata write");
+            let rewritten = fs::read(&path).unwrap();
+            let end = rewritten.len() - samsung_trailer(0).len();
+            assert_eq!(rewritten[end..], samsung_trailer(end));
+            assert_eq!(
+                read_heif_meta(&rewritten)
+                    .localized_text(xmp_ns::DC, "title", None, "x-default")
+                    .unwrap()
+                    .0
+                    .value,
+                title
+            );
+            assert_eq!(find_mdat_bytes(&source), find_mdat_bytes(&rewritten));
+        }
+        fs::remove_file(&path).ok();
+    }
+
+    /// Data after the video is not a layout phones write, so nothing is added.
+    #[test]
+    fn apply_metadata_refuses_a_video_that_is_not_last() {
+        let dir = test_tmp_dir("meta_heic_tests");
+        let path = fresh_heic(&dir, "motion-not-last.heic");
+        let mut source = fs::read(&path).unwrap();
+        source.extend(samsung_trailer(source.len()));
+        source.extend(b"\0\0\0\x08free");
+        fs::write(&path, &source).unwrap();
+        apply_metadata_with_default_suffix(
+            &path,
+            &MetadataWrite {
+                rating: Some(3),
+                ..MetadataWrite::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(fs::read(&path).unwrap(), source);
+        fs::remove_file(&path).ok();
+    }
+
     #[test]
     fn apply_metadata_heic_gps_roundtrips() {
         let dir = test_tmp_dir("meta_heic_tests");
@@ -450,8 +384,18 @@ mod tests {
         )
         .expect("HEIC GPS metadata write");
         let meta = read_heif_meta(&fs::read(&path).unwrap());
-        assert!(meta.property(xmp_ns::EXIF, "GPSLatitude").is_some());
-        assert!(meta.property(xmp_ns::EXIF, "GPSLongitude").is_some());
+        for (name, expected) in [
+            ("GPSLatitude", "37,46.4940N"),
+            ("GPSLongitude", "122,25.1640W"),
+            ("GPSAltitude", "17/1"),
+            ("GPSAltitudeRef", "0"),
+        ] {
+            assert_eq!(
+                meta.property(xmp_ns::EXIF, name).unwrap().value,
+                expected,
+                "{name}"
+            );
+        }
         fs::remove_file(&path).ok();
     }
 
@@ -469,11 +413,14 @@ mod tests {
         )
         .expect("HEIC rating metadata write");
         let rewritten = fs::read(&path).unwrap();
+        let image = find_mdat_bytes(&source).expect("sample HEIC has image data");
         assert_eq!(
-            find_mdat_bytes(&source),
             find_mdat_bytes(&rewritten),
+            Some(image),
             "HEIC image payload must remain byte-for-byte stable"
         );
+        heif::validate_rewrite_preserves_non_xmp_items(&source, &rewritten)
+            .expect("every HEIC item must still lead to its own bytes");
 
         fs::remove_file(&path).ok();
     }
@@ -508,42 +455,6 @@ mod tests {
         );
         heif::validate_rewrite_preserves_non_xmp_items(&source, &rewritten)
             .expect("AVIF image payload and item metadata must remain byte-for-byte stable");
-        fs::remove_file(&path).ok();
-    }
-
-    /// Existing XMP is layered with the requested fields without changing the
-    /// HEIC item count or image payload.
-    #[test]
-    fn apply_metadata_heic_preserves_existing_xmp() {
-        let dir = test_tmp_dir("meta_heic_tests");
-        let path = write_seeded_heic(
-            &dir,
-            "preserve_xmp.heic",
-            &MetadataWrite {
-                title: Some("First".into()),
-                ..MetadataWrite::default()
-            },
-        );
-        apply_metadata_with_default_suffix(
-            &path,
-            &MetadataWrite {
-                rating: Some(4),
-                ..MetadataWrite::default()
-            },
-        )
-        .expect("HEIC metadata update");
-
-        let rewritten = fs::read(&path).unwrap();
-        let meta = read_heif_meta(&rewritten);
-        assert_eq!(
-            meta.localized_text(xmp_ns::DC, "title", None, "x-default")
-                .unwrap()
-                .0
-                .value,
-            "First"
-        );
-        assert_eq!(meta.property_i32(xmp_ns::XMP, "Rating").unwrap().value, 4);
-        assert_eq!(count_xmp_items_in_heic(&rewritten), 1);
         fs::remove_file(&path).ok();
     }
 
@@ -718,17 +629,15 @@ mod tests {
         let original = heif_ftyp_without_meta_bytes();
         fs::write(&path, &original).unwrap();
 
-        let result = apply_metadata_with_default_suffix(
+        let error = apply_metadata_with_default_suffix(
             &path,
             &MetadataWrite {
                 rating: Some(3),
                 ..MetadataWrite::default()
             },
-        );
-        assert!(
-            result.is_err(),
-            "HEIC files without a meta box must be rejected"
-        );
+        )
+        .expect_err("HEIC files without a meta box must be rejected");
+        assert_layout_refusal(&error, "HEIC has no top-level meta box");
         assert_eq!(
             fs::read(&path).unwrap(),
             original,
@@ -750,15 +659,19 @@ mod tests {
         );
         fs::write(&path, &original).unwrap();
 
-        let result = apply_metadata_with_default_suffix(
+        let error = apply_metadata_with_default_suffix(
             &path,
             &MetadataWrite {
                 rating: Some(3),
                 ..MetadataWrite::default()
             },
-        );
+        )
+        .expect_err("another XMP packet already describes the tone map");
 
-        assert!(result.is_err());
+        assert_layout_refusal(
+            &error,
+            "HEIC tone-mapped image already has an XMP descriptor",
+        );
         assert_eq!(
             fs::read(&path).unwrap(),
             original,
@@ -863,40 +776,41 @@ mod tests {
         );
     }
 
+    /// The metadata pass rewrites up to 64 HEIC photos at once
+    /// (`[download].threads`). Each gets its own metadata.
     #[test]
-    fn apply_metadata_heic_refuses_temp_changed_after_validation() {
+    fn many_heic_photos_are_rewritten_at_once() {
         let dir = tempfile::tempdir().unwrap();
-        let path = fresh_heic(dir.path(), "changed_temp.heic");
-        let original = fs::read(&path).unwrap();
-
-        let prepared = prepare_metadata_heif(
-            &path,
-            &MetadataWrite {
-                rating: Some(5),
-                ..MetadataWrite::default()
-            },
-            ".meta-tmp",
-            current_fingerprint(&path),
-        )
-        .unwrap();
-        let error = prepared
-            .publish_with(&path, |src, dst, expected, expected_replacement| {
-                fs::write(src, b"unapproved temporary bytes")?;
-                crate::download::file::publish_file_if_unchanged_blocking(
-                    src,
-                    dst,
-                    expected,
-                    expected_replacement,
-                )
+        let photos: Vec<_> = (0..64)
+            .map(|number| {
+                let path = fresh_heic(dir.path(), &format!("{number}.heic"));
+                (path, format!("Photo {number}"))
             })
-            .expect_err("temporary bytes changed after validation must not be published");
-
-        assert_eq!(fs::read(&path).unwrap(), original);
-        let retained = embed_temp_entries(dir.path(), ".meta-tmp");
-        assert_eq!(retained.len(), 1);
-        let disposition = crate::download::file::classify_conditional_publish_error(&error);
-        assert!(disposition.retained_paths.contains(&retained[0]));
-        fs::remove_file(&retained[0]).unwrap();
+            .collect();
+        let start = std::sync::Barrier::new(photos.len());
+        std::thread::scope(|scope| {
+            for (path, title) in &photos {
+                let start = &start;
+                scope.spawn(move || {
+                    start.wait();
+                    apply_metadata_with_default_suffix(
+                        path,
+                        &MetadataWrite {
+                            title: Some(title.clone()),
+                            ..MetadataWrite::default()
+                        },
+                    )
+                    .unwrap();
+                });
+            }
+        });
+        for (path, title) in &photos {
+            let (written, _) = read_heif_meta(&fs::read(path).unwrap())
+                .localized_text(xmp_ns::DC, "title", None, "x-default")
+                .unwrap();
+            assert_eq!(&written.value, title);
+        }
+        assert!(embed_temp_entries(dir.path(), ".meta-tmp").is_empty());
     }
 
     #[test]
@@ -928,55 +842,6 @@ mod tests {
         assert!(crate::download::file::classify_conditional_publish_error(&error).target_changed);
         assert_eq!(fs::read(&path).unwrap(), changed);
         assert!(embed_temp_entries(dir.path(), ".meta-tmp").is_empty());
-    }
-
-    #[test]
-    fn apply_metadata_heic_refuses_format_change_after_approved_fingerprint() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = fresh_heic(dir.path(), "changed_format.heic");
-        let approved = fingerprint_bytes(&fs::read(&path).unwrap()).unwrap();
-        let changed = minimal_jpeg();
-        fs::write(&path, &changed).unwrap();
-
-        let error = apply_metadata_with_expected_fingerprint(
-            &path,
-            &MetadataWrite {
-                rating: Some(5),
-                ..MetadataWrite::default()
-            },
-            ".meta-tmp",
-            approved,
-        )
-        .expect_err("a format change after retry approval must not be rewritten");
-
-        assert!(crate::download::file::classify_conditional_publish_error(&error).target_changed);
-        assert_eq!(fs::read(&path).unwrap(), changed);
-        assert!(!temp_path_for(&path, ".meta-tmp").exists());
-        assert!(embed_temp_entries(dir.path(), ".meta-tmp").is_empty());
-    }
-
-    #[test]
-    fn apply_metadata_heic_returns_installed_output_fingerprint() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = fresh_heic(dir.path(), "output_fingerprint.heic");
-        let approved = fingerprint_bytes(&fs::read(&path).unwrap()).unwrap();
-
-        let output = apply_metadata_with_expected_fingerprint(
-            &path,
-            &MetadataWrite {
-                rating: Some(5),
-                ..MetadataWrite::default()
-            },
-            ".meta-tmp",
-            approved,
-        )
-        .expect("HEIC metadata write")
-        .expect("HEIC writes return their installed fingerprint");
-
-        assert_eq!(
-            fingerprint_bytes(&fs::read(&path).unwrap()).unwrap(),
-            output
-        );
     }
 
     #[test]
@@ -1166,12 +1031,11 @@ mod tests {
     // sniffing must route that extension-shadowed part file to the HEIF writer.
 
     #[test]
-    fn apply_metadata_skips_heif_on_extension_less_part_file() {
-        let dir = test_tmp_dir("meta_heic_tests");
-        fs::create_dir_all(&dir).unwrap();
+    fn apply_metadata_writes_heif_by_content_on_part_file() {
+        let dir = tempfile::tempdir().unwrap();
         // Mimic the download part-file: base32-ish stem with `.kei-tmp`
         // suffix shadowing the real `.heic` extension.
-        let path = dir.join("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.kei-tmp");
+        let path = dir.path().join("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.kei-tmp");
         fs::write(&path, SAMPLE_HEIC).unwrap();
         apply_metadata_with_default_suffix(
             &path,
@@ -1185,10 +1049,9 @@ mod tests {
         let meta = read_heif_meta(&fs::read(&path).unwrap());
         assert_eq!(meta.property_i32(xmp_ns::XMP, "Rating").unwrap().value, 4);
         assert!(
-            !temp_path_for(&path, ".meta-tmp").exists(),
+            embed_temp_entries(dir.path(), ".meta-tmp").is_empty(),
             "extension-shadowed HEIC part files must not leave a temp file"
         );
-        fs::remove_file(&path).ok();
     }
 
     // ── Regression: iOS 17+ HEICs with `uri ` infe items (issue #274) ──
@@ -1294,11 +1157,20 @@ mod tests {
         let rewritten = fs::read(&path).unwrap();
         let meta = read_heif_meta(&rewritten);
         assert_eq!(meta.property_i32(xmp_ns::XMP, "Rating").unwrap().value, 3);
+        let uri_items: Vec<_> = heic_item_infos(&rewritten)
+            .into_iter()
+            .filter(|item| item.item_type == Some(FourCC::new(b"uri ")))
+            .map(|item| (item.item_id, item.item_uri_type))
+            .collect();
         assert_eq!(
-            find_mdat_bytes(&bytes),
-            find_mdat_bytes(&rewritten),
-            "HEIC image data must survive a `uri ` item update"
+            uri_items,
+            [(
+                9999,
+                Some("tag:apple.com,2023:photos/UNIT-TEST".to_string())
+            )]
         );
+        heif::validate_rewrite_preserves_non_xmp_items(&bytes, &rewritten)
+            .expect("HEIC image data must survive a `uri ` item update");
         fs::remove_file(&path).ok();
     }
     fn read_heif_meta(bytes: &[u8]) -> XmpMeta {
@@ -1356,23 +1228,41 @@ mod tests {
         Vec::new()
     }
     fn count_xmp_items_in_heic(bytes: &[u8]) -> usize {
-        use mp4_atom::{Any, DecodeMaybe, FourCC, Iinf};
+        heic_item_infos(bytes)
+            .iter()
+            .filter(|e| {
+                e.item_type == Some(mp4_atom::FourCC::new(b"mime"))
+                    && e.content_type.as_deref() == Some("application/rdf+xml")
+            })
+            .count()
+    }
+    /// Every `iinf` entry, decoded independently of kei's own reader.
+    fn heic_item_infos(bytes: &[u8]) -> Vec<mp4_atom::ItemInfoEntry> {
+        use mp4_atom::{Any, DecodeMaybe, Iinf};
         let mut cursor: &[u8] = bytes;
         while let Ok(Some(atom)) = Any::decode_maybe(&mut cursor) {
             if let Any::Meta(meta) = atom
                 && let Some(iinf) = meta.get::<Iinf>()
             {
-                return iinf
-                    .item_infos
-                    .iter()
-                    .filter(|e| {
-                        e.item_type == Some(FourCC::new(b"mime"))
-                            && e.content_type.as_deref() == Some("application/rdf+xml")
-                    })
-                    .count();
+                return iinf.item_infos.clone();
             }
         }
-        0
+        Vec::new()
+    }
+    /// `error` is the layout refusal `expected`, which is not retried.
+    fn assert_layout_refusal(error: &anyhow::Error, expected: &str) {
+        assert!(
+            matches!(
+                error.downcast_ref(),
+                Some(heif::HeifError::InvalidLayout { reason }) if *reason == expected
+            ),
+            "{error:?}"
+        );
+        assert!(
+            format!("{error:#}").ends_with("damaged or stored in a way kei does not support"),
+            "{error:#}"
+        );
+        assert!(super::super::is_lasting_refusal(error), "{error:#}");
     }
     /// Locate the raw `mdat` box payload bytes in a HEIC file. Used to prove
     /// that the image data didn't change when we modified metadata.
@@ -1481,7 +1371,7 @@ mod streaming_failure_tests {
         );
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
         assert!(embed_temp_entries(directory.path(), ".meta-tmp").is_empty());
-        // Failed validation releases admission for a successful retry.
+        // A failed validation does not stop a successful retry.
         drop(
             prepare_metadata_heif(
                 &path,
@@ -1496,8 +1386,9 @@ mod streaming_failure_tests {
         );
         assert!(embed_temp_entries(directory.path(), ".meta-tmp").is_empty());
     }
+
     #[test]
-    fn panicked_preparation_releases_admission_and_owned_temporary_output() {
+    fn output_with_a_brand_that_is_not_heif_is_refused() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("synthetic.heic");
         let bytes = crate::download::heif::apple_multi_exif_heic(
@@ -1505,34 +1396,33 @@ mod streaming_failure_tests {
         );
         std::fs::write(&path, &bytes).unwrap();
         AFTER_STREAM_WRITE.with(|hook| {
-            *hook.borrow_mut() = Some(Box::new(|_, _| panic!("injected preparation panic")));
+            *hook.borrow_mut() = Some(Box::new(|_source, temp| {
+                let mut output = std::fs::read(temp).unwrap();
+                output[8..12].copy_from_slice(b"mp42");
+                std::fs::write(temp, output).unwrap();
+            }));
         });
-        let panicked = std::panic::catch_unwind(|| {
-            let _ = prepare_metadata_heif(
-                &path,
-                &MetadataWrite {
-                    rating: Some(4),
-                    ..MetadataWrite::default()
-                },
-                ".meta-tmp",
-                current_fingerprint(&path),
-            );
-        });
-        assert!(panicked.is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), bytes);
-        assert!(embed_temp_entries(directory.path(), ".meta-tmp").is_empty());
-        drop(
-            prepare_metadata_heif(
-                &path,
-                &MetadataWrite {
-                    rating: Some(4),
-                    ..MetadataWrite::default()
-                },
-                ".meta-tmp",
-                current_fingerprint(&path),
-            )
-            .unwrap(),
+        let error = prepare_metadata_heif(
+            &path,
+            &MetadataWrite {
+                rating: Some(4),
+                ..MetadataWrite::default()
+            },
+            ".meta-tmp",
+            current_fingerprint(&path),
+        )
+        .err()
+        .unwrap();
+        assert!(
+            matches!(
+                error.downcast_ref(),
+                Some(crate::download::heif::HeifError::InvalidLayout {
+                    reason: "input is not a HEIF-family file"
+                })
+            ),
+            "{error:#}"
         );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
         assert!(embed_temp_entries(directory.path(), ".meta-tmp").is_empty());
     }
 }
@@ -1663,6 +1553,60 @@ mod exif_selection_tests {
         assert!(heap.largest_allocation < 1024 * 1024, "{heap:?}");
     }
 
+    /// An iPhone HDR photo's EXIF also describes the photo's HDR
+    /// version, and #1352: little_exif rejects some photos' EXIF. Both are
+    /// repaired, and only the date and time zone change in the EXIF.
+    #[test]
+    fn capture_repair_fixes_hdr_photos_and_exif_little_exif_rejects() {
+        let directory = tempfile::tempdir().unwrap();
+        for (name, bytes) in [
+            (
+                "hdr.heic",
+                include_bytes!("../../../tests/data/media/icloud-still.heic").to_vec(),
+            ),
+            ("short-scene-type.heic", heif::heic_with_short_scene_type()),
+        ] {
+            let path = directory.path().join(name);
+            std::fs::write(&path, &bytes).unwrap();
+            let read_exif = || {
+                let mut file = std::fs::File::open(&path).unwrap();
+                let len = file.metadata().unwrap().len();
+                let layout = heif::FileLayout::read(&mut file, len).unwrap();
+                let time = layout.capture_time(&mut file).unwrap().unwrap();
+                (layout.tiff(&mut file).unwrap().unwrap(), time)
+            };
+            let (before, old) = read_exif();
+            let subseconds = old.subseconds_original.map(|_| "123".to_owned());
+
+            prepare_metadata_heif(
+                &path,
+                &MetadataWrite {
+                    datetime_subseconds: subseconds.clone(),
+                    ..capture_repair()
+                },
+                ".meta-tmp",
+                fingerprint(&path),
+            )
+            .unwrap()
+            .publish(&path)
+            .unwrap();
+
+            let (after, new) = read_exif();
+            assert_eq!(
+                present_capture(&probe_exif(&path).unwrap()),
+                Some(("2024:06:15 10:00:00".into(), "+11:00".into())),
+                "{name}"
+            );
+            assert_eq!(new.subseconds_original, subseconds, "{name}");
+            assert_eq!(before.len(), after.len(), "{name}");
+            let changed = before.iter().zip(&after).filter(|(a, b)| a != b).count();
+            assert!(
+                changed <= 19 + 6 + 3,
+                "{name}: {changed} EXIF bytes changed"
+            );
+        }
+    }
+
     /// #1352: the probe tells EXIF only little_exif rejects, whose capture
     /// time kei's own reader still finds, from EXIF kei cannot read at all.
     #[test]
@@ -1672,7 +1616,7 @@ mod exif_selection_tests {
         std::fs::write(&path, heif::heic_with_short_scene_type()).unwrap();
         let probe = probe_exif(&path).unwrap();
         assert_eq!(
-            probe.heif_exif_rejected_by_little_exif(),
+            probe.heif_exif_rejected,
             Some(crate::download::metadata::probe::RejectedHeifExif {
                 has_capture_date: true,
                 has_location: false,

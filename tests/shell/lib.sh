@@ -361,8 +361,7 @@ kei_preflight_selection() (
 # as `downloaded` or `pages`. Prints nothing when no line has the field.
 kei_synced() {
     local output="$1" field="$2"
-    # shellcheck disable=SC2001
-    sed 's/\x1b\[[0-9;]*m//g' <<<"$output" | awk -v field="$field" '
+    awk -v field="$field" '
         /Library synced/ {
             for (i = 1; i <= NF; i++) {
                 if (index($i, field "=") == 1) {
@@ -371,7 +370,7 @@ kei_synced() {
                 }
             }
         }
-        END { if (seen) print total }'
+        END { if (seen) print total }' <<<"$output"
 }
 
 kei_toml_string() {
@@ -494,7 +493,7 @@ kei_preflight_session() {
     cookies="$(kei_cookie_dir)"
     out=$(KEI_DATA_DIR="$cookies" "$bin" login \
         --password "$ICLOUD_PASSWORD" 2>&1)
-    if echo "$out" | grep -q "Signed in to iCloud\|Session OK\|already signed in"; then
+    if grep -q "Signed in to iCloud\|already signed in" <<<"$out"; then
         kei_check "session valid" 0
         kei_preflight_selection || exit 1
         return 0

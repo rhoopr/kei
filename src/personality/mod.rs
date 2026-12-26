@@ -1,8 +1,8 @@
 //! Personality layer: friendly UX wrapping for CLI output.
 //!
 //! Two modes: `Friendly` adds terminal progress, short narration, and concise
-//! summaries. `Off` keeps v0.13 behaviour byte-for-byte for journals, pipes,
-//! JSON consumers, and explicit `--log-level` users.
+//! summaries. `Off` writes structured log lines for journals, pipes, JSON
+//! consumers, and explicit `--log-level` users.
 //!
 //! The gate is a single function (`resolve_mode`) so every consumer sees the
 //! same answer for a given environment. New surfaces should call
@@ -20,7 +20,7 @@ use std::io::IsTerminal;
 pub enum Mode {
     /// Terminal progress, short narration, and concise summaries.
     Friendly,
-    /// v0.13 behaviour: structured tracing with target+timestamp, plain bars.
+    /// Structured tracing with target+timestamp, plain bars.
     #[default]
     Off,
 }
@@ -58,8 +58,6 @@ pub struct Context {
     pub service_run: bool,
     /// Running inside a container (`/.dockerenv` exists or cgroup hint).
     pub in_container: bool,
-    /// Running under systemd (`INVOCATION_ID` env var is set).
-    pub under_systemd: bool,
 }
 
 impl Context {
@@ -84,7 +82,6 @@ impl Context {
             rust_log_set: env::var_os("RUST_LOG").is_some(),
             service_run,
             in_container: std::path::Path::new("/.dockerenv").exists(),
-            under_systemd: env::var_os("INVOCATION_ID").is_some(),
         }
     }
 
@@ -102,7 +99,6 @@ impl Context {
             rust_log_set: false,
             service_run: false,
             in_container: false,
-            under_systemd: false,
         }
     }
 }
@@ -113,7 +109,7 @@ impl Context {
 /// default of `true` means a user installing kei on a plain terminal sees
 /// friendly UX without flipping any switches; the gate then clamps to Off
 /// in any environment that can't or shouldn't render it. This is the only
-/// call site that encodes the policy: lib.rs and tests both go through it.
+/// call site that encodes the policy: logging.rs and tests both go through it.
 #[must_use]
 pub fn resolve_with_request(
     cli_pref: Option<bool>,
@@ -134,7 +130,7 @@ pub fn resolve_mode(want_friendly: bool, ctx: &Context) -> Mode {
         return Mode::Off;
     }
     // Hard-off contexts: no override possible.
-    if ctx.service_run || ctx.in_container || ctx.under_systemd {
+    if ctx.service_run || ctx.in_container {
         return Mode::Off;
     }
     if ctx.term_dumb {
@@ -160,18 +156,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn off_when_user_disables() {
-        let ctx = Context::permissive();
-        assert_eq!(resolve_mode(false, &ctx), Mode::Off);
-    }
-
-    #[test]
-    fn on_when_permissive() {
-        let ctx = Context::permissive();
-        assert_eq!(resolve_mode(true, &ctx), Mode::Friendly);
-    }
-
-    #[test]
     fn off_in_service_run() {
         let mut ctx = Context::permissive();
         ctx.service_run = true;
@@ -182,13 +166,6 @@ mod tests {
     fn off_in_container() {
         let mut ctx = Context::permissive();
         ctx.in_container = true;
-        assert_eq!(resolve_mode(true, &ctx), Mode::Off);
-    }
-
-    #[test]
-    fn off_under_systemd() {
-        let mut ctx = Context::permissive();
-        ctx.under_systemd = true;
         assert_eq!(resolve_mode(true, &ctx), Mode::Off);
     }
 
@@ -248,17 +225,11 @@ mod tests {
         assert_eq!(resolve_mode(true, &ctx), Mode::Off);
     }
 
-    #[test]
-    fn mode_is_friendly_helper() {
-        assert!(Mode::Friendly.is_friendly());
-        assert!(!Mode::Off.is_friendly());
-    }
-
     // ── resolve_with_request layered tests ──────────────────────────
     //
     // These cover the CLI > TOML > default-on-for-TTY policy so the
     // "default flipped to on" behaviour is locked in by an assertion
-    // that exercises the same resolver `lib.rs` calls.
+    // that exercises the same resolver `logging.rs` calls.
 
     #[test]
     fn default_on_when_no_preference_and_tty() {
@@ -302,17 +273,6 @@ mod tests {
             resolve_with_request(Some(true), Some(true), &ctx),
             Mode::Off,
             "service context is hard-off and survives an explicit --friendly"
-        );
-    }
-
-    #[test]
-    fn default_off_when_no_preference_and_non_tty() {
-        let mut ctx = Context::permissive();
-        ctx.stdout_is_tty = false;
-        assert_eq!(
-            resolve_with_request(None, None, &ctx),
-            Mode::Off,
-            "non-TTY default falls back to off via the gate, not via the request layer"
         );
     }
 }

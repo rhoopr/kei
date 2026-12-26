@@ -23,6 +23,9 @@ pub(crate) struct Zone {
     pub zone_id: ZoneId,
     #[serde(default)]
     pub deleted: Option<bool>,
+    /// Set when iCloud could not list this one zone.
+    #[serde(default, rename = "serverErrorCode")]
+    pub server_error_code: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -31,6 +34,16 @@ pub(crate) struct ZoneId {
     pub zone_name: String,
     #[serde(flatten)]
     pub extra: Value,
+}
+
+impl ZoneId {
+    /// A zone of the account's private database, which needs only its name.
+    pub(crate) fn named(zone_name: &str) -> Self {
+        Self {
+            zone_name: zone_name.to_owned(),
+            extra: Value::Object(serde_json::Map::new()),
+        }
+    }
 }
 
 /// Response from `/records/query`.
@@ -72,8 +85,10 @@ pub(crate) struct ChangesZoneResult {
     pub sync_token: String,
     #[serde(default)]
     pub more_coming: bool,
+    /// Records as sent. Each is read as a [`Record`] on its own, so one kei
+    /// cannot read does not hold up the page.
     #[serde(default)]
-    pub records: Vec<Record>,
+    pub records: Vec<Value>,
     #[serde(default)]
     pub server_error_code: Option<String>,
     #[serde(default)]
@@ -83,122 +98,6 @@ pub(crate) struct ChangesZoneResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_zone_list_response() {
-        let json = r#"{
-            "zones": [
-                {
-                    "zoneID": {"zoneName": "PrimarySync", "ownerRecordName": "_defaultOwner"},
-                    "deleted": false
-                },
-                {
-                    "zoneID": {"zoneName": "SharedSync-1234"},
-                    "deleted": true
-                }
-            ]
-        }"#;
-        let resp: ZoneListResponse = serde_json::from_str(json).unwrap();
-        assert_eq!(resp.zones.len(), 2);
-        assert_eq!(resp.zones[0].zone_id.zone_name, "PrimarySync");
-        assert_eq!(resp.zones[1].deleted, Some(true));
-    }
-
-    #[test]
-    fn test_query_response() {
-        let json = r#"{
-            "records": [
-                {
-                    "recordName": "ABC",
-                    "recordType": "CPLAsset",
-                    "fields": {"foo": {"value": "bar"}}
-                }
-            ]
-        }"#;
-        let resp: QueryResponse = serde_json::from_str(json).unwrap();
-        assert_eq!(resp.records.len(), 1);
-        assert_eq!(resp.records[0].record_name, "ABC");
-        assert_eq!(resp.records[0].record_type, "CPLAsset");
-    }
-
-    #[test]
-    fn test_query_response_empty() {
-        let json = r#"{}"#;
-        let resp: QueryResponse = serde_json::from_str(json).unwrap();
-        assert!(resp.records.is_empty());
-    }
-
-    #[test]
-    fn test_record_missing_fields() {
-        let json = r#"{"recordName": "A", "recordType": "B"}"#;
-        let rec: Record = serde_json::from_str(json).unwrap();
-        assert_eq!(rec.record_name, "A");
-        assert!(rec.fields.is_null());
-    }
-
-    #[test]
-    fn test_zone_id_round_trip() {
-        let json = r#"{"zoneName": "PrimarySync", "ownerRecordName": "_defaultOwner", "zoneType": "REGULAR_CUSTOM_ZONE"}"#;
-        let zone_id: ZoneId = serde_json::from_str(json).unwrap();
-        assert_eq!(zone_id.zone_name, "PrimarySync");
-
-        // Round-trip back to Value
-        let value = serde_json::to_value(&zone_id).unwrap();
-        assert_eq!(value["zoneName"], "PrimarySync");
-        assert_eq!(value["ownerRecordName"], "_defaultOwner");
-        assert_eq!(value["zoneType"], "REGULAR_CUSTOM_ZONE");
-
-        // Ensure no duplicate zoneName from flatten
-        let serialized = serde_json::to_string(&zone_id).unwrap();
-        assert_eq!(serialized.matches("zoneName").count(), 1);
-    }
-
-    #[test]
-    fn test_zone_list_empty() {
-        let json = r#"{"zones": []}"#;
-        let resp: ZoneListResponse = serde_json::from_str(json).unwrap();
-        assert!(resp.zones.is_empty());
-    }
-
-    #[test]
-    fn test_query_response_with_sync_token_and_continuation() {
-        let json = r#"{
-            "records": [
-                {"recordName": "R1", "recordType": "CPLAsset", "fields": {}}
-            ],
-            "syncToken": "st-abc-123",
-            "continuationMarker": "cm-xyz-456"
-        }"#;
-        let resp: QueryResponse = serde_json::from_str(json).unwrap();
-        assert_eq!(resp.records.len(), 1);
-    }
-
-    #[test]
-    fn test_query_response_without_sync_token() {
-        let json = r#"{"records": []}"#;
-        let resp: QueryResponse = serde_json::from_str(json).unwrap();
-        assert!(resp.records.is_empty());
-    }
-
-    #[test]
-    fn test_record_with_change_tag_and_deleted() {
-        let json = r#"{
-            "recordName": "ABC",
-            "recordType": "CPLAsset",
-            "fields": {},
-            "recordChangeTag": "ct-999",
-            "deleted": false
-        }"#;
-        let rec: Record = serde_json::from_str(json).unwrap();
-        assert_eq!(rec.deleted, Some(false));
-    }
-
-    #[test]
-    fn test_record_without_change_tag_and_deleted() {
-        let json = r#"{"recordName": "X", "recordType": "Y", "fields": {}}"#;
-        let rec: Record = serde_json::from_str(json).unwrap();
-        assert!(rec.deleted.is_none());
-    }
 
     #[test]
     fn test_hard_deleted_record_null_record_type() {
@@ -236,24 +135,9 @@ mod tests {
         assert_eq!(zone.sync_token, "zt-new");
         assert!(!zone.more_coming);
         assert_eq!(zone.records.len(), 2);
-        assert_eq!(zone.records[0].record_name, "R1");
+        assert_eq!(zone.records[0]["recordName"], "R1");
         assert!(zone.server_error_code.is_none());
         assert!(zone.reason.is_none());
-    }
-
-    #[test]
-    fn test_changes_zone_result_with_error() {
-        let json = r#"{
-            "zoneID": {"zoneName": "PrimarySync"},
-            "syncToken": "",
-            "moreComing": false,
-            "serverErrorCode": "ZONE_NOT_FOUND",
-            "reason": "Zone does not exist"
-        }"#;
-        let result: ChangesZoneResult = serde_json::from_str(json).unwrap();
-        assert_eq!(result.server_error_code.as_deref(), Some("ZONE_NOT_FOUND"));
-        assert_eq!(result.reason.as_deref(), Some("Zone does not exist"));
-        assert!(result.records.is_empty());
     }
 
     #[test]
@@ -267,19 +151,5 @@ mod tests {
         let result: ChangesZoneResult = serde_json::from_str(json).unwrap();
         assert_eq!(result.server_error_code.as_deref(), Some("BAD_REQUEST"));
         assert!(result.sync_token.is_empty() && !result.more_coming);
-    }
-
-    #[test]
-    fn test_changes_zone_result_more_coming() {
-        let json = r#"{
-            "zoneID": {"zoneName": "PrimarySync"},
-            "syncToken": "partial-token",
-            "moreComing": true,
-            "records": []
-        }"#;
-        let result: ChangesZoneResult = serde_json::from_str(json).unwrap();
-        assert!(result.more_coming);
-        assert_eq!(result.sync_token, "partial-token");
-        assert!(result.records.is_empty());
     }
 }

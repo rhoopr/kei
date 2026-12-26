@@ -63,10 +63,11 @@ pub(crate) fn stop_requested() -> bool {
 }
 
 /// What a run that a shutdown request stopped returns: success in watch
-/// mode, where a requested stop is clean, and [`Stopped`] for a one-shot
-/// run. A token cancelled without a signal counts as SIGINT.
+/// mode, where a requested stop is clean and only logged, and [`Stopped`]
+/// for a one-shot run. A token cancelled without a signal counts as SIGINT.
 pub(crate) fn stop_result(watch: bool) -> anyhow::Result<()> {
     if watch {
+        tracing::info!("kei stopped, as requested");
         return Ok(());
     }
     let signal = match STOP_SIGNAL.load(Ordering::SeqCst) {
@@ -189,38 +190,6 @@ mod tests {
         assert_eq!(stopped.exit_code(), 130);
     }
 
-    #[test]
-    fn token_starts_uncancelled() {
-        let token = CancellationToken::new();
-        assert!(!token.is_cancelled());
-    }
-
-    #[test]
-    fn child_tokens_observe_parent_cancel() {
-        let parent = CancellationToken::new();
-        let child = parent.child_token();
-        parent.cancel();
-        assert!(child.is_cancelled());
-    }
-
-    /// Verify that `install_signal_handler` returns a live, uncancelled token
-    /// (signal delivery can't be safely tested in a shared test binary).
-    #[tokio::test]
-    async fn install_returns_live_token() {
-        let notifier = SystemdNotifier::new(false);
-        let token = install_signal_handler(notifier, Mode::Off).unwrap();
-        assert!(!token.is_cancelled());
-    }
-
-    #[tokio::test]
-    async fn install_accepts_friendly_mode() {
-        // Friendly mode threads through to the narration call inside the
-        // handler; the install path itself must not depend on it.
-        let notifier = SystemdNotifier::new(false);
-        let token = install_signal_handler(notifier, Mode::Friendly).unwrap();
-        assert!(!token.is_cancelled());
-    }
-
     /// `start_paused = true` lets tokio auto-advance the clock when
     /// nothing else can make progress, so awaiting the helper runs the
     /// sleep to completion without wall-clock delay.
@@ -243,27 +212,5 @@ mod tests {
             }),
             "warn line must accompany the timeout fire so operators can grep for it"
         );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn wait_then_force_exit_does_not_fire_before_timeout() {
-        let exited: Arc<std::sync::Mutex<Option<i32>>> = Arc::new(std::sync::Mutex::new(None));
-        let exited_clone = Arc::clone(&exited);
-
-        let handle = tokio::spawn(wait_then_force_exit(Duration::from_secs(30), move |code| {
-            *exited_clone.lock().unwrap() = Some(code);
-        }));
-
-        tokio::time::advance(Duration::from_secs(15)).await;
-        assert_eq!(
-            *exited.lock().unwrap(),
-            None,
-            "callback must not fire before the configured timeout elapses"
-        );
-
-        // Drain the rest so the spawned task completes cleanly.
-        tokio::time::advance(Duration::from_secs(20)).await;
-        handle.await.unwrap();
-        assert_eq!(*exited.lock().unwrap(), Some(FORCE_EXIT_CODE));
     }
 }

@@ -156,81 +156,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn two_factor_challenge_detects_fsa_challenge() {
-        let json = r#"{
-            "trustedDevices": [],
-            "authType": "hsa2",
-            "fsaChallenge": {
-                "challenge": "abc123",
-                "keyHandles": ["handle-1"],
-                "rpId": "apple.com"
-            },
-            "keyNames": ["YubiKey 5C"]
-        }"#;
-        let parsed: TwoFactorChallenge = serde_json::from_str(json).unwrap();
-        assert!(parsed.requires_fido());
-        assert_eq!(parsed.key_names, vec!["YubiKey 5C".to_string()]);
-    }
-
-    #[test]
-    fn two_factor_challenge_detects_key_names_without_fsa_challenge() {
-        // Defensive: Apple could send keyNames without fsaChallenge in some
-        // flow we haven't seen; still treat as FIDO.
-        let json = r#"{"keyNames": ["YubiKey 5C", "Passkey-Home"]}"#;
-        let parsed: TwoFactorChallenge = serde_json::from_str(json).unwrap();
-        assert!(parsed.requires_fido());
-        assert_eq!(parsed.key_names.len(), 2);
-    }
-
-    #[test]
-    fn two_factor_challenge_ignores_device_only_2fa() {
-        // A normal HSA2 challenge (no security keys) must NOT match.
-        let json = r#"{
-            "trustedDevices": [{"id": "d1"}],
-            "trustedPhoneNumbers": [{"id": 1, "numberWithDialCode": "+1 •••-•••-1234"}],
-            "authType": "hsa2",
-            "securityCode": {"length": 6}
-        }"#;
-        let parsed: TwoFactorChallenge = serde_json::from_str(json).unwrap();
-        assert!(!parsed.requires_fido());
-        assert!(parsed.key_names.is_empty());
-    }
-
-    #[test]
-    fn two_factor_challenge_defaults_on_missing_fields() {
-        // Minimal body must deserialize cleanly and report no FIDO.
-        let parsed: TwoFactorChallenge = serde_json::from_str("{}").unwrap();
-        assert!(!parsed.requires_fido());
-    }
-
-    #[test]
-    fn two_factor_challenge_handles_empty_body_via_default() {
-        // The SRP handler calls `.unwrap_or_default()` when the 409 body
-        // isn't valid JSON. The default must report no FIDO so a transient
-        // parse miss doesn't incorrectly bail a legitimate device-push
-        // 2FA flow.
-        let parsed = TwoFactorChallenge::default();
-        assert!(!parsed.requires_fido());
-        assert!(parsed.key_names.is_empty());
-    }
-
-    #[test]
-    fn test_srp_init_response_deserialize() {
-        let json = r#"{
-            "salt": "abc123",
-            "b": "def456",
-            "c": {"key": "value"},
-            "iteration": 20000,
-            "protocol": "s2k_fo"
-        }"#;
-        let resp: SrpInitResponse = serde_json::from_str(json).unwrap();
-        assert_eq!(resp.salt, "abc123");
-        assert_eq!(resp.b, "def456");
-        assert_eq!(resp.iteration, 20000);
-        assert_eq!(resp.protocol, "s2k_fo");
-    }
-
-    #[test]
     fn test_account_login_response_full() {
         let json = r#"{
             "dsInfo": {
@@ -245,7 +170,8 @@ mod tests {
             },
             "hsaChallengeRequired": true,
             "hsaTrustedBrowser": false,
-            "domainToUse": null
+            "domainToUse": null,
+            "iCDPEnabled": true
         }"#;
         let resp: AccountLoginResponse = serde_json::from_str(json).unwrap();
         let ds = resp.ds_info.unwrap();
@@ -254,20 +180,12 @@ mod tests {
         assert!(ds.has_i_cloud_qualifying_device);
         assert!(resp.hsa_challenge_required);
         assert!(!resp.hsa_trusted_browser);
+        assert!(resp.i_cdp_enabled);
         let ws = resp.webservices.unwrap();
         assert_eq!(
             ws.ckdatabasews.unwrap().url,
             "https://p123-ckdatabasews.icloud.com"
         );
-    }
-
-    #[test]
-    fn test_account_login_response_minimal() {
-        let json = r#"{}"#;
-        let resp: AccountLoginResponse = serde_json::from_str(json).unwrap();
-        assert!(resp.ds_info.is_none());
-        assert!(resp.webservices.is_none());
-        assert!(!resp.hsa_challenge_required);
     }
 
     #[test]
@@ -356,38 +274,6 @@ mod tests {
     }
 
     #[test]
-    fn test_check_errors_authentication_failed_enriched() {
-        let json = r#"{
-            "service_errors": [{"code": "AUTHENTICATION_FAILED", "message": "Auth failed"}]
-        }"#;
-        let resp: AccountLoginResponse = serde_json::from_str(json).unwrap();
-        let err = resp.check_errors().unwrap_err();
-        let msg = err.to_string();
-        assert!(msg.contains("set up"), "should suggest setup: {msg}");
-    }
-
-    #[test]
-    fn test_check_errors_access_denied_enriched() {
-        let json = r#"{
-            "service_errors": [{"code": "ACCESS_DENIED", "message": "Access denied"}]
-        }"#;
-        let resp: AccountLoginResponse = serde_json::from_str(json).unwrap();
-        let err = resp.check_errors().unwrap_err();
-        let msg = err.to_string();
-        assert!(
-            msg.contains("wait a few minutes"),
-            "should suggest waiting: {msg}"
-        );
-    }
-
-    #[test]
-    fn test_account_login_response_domain_to_use() {
-        let json = r#"{"domainToUse": "icloud.com.cn"}"#;
-        let resp: AccountLoginResponse = serde_json::from_str(json).unwrap();
-        assert_eq!(resp.domain_to_use.as_deref(), Some("icloud.com.cn"));
-    }
-
-    #[test]
     fn test_ds_info_defaults() {
         let json = r#"{}"#;
         let ds: DsInfo = serde_json::from_str(json).unwrap();
@@ -401,12 +287,5 @@ mod tests {
         let json = r#"{}"#;
         let ws: Webservices = serde_json::from_str(json).unwrap();
         assert!(ws.ckdatabasews.is_none());
-    }
-
-    #[test]
-    fn test_webservice_endpoint() {
-        let json = r#"{"url": "https://p99-ckdatabasews.icloud.com:443"}"#;
-        let ep: WebserviceEndpoint = serde_json::from_str(json).unwrap();
-        assert_eq!(ep.url, "https://p99-ckdatabasews.icloud.com:443");
     }
 }

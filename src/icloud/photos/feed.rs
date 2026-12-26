@@ -20,7 +20,9 @@ use super::cloudkit::{ChangesZoneResponse, Record};
 use super::queries::{
     DESIRED_KEYS, DESIRED_KEYS_VALUES, FEED_KEYS_VALUES, build_changes_zone_request,
 };
-use super::session::{check_changes_zone_error, retry_post, retry_post_allowing_record_errors};
+use super::session::{
+    PhotosRequestError, check_changes_zone_error, retry_post, retry_post_allowing_record_errors,
+};
 use super::types::ChangeReason;
 
 /// CloudKit serves at most 200 records per `changes/zone` page.
@@ -39,8 +41,6 @@ const LIBRARY_VIEW_COUNT: &str = "CPLAssetByAssetDateWithoutHiddenOrDeleted";
 const INDEX_PAGE: u64 = 200;
 /// Index pages requested at once while reading a counted index.
 const INDEX_READS_IN_FLIGHT: usize = 8;
-/// Pages one index read may take before kei gives up on it.
-const MAX_INDEX_PAGES: usize = 100_000;
 
 static DESIRED_KEY_SET: LazyLock<HashSet<&'static str>> =
     LazyLock::new(|| DESIRED_KEYS.iter().copied().collect());
@@ -52,9 +52,11 @@ pub(crate) struct FeedPage {
     /// Position after this page. Store it with the page's observations.
     pub(crate) sync_token: String,
     pub(crate) more_coming: bool,
-    /// Malformed records left out of `observations`. The position still
-    /// advances past them, so one bad record cannot stall a library.
-    pub(crate) skipped: u64,
+    /// Names of malformed records left out of `observations`. The position
+    /// still advances past them, so one bad record cannot stall a library.
+    pub(crate) skipped: Vec<String>,
+    /// Names of the records kei could read, kept or ignored.
+    pub(crate) read: Vec<String>,
 }
 
 /// A record from the feed, reduced to what the catalog stores.
@@ -96,14 +98,50 @@ pub(crate) struct SparseLink {
     pub(crate) target: Option<(String, String)>,
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub(crate) enum FeedError {
     /// iCloud no longer accepts the saved sync position. A full listing
     /// from no position can establish a new one.
-    #[error("{0}")]
     PositionRejected(String),
-    #[error(transparent)]
-    Other(#[from] anyhow::Error),
+    /// The request for the page failed. A refusal of the session stays
+    /// typed here, so `is_session_error` finds it however this error
+    /// becomes an `anyhow::Error`.
+    Request(PhotosRequestError),
+    Other(anyhow::Error),
+}
+
+impl From<PhotosRequestError> for FeedError {
+    fn from(error: PhotosRequestError) -> Self {
+        Self::Request(error)
+    }
+}
+
+impl From<anyhow::Error> for FeedError {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Other(error)
+    }
+}
+
+/// `Request` and `Other` show the error they hold and its causes, as the
+/// `anyhow::Error` that error converts into would.
+impl std::fmt::Display for FeedError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::PositionRejected(reason) => f.write_str(reason),
+            Self::Request(error) => std::fmt::Display::fmt(error, f),
+            Self::Other(error) => std::fmt::Display::fmt(error, f),
+        }
+    }
+}
+
+impl std::error::Error for FeedError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::PositionRejected(_) => None,
+            Self::Request(error) => error.as_error().source(),
+            Self::Other(error) => std::error::Error::source(&**error),
+        }
+    }
 }
 
 impl PhotoLibrary {
@@ -128,16 +166,13 @@ impl PhotoLibrary {
             self.retry_config(),
         )
         .await?;
-        let mut response: ChangesZoneResponse = serde_json::from_value(response)
+        let response: ChangesZoneResponse = serde_json::from_value(response)
             .context("iCloud sent an unreadable list of library changes")?;
-        if response.zones.len() != 1 {
-            return Err(anyhow::anyhow!(
-                "iCloud sent changes for {} libraries when kei asked for one",
-                response.zones.len()
-            )
-            .into());
-        }
-        let zone = response.zones.remove(0);
+        let zone = response
+            .zones
+            .into_iter()
+            .next()
+            .context("iCloud sent no changes for the library kei asked for")?;
         if let Err(error) = check_changes_zone_error(
             zone.server_error_code.as_deref(),
             zone.reason.as_deref(),
@@ -153,12 +188,13 @@ impl PhotoLibrary {
                 anyhow::anyhow!("iCloud returned a changes page without a sync position").into(),
             );
         }
-        let (observations, skipped) = observe_page(zone.records);
+        let (observations, skipped, read) = observe_page(zone.records);
         Ok(FeedPage {
             observations,
             sync_token: zone.sync_token,
             more_coming: zone.more_coming,
             skipped,
+            read,
         })
     }
 
@@ -230,25 +266,20 @@ impl PhotoLibrary {
         on_page: &mut (dyn FnMut(usize) + Send),
     ) -> anyhow::Result<HashSet<String>> {
         let mut members = HashSet::new();
-        let mut pages = 0usize;
-        // The count comes from iCloud: a page per range must stay within
-        // what one read may take before any range is built.
-        anyhow::ensure!(
-            expected.unwrap_or(0).div_ceil(INDEX_PAGE) <= u64::try_from(MAX_INDEX_PAGES)?,
-            "iCloud's photo list is longer than kei can read"
-        );
-        let mut ranges: VecDeque<(u64, u64)> = VecDeque::new();
-        let mut start = 0;
-        while start < expected.unwrap_or(0) {
-            let end = expected.unwrap_or(0).min(start + INDEX_PAGE);
-            ranges.push_back((start, end));
-            start = end;
-        }
+        let counted = expected.unwrap_or(0);
+        let mut unread = 0u64;
+        let mut continued: VecDeque<(u64, u64)> = VecDeque::new();
         let mut running = FuturesUnordered::new();
         loop {
-            while running.len() < INDEX_READS_IN_FLIGHT
-                && let Some((start, end)) = ranges.pop_front()
-            {
+            while running.len() < INDEX_READS_IN_FLIGHT {
+                let range = continued.pop_front().or_else(|| {
+                    let start = unread;
+                    unread = counted.min(start.saturating_add(INDEX_PAGE));
+                    (start < unread).then_some((start, unread))
+                });
+                let Some((start, end)) = range else {
+                    break;
+                };
                 running.push(async move {
                     let page = self.index_page(list_type, query_filter, start).await;
                     (start, end, page)
@@ -260,21 +291,20 @@ impl PhotoLibrary {
             // Records past `end` belong to the next range, which reads them.
             let mut page = page?;
             page.truncate(usize::try_from(end - start)?);
-            let listed = add_index_page(&mut members, page, &mut pages)?;
+            let listed = add_index_page(&mut members, page)?;
             anyhow::ensure!(
                 listed > 0,
-                "iCloud's photo list stopped after {start} of the {} photos it counts",
-                expected.unwrap_or(0)
+                "iCloud's photo list stopped after {start} of the {counted} photos it counts"
             );
             on_page(members.len());
             if start + listed < end {
-                ranges.push_back((start + listed, end));
+                continued.push_back((start + listed, end));
             }
         }
-        let mut offset = expected.unwrap_or(0);
+        let mut offset = counted;
         loop {
             let page = self.index_page(list_type, query_filter, offset).await?;
-            let listed = add_index_page(&mut members, page, &mut pages)?;
+            let listed = add_index_page(&mut members, page)?;
             if listed == 0 {
                 return Ok(members);
             }
@@ -357,7 +387,6 @@ impl PhotoLibrary {
     /// Fetch current records by name, with download URLs. Names iCloud no
     /// longer knows are omitted from the result.
     pub(crate) async fn lookup_records(&self, names: &[String]) -> anyhow::Result<Vec<Record>> {
-        anyhow::ensure!(names.len() <= LOOKUP_BATCH, "Lookup batch is too large");
         let body = json!({
             "records": names.iter().map(|name| json!({"recordName": name})).collect::<Vec<_>>(),
             "zoneID": self.zone_id(),
@@ -391,18 +420,8 @@ impl PhotoLibrary {
 }
 
 /// Add one index page to `members`, returning how many ranks it covered.
-/// A page that adds no new name means iCloud served it twice, and a read
-/// that takes more than [`MAX_INDEX_PAGES`] pages never ends.
-fn add_index_page(
-    members: &mut HashSet<String>,
-    page: Vec<String>,
-    pages: &mut usize,
-) -> anyhow::Result<u64> {
-    *pages += 1;
-    anyhow::ensure!(
-        *pages <= MAX_INDEX_PAGES,
-        "iCloud's photo list is longer than kei can read"
-    );
+/// A page that adds no new name means iCloud served it twice.
+fn add_index_page(members: &mut HashSet<String>, page: Vec<String>) -> anyhow::Result<u64> {
     let listed = u64::try_from(page.len())?;
     let before = members.len();
     members.extend(page);
@@ -475,18 +494,31 @@ pub(crate) fn current_asset(master: Record, asset: &Record) -> PhotoAsset {
 }
 
 /// Reduce a page's records, leaving out any that are malformed. A skipped
-/// record is not a deletion: nothing it named is changed locally.
-fn observe_page(records: Vec<Record>) -> (Vec<Observation>, u64) {
+/// record is not a deletion: nothing it named is changed locally. Returns
+/// the observations, the names of the records skipped and the names of the
+/// records read.
+fn observe_page(records: Vec<Value>) -> (Vec<Observation>, Vec<String>, Vec<String>) {
     let mut observations = Vec::with_capacity(records.len());
-    let mut skipped = 0;
+    let mut skipped = Vec::new();
+    let mut read = Vec::with_capacity(records.len());
     for record in records {
         // The type is not an identifier; the record name stays out of logs.
-        let record_type = record.record_type.clone();
-        match observe(record) {
-            Ok(Some(observation)) => observations.push(observation),
-            Ok(None) => {}
+        let text = |key| {
+            let value = record.get(key).and_then(Value::as_str);
+            value.unwrap_or_default().to_owned()
+        };
+        let (record_type, name) = (text("recordType"), text("recordName"));
+        match serde_json::from_value(record)
+            .map_err(anyhow::Error::from)
+            .and_then(observe)
+        {
+            Ok(Some(observation)) => {
+                observations.push(observation);
+                read.push(name);
+            }
+            Ok(None) => read.push(name),
             Err(error) => {
-                skipped += 1;
+                skipped.push(name);
                 tracing::warn!(
                     record_type = %record_type,
                     error = %format!("{error:#}"),
@@ -495,7 +527,7 @@ fn observe_page(records: Vec<Record>) -> (Vec<Observation>, u64) {
             }
         }
     }
-    (observations, skipped)
+    (observations, skipped, read)
 }
 
 fn observe(record: Record) -> anyhow::Result<Option<Observation>> {
@@ -723,12 +755,15 @@ mod tests {
 
     #[test]
     fn a_malformed_record_is_skipped_and_the_rest_of_the_page_kept() {
-        let (observations, skipped) = observe_page(vec![
-            record(json!({"recordName": "R", "recordType": "CPLContainerRelation", "fields": {}})),
-            record(json!({"recordName": "", "recordType": "CPLMaster", "fields": {}})),
-            record(json!({"recordName": "M1", "recordType": "CPLMaster", "fields": {}})),
+        let (observations, skipped, read) = observe_page(vec![
+            json!({"recordName": "R", "recordType": "CPLContainerRelation", "fields": {}}),
+            json!({"recordName": "", "recordType": "CPLMaster", "fields": {}}),
+            json!({"recordName": "D", "recordType": "CPLMaster", "deleted": "no"}),
+            json!({"recordName": null, "recordType": "CPLMaster", "fields": {}}),
+            json!({"recordName": "M1", "recordType": "CPLMaster", "fields": {}}),
         ]);
-        assert_eq!(skipped, 2);
+        assert_eq!(skipped, ["R", "", "D", ""]);
+        assert_eq!(read, ["M1"]);
         assert!(matches!(
             observations.as_slice(),
             [Observation::Master { name, .. }] if name == "M1"
@@ -759,11 +794,26 @@ mod tests {
 
     #[test]
     fn smart_rules_cover_every_known_folder() {
-        for name in super::super::smart_folders::smart_folder_names() {
-            assert!(smart_rule(name).is_some(), "{name}");
-        }
-        assert_eq!(smart_rule("Favorites"), Some(SmartRule::Favorites));
-        assert_eq!(smart_rule("Screenshots"), Some(SmartRule::Queried));
+        let rules: std::collections::HashMap<_, _> =
+            super::super::smart_folders::smart_folder_names()
+                .map(|name| (name, smart_rule(name)))
+                .collect();
+        let expected = [
+            ("Favorites", SmartRule::Favorites),
+            ("Hidden", SmartRule::Hidden),
+            ("Recently Deleted", SmartRule::RecentlyDeleted),
+            ("Videos", SmartRule::Videos),
+            ("Live", SmartRule::Live),
+            ("Time-lapse", SmartRule::Queried),
+            ("Slo-mo", SmartRule::Queried),
+            ("Bursts", SmartRule::Queried),
+            ("Panoramas", SmartRule::Queried),
+            ("Screenshots", SmartRule::Queried),
+        ];
+        assert_eq!(
+            rules,
+            expected.map(|(name, rule)| (name, Some(rule))).into()
+        );
         assert_eq!(smart_rule("Holiday"), None);
     }
 
@@ -832,9 +882,9 @@ mod tests {
         }
     }
 
-    #[async_trait::async_trait]
-    impl super::super::session::PhotosSession for FakeIndex {
-        async fn post(
+    impl FakeIndex {
+        /// The reply to one request, as `post` gives it.
+        async fn answer(
             &self,
             url: &str,
             body: String,
@@ -886,6 +936,20 @@ mod tests {
                 })
                 .collect();
             Ok(json!({"records": records}))
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl super::super::session::PhotosSession for FakeIndex {
+        async fn post(
+            &self,
+            url: &str,
+            body: String,
+            _headers: &[(&str, &str)],
+        ) -> Result<Value, crate::icloud::photos::session::PhotosRequestError> {
+            self.answer(url, body, _headers)
+                .await
+                .map_err(crate::icloud::photos::session::PhotosRequestError::failed)
         }
 
         fn clone_box(&self) -> Box<dyn super::super::session::PhotosSession> {
@@ -962,7 +1026,7 @@ mod tests {
 
         let absurd = FakeIndex::new(10, |state| state.count = Some(u64::MAX));
         let error = absurd.library().library_view_members(&mut |_, _| {}).await;
-        assert!(format!("{:#}", error.unwrap_err()).contains("longer than kei can read"));
+        assert!(format!("{:#}", error.unwrap_err()).contains("stopped after"));
 
         let failed = FakeIndex::new(1_000, |state| {
             state.fails.insert(600);
@@ -997,5 +1061,91 @@ mod tests {
         assert_eq!(members, names(450));
         assert_eq!(seen, [200, 400, 450]);
         assert_eq!(index.0.most_in_flight.load(SeqCst), 1);
+    }
+
+    /// A session that answers every request by calling this.
+    #[derive(Clone)]
+    struct Answering(fn() -> Result<Value, PhotosRequestError>);
+
+    #[async_trait::async_trait]
+    impl super::super::PhotosSession for Answering {
+        async fn post(
+            &self,
+            _url: &str,
+            _body: String,
+            _headers: &[(&str, &str)],
+        ) -> Result<Value, PhotosRequestError> {
+            (self.0)()
+        }
+
+        fn clone_box(&self) -> Box<dyn super::super::PhotosSession> {
+            Box::new(self.clone())
+        }
+    }
+
+    fn http(status: u16) -> PhotosRequestError {
+        PhotosRequestError::Status(super::super::session::HttpStatusError {
+            status,
+            url: "https://example.com".to_owned(),
+            retry_after: None,
+            body: None,
+        })
+    }
+
+    async fn page_error(answer: fn() -> Result<Value, PhotosRequestError>) -> FeedError {
+        PhotoLibrary::new_stub(Box::new(Answering(answer)))
+            .feed_page(Some("saved-position"))
+            .await
+            .unwrap_err()
+    }
+
+    /// The match the sync core's `observe` writes.
+    fn converted(error: FeedError) -> anyhow::Error {
+        match error {
+            FeedError::Request(error) => error.into(),
+            FeedError::Other(error) => error,
+            error @ FeedError::PositionRejected(_) => error.into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_refused_feed_page_is_a_session_error() {
+        use super::super::session::is_session_error;
+        let refused = page_error(|| Err(http(401))).await;
+        assert!(
+            matches!(refused, FeedError::Request(_)),
+            "the refusal stays typed"
+        );
+        assert!(is_session_error(&converted(refused)));
+        let failed = page_error(|| Err(http(404))).await;
+        assert!(!is_session_error(&converted(failed)));
+        // Opening a library maps the refusal to this.
+        let opened = crate::icloud::error::ICloudError::SessionExpired { status: 401 };
+        assert!(is_session_error(&FeedError::Other(opened.into()).into()));
+    }
+
+    /// A rejected position is reported with iCloud's reason and is not a
+    /// refusal.
+    #[tokio::test]
+    async fn a_rejected_position_is_not_a_session_error() {
+        use super::super::session::is_session_error;
+        let error = page_error(|| {
+            Ok(json!({"zones": [{
+                "zoneID": {"zoneName": "PrimarySync"},
+                "serverErrorCode": "BAD_REQUEST", "reason": "Unknown sync continuation type"
+            }]}))
+        })
+        .await;
+        let FeedError::PositionRejected(reason) = &error else {
+            panic!("expected a rejected position, got {error:?}");
+        };
+        assert_eq!(
+            reason,
+            "iCloud rejected the saved sync position: Unknown sync continuation type"
+        );
+        let shown = reason.clone();
+        let error = converted(error);
+        assert!(!is_session_error(&error));
+        assert_eq!(format!("{error:#}"), shown);
     }
 }

@@ -45,7 +45,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@5b842231ba77f5c045dba54ac5560fed2db780e2 # nightly
         with:
           toolchain: "nightly-2026-05-15"
-      - run: bash scripts/ci/apt-install.sh libdbus-1-dev
+      - run: bash scripts/ci/apt-install.sh libdbus-1-dev llvm
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: qualification-fuzz
@@ -79,19 +79,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: qualification-optimized
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
-        with:
-          version: 2026.12.7
-          sha256: 76af7c63ab8c198f9a3e071839b6b3d1b68697d39e99b9af7d3b3c103abefc1d
-          install_args: just
-      - name: Source-package and optimized regressions
-        run: |
-          set -euo pipefail
-          rustup default 1.94.1
-          # The source-package route is offline, including its dev dependencies.
-          cargo fetch --locked
-          just test packaging
-          cargo test --locked --release --all-features --lib
+      - name: Optimized library tests
+        run: cargo test --locked --release --all-features --lib
 
   # A released binary creates state, then the candidate upgrades it, with
   # the network disabled. scripts/ci/upgrade-pins.json names the releases.

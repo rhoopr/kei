@@ -44,8 +44,8 @@ kei downloads each file to a temporary `.kei-tmp` file beside its final path. Be
 
 - the number of bytes matches what iCloud said, both for this response and for the file's size in iCloud;
 - the file is not empty;
-- the file is not an error page: a response that says it is HTML or JSON, or a file that starts like a web page or a JSON error, is rejected;
-- the first bytes match the file type for JPEG, PNG, GIF, TIFF, DNG, WebP, HEIC, HEIF, MP4, M4V and MOV. If they match another of these types instead, kei logs a warning and saves the file anyway. If they match none, the download is rejected. Other file types are not checked this way.
+- the file is not an error page: a response that says it is HTML or JSON, or a file that starts like a web page or a JSON error, is rejected, and so is XML or any other JSON in place of a photo or video;
+- the first bytes match the file type for JPEG, PNG, GIF, TIFF, DNG, WebP, HEIC, HEIF, MP4, M4V and MOV. If they match another of these types instead, kei logs a warning and saves the file anyway. If they match none, kei saves the complete file too, with a warning that asks you to check it. Other file types are not checked this way.
 
 A rejected download is not published and counts as a failed attempt. A download that passes is flushed to disk and published under its final name without replacing any file already there. kei then syncs the folder (on Linux and macOS) and records the file's SHA-256. See [Storage support](storage.md#publishing-a-download-without-replacing-anything) for what happens when a file is already there.
 
@@ -61,12 +61,31 @@ Retries happen at three levels:
 
 If iCloud ends the session during a cycle, kei signs in again and repeats the cycle from the saved positions. If that keeps failing, kei stops and asks you to run `kei login`. If Apple asks for a two-factor code, watch mode waits for it and a one-time sync exits with code 3.
 
+## When iCloud is busy
+
+Apple does not publish limits for iCloud Photos. When iCloud is busy, or decides kei is asking too fast, it answers with HTTP 429 or 503, or with an answer such as `THROTTLED` or `TRY_AGAIN_LATER`. kei slows down and tries again:
+
+- **Listing, looking up photos and downloads.** Each request is tried up to 3 more times, with the pauses described under [Retries](#retries). A download that still fails is marked failed, and kei goes on with the others.
+- **Retry-After.** When iCloud says how long to wait with a `Retry-After` header, kei waits that long, up to 120 seconds. A download never waits less than its own pause, so a short `Retry-After` does not use up its tries within seconds.
+- **Signing in.** Apple's sign-in service gets 2 more tries, with pauses up to about 30 seconds. If it is still busy, kei exits with code 6 and keeps the saved session. In watch mode, a busy check between syncs is not a sign-in failure: the next sync runs with the saved session. After a wait for a two-factor code, kei keeps trying to sign in until Apple answers.
+
+kei does not lower the number of downloads at once on its own. `[download].threads` sets it (10 by default, 1 when `bandwidth_limit` is set). If iCloud keeps refusing kei, lower it, for example to 4, or set `bandwidth_limit`.
+
+The sync log says how often iCloud refused kei, such as `iCloud was busy and refused kei 12 times this sync (HTTP 429 or 503)`, and the [JSON report](monitoring.md#json-report) has the count in `stats.rate_limited`. A one-time sync whose only failures were these refusals exits with code 6 instead of 5. So does one that could not open your library because iCloud was too busy. Progress is kept; run it again later.
+
 ## Stopping and starting again
 
 On Ctrl-C or SIGTERM, kei stops the downloads in progress, keeps their partial files, records what it has saved and exits. If that takes longer than 30 seconds, kei exits anyway. A second signal exits at once.
 
-A partial `.kei-tmp` file is kept. If the next sync starts within an hour, kei resumes the download from where it stopped. An older partial file, or one iCloud will not resume, is downloaded again from the start. A copy is recorded as saved only after its file is published and its folder synced, so after a crash or a kill the next sync finishes the owed copies, and the one after that downloads nothing.
+A partial `.kei-tmp` file is kept. If the next sync starts within an hour, kei resumes the download from 16 MiB before the end of that file, because a power cut or an unplugged drive can damage the last part. A smaller partial file is downloaded again from the start. So is an older one, or one iCloud will not resume. A copy is recorded as saved only after its file is published and its folder synced, so after a crash or a kill the next sync finishes the owed copies, and the one after that downloads nothing.
 
 ## When the backup is complete
 
-A cycle can be healthy while copies are still owed. The backup is complete when the cycle ran to the end, every library finished its listing and is not waiting on iCloud's index, and no copy is owed, failed, or kept from an iCloud update until you act. `kei status` and `backup` in the JSON report say which. See [Unfinished work and health](backup-maintenance.md#unfinished-work-and-health).
+A cycle can be healthy while copies are still owed. The backup is complete when all of these hold:
+
+- the cycle ran to the end;
+- every library finished its listing and is not waiting on iCloud's index;
+- no photo waits for details iCloud has not sent yet, and no item was skipped as unreadable;
+- no copy is owed, failed, or kept from an iCloud update until you act.
+
+`kei status` and `backup` in the JSON report say which. See [Unfinished work and health](backup-maintenance.md#unfinished-work-and-health).

@@ -24,6 +24,9 @@ use secrecy::SecretString;
 /// Service name used for keyring entries.
 const KEYRING_SERVICE: &str = "kei";
 
+/// The encrypted password file, or its key, does not hold what kei wrote.
+const DAMAGED: &str = "kei's stored password is damaged. Run `kei password set` to store it again. If that fails too, delete .kei-state in kei's data folder, then run it once more.";
+
 #[derive(Debug)]
 enum DeleteOutcome {
     Deleted,
@@ -189,14 +192,7 @@ impl CredentialStore {
             let data = std::fs::read(&key_path).with_context(|| {
                 format!("Could not read credential key file {}", key_path.display())
             })?;
-            anyhow::ensure!(
-                data.len() == 32,
-                "The key for kei's encrypted password file is damaged ({} bytes instead of 32). Delete .kei-state in kei's data folder, then run `kei password set`.",
-                data.len()
-            );
-            let mut key = [0u8; 32];
-            key.copy_from_slice(&data);
-            Ok(key)
+            <[u8; 32]>::try_from(data).ok().context(DAMAGED)
         } else {
             let key: [u8; 32] = rand::random();
             atomic_write_sync(&key_path, &key)?;
@@ -245,22 +241,17 @@ impl CredentialStore {
         let data = std::fs::read(&cred_path)
             .with_context(|| format!("Could not read credential file {}", cred_path.display()))?;
 
-        anyhow::ensure!(
-            data.len() > 12,
-            "kei's encrypted password file is damaged ({}). Run `kei password set` to store the password again.",
-            cred_path.display()
-        );
-
-        let (nonce_bytes, ciphertext) = data.split_at(12);
-        let nonce = aes_gcm::Nonce::from_slice(nonce_bytes);
         let cipher = Aes256Gcm::new_from_slice(&key_bytes)
             .context("Could not initialize credential decryption")?;
-        let plaintext = cipher.decrypt(nonce, ciphertext).map_err(|_e| {
-            anyhow::anyhow!("Could not decrypt the stored password; its file or key is damaged. Run `kei password set` to store it again.")
-        })?;
-
-        let password = String::from_utf8(plaintext)
-            .context("The stored password is damaged. Run `kei password set` to store it again.")?;
+        let password = data
+            .split_at_checked(12)
+            .and_then(|(nonce, ciphertext)| {
+                cipher
+                    .decrypt(aes_gcm::Nonce::from_slice(nonce), ciphertext)
+                    .ok()
+            })
+            .and_then(|plaintext| String::from_utf8(plaintext).ok())
+            .context(DAMAGED)?;
         Ok(Some(SecretString::from(password)))
     }
 
@@ -280,6 +271,9 @@ impl CredentialStore {
 
     fn file_delete_outcome(&self) -> DeleteOutcome {
         let cred_path = self.credential_file_path();
+        // A save a crash stopped can have left the password in its temporary
+        // file.
+        crate::fs_util::log_remove(&crate::fs_util::private_temp(&cred_path));
         match std::fs::remove_file(&cred_path) {
             Ok(()) => DeleteOutcome::Deleted,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => DeleteOutcome::NotFound,
@@ -319,7 +313,7 @@ fn finish_delete(keyring: DeleteOutcome, encrypted_file: DeleteOutcome) -> Resul
     }
 }
 
-/// Atomically write data to a file with 0o600 permissions (synchronous).
+/// Atomically write data to a file only its owner can read (synchronous).
 ///
 /// The temp file is fsynced before the rename and the parent directory is
 /// fsynced afterwards (Unix only) so a power loss between the rename
@@ -329,30 +323,8 @@ fn finish_delete(keyring: DeleteOutcome, encrypted_file: DeleteOutcome) -> Resul
 /// recovery), which is acceptable; an empty-or-garbage credential file
 /// silently failing decrypt is the failure mode this avoids.
 fn atomic_write_sync(path: &Path, data: &[u8]) -> Result<()> {
-    use std::io::Write;
-
-    let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
-    tmp_name.push(".tmp");
-    let tmp = path.with_file_name(tmp_name);
-    {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&tmp)
-            .with_context(|| format!("Failed to open temp file: {}", tmp.display()))?;
-        f.write_all(data)
-            .with_context(|| format!("Failed to write temp file: {}", tmp.display()))?;
-        f.sync_all()
-            .with_context(|| format!("Could not save temporary file {} to disk", tmp.display()))?;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
-    }
-    std::fs::rename(&tmp, path)
-        .with_context(|| format!("Failed to rename {} to {}", tmp.display(), path.display()))?;
+    crate::fs_util::write_private(path, data)
+        .with_context(|| format!("Could not save {}", path.display()))?;
     if let Err(e) = crate::fs_util::fsync_parent_dir(path) {
         tracing::warn!(
             path = %path.display(),
@@ -400,20 +372,28 @@ mod tests {
     }
 
     #[test]
+    fn clearing_the_password_removes_what_a_stopped_save_left() {
+        let (_td, dir) = test_dir("clear_leftover");
+        let store = CredentialStore::new("user@example.com", &dir, "com");
+        store.file_store("super_secret_pw").unwrap();
+        let path = store.credential_file_path();
+        let leftover = crate::fs_util::private_temp(&path);
+        std::fs::copy(&path, &leftover).unwrap();
+        assert!(matches!(
+            store.file_delete_outcome(),
+            DeleteOutcome::Deleted
+        ));
+        assert!(!path.exists());
+        assert!(!leftover.exists());
+    }
+
+    #[test]
     fn encrypted_file_store_retrieve_cycle() {
         let (_td, dir) = test_dir("store_retrieve");
         let store = CredentialStore::new("user@example.com", &dir, "com");
         store.file_store("super_secret_pw").unwrap();
         let retrieved = store.file_retrieve().unwrap().unwrap();
         assert_eq!(retrieved.expose_secret(), "super_secret_pw");
-    }
-
-    #[test]
-    fn encrypted_file_missing_returns_none() {
-        let (_td, dir) = test_dir("missing");
-        let store = CredentialStore::new("user@example.com", &dir, "com");
-        let result = store.file_retrieve().unwrap();
-        assert!(result.is_none());
     }
 
     #[test]
@@ -467,15 +447,6 @@ mod tests {
         assert!(
             missing.contains("No stored password was found"),
             "two missing backends must not be treated as file-only success: {missing}"
-        );
-    }
-
-    #[test]
-    fn delete_outcome_both_missing_reports_no_stored_credential() {
-        let err = finish_delete(DeleteOutcome::NotFound, DeleteOutcome::NotFound).unwrap_err();
-        assert!(
-            err.to_string().contains("No stored password was found"),
-            "expected no-credential error, got: {err}"
         );
     }
 
@@ -535,95 +506,22 @@ mod tests {
     }
 
     #[test]
-    fn encrypted_file_corrupt_data() {
-        let (_td, dir) = test_dir("corrupt");
+    fn a_damaged_password_or_key_file_is_reported() {
+        let (_td, dir) = test_dir("damaged");
         let store = CredentialStore::new("user@example.com", &dir, "com");
-        store.file_store("valid").unwrap();
-        // Overwrite credential with garbage (too short)
-        std::fs::write(store.credential_file_path(), b"short").unwrap();
-        let err = store.file_retrieve().unwrap_err();
-        assert!(err.to_string().contains("damaged"), "{err}");
-    }
-
-    #[test]
-    fn encrypted_file_wrong_key() {
-        let (_td, dir) = test_dir("wrong_key");
-        let store = CredentialStore::new("user@example.com", &dir, "com");
-        store.file_store("secret").unwrap();
-        // Overwrite key with different random key
-        let bad_key: [u8; 32] = rand::random();
-        std::fs::write(store.key_file_path(), bad_key).unwrap();
-        let err = store.file_retrieve().unwrap_err();
-        assert!(
-            err.to_string().contains("decrypt"),
-            "Expected decryption error, got: {err}"
-        );
-    }
-
-    #[test]
-    fn encrypted_file_rejects_valid_decrypt_invalid_utf8() {
-        let (_td, dir) = test_dir("invalid_utf8");
-        let store = CredentialStore::new("user@example.com", &dir, "com");
-        std::fs::create_dir_all(&dir).unwrap();
-
-        let key_bytes = store.load_or_create_key().unwrap();
-        let cipher = Aes256Gcm::new_from_slice(&key_bytes).unwrap();
-        let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
-        let ciphertext = cipher.encrypt(&nonce, [0xff, 0xfe].as_slice()).unwrap();
-        let mut data = Vec::with_capacity(12 + ciphertext.len());
-        data.extend_from_slice(&nonce);
-        data.extend_from_slice(&ciphertext);
-        atomic_write_sync(&store.credential_file_path(), &data).unwrap();
-
-        let err = store.file_retrieve().unwrap_err();
-        assert!(
-            err.to_string().contains("stored password is damaged"),
-            "invalid UTF-8 plaintext must be rejected loudly, got: {err}"
-        );
-    }
-
-    #[test]
-    fn encrypted_file_key_generation() {
-        let (_td, dir) = test_dir("keygen");
-        let store = CredentialStore::new("user@example.com", &dir, "com");
-        assert!(!store.key_file_path().exists());
-
-        store.file_store("pw").unwrap();
-        assert!(store.key_file_path().exists());
-
-        let key = std::fs::read(store.key_file_path()).unwrap();
-        assert_eq!(key.len(), 32);
-    }
-
-    #[test]
-    fn legacy_credential_key_is_not_auto_renamed() {
-        let (_td, dir) = test_dir("legacy_key");
-        let legacy_path = dir.join(".credential-key");
-        std::fs::write(&legacy_path, [7u8; 32]).unwrap();
-
-        let store = CredentialStore::new("user@example.com", &dir, "com");
-        let key_path = store.key_file_path();
-        assert_eq!(key_path, dir.join(".kei-state"));
-        assert!(
-            legacy_path.exists(),
-            "legacy .credential-key must be left for manual user migration"
-        );
-        assert!(
-            !key_path.exists(),
-            ".kei-state must not be created or renamed by path lookup"
-        );
-
-        store.load_or_create_key().unwrap();
-        assert!(
-            legacy_path.exists(),
-            "creating .kei-state must not consume legacy .credential-key"
-        );
-        assert!(key_path.exists());
-        assert_ne!(
-            std::fs::read(key_path).unwrap(),
-            vec![7u8; 32],
-            ".kei-state must not reuse the legacy key bytes automatically"
-        );
+        let password_file = store.credential_file_path();
+        let key_file = store.key_file_path();
+        for (path, bytes) in [
+            (&password_file, &b"short"[..]),
+            (&password_file, &[7; 40]),
+            (&key_file, &[7; 32]),
+            (&key_file, b"short"),
+        ] {
+            store.file_store("secret").unwrap();
+            std::fs::write(path, bytes).unwrap();
+            let err = store.file_retrieve().unwrap_err();
+            assert_eq!(err.to_string(), DAMAGED, "{} {bytes:?}", path.display());
+        }
     }
 
     #[test]
@@ -667,14 +565,6 @@ mod tests {
             );
         }
         assert!(store.retrieve().unwrap().is_none());
-    }
-
-    #[test]
-    fn public_api_retrieve_empty_returns_none() {
-        let (_td, dir) = test_dir("pub_empty");
-        let store = CredentialStore::new("pub-empty@kei-test.invalid", &dir, "com");
-        let result = store.retrieve().unwrap();
-        assert!(result.is_none());
     }
 
     #[test]

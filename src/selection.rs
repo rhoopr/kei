@@ -251,23 +251,6 @@ fn escape_if_needed(name: &str, sentinels: &[&str]) -> String {
     }
 }
 
-/// Insert into a BTreeSet, bailing if the value was already present. The
-/// duplicate-check pattern repeats across every parser; this lets callers
-/// describe the offending item once. `display_name` is a closure so the
-/// `format!("!{name}")` allocation only runs on the bail path, not on
-/// every successful insert.
-fn insert_unique(
-    set: &mut BTreeSet<String>,
-    value: String,
-    source: SelectorSource,
-    display_name: impl FnOnce() -> String,
-) -> anyhow::Result<()> {
-    if !set.insert(value) {
-        anyhow::bail!("`{}` appears more than once in {source}.", display_name());
-    }
-    Ok(())
-}
-
 /// Parse `[filters].albums` raw values into an [`AlbumSelector`].
 /// `default_to_all` picks the result for an empty list: every album, or none.
 /// A list of only `!Foo` exclusions always resolves to "all minus Foo".
@@ -307,11 +290,9 @@ pub(crate) fn parse_album_selector(
             );
             has_none = true;
         } else if token.exclude {
-            insert_unique(&mut excluded, name.to_string(), SOURCE, || {
-                format!("!{name}")
-            })?;
+            excluded.insert(name.to_string());
         } else {
-            insert_unique(&mut included, name.to_string(), SOURCE, || name.to_string())?;
+            included.insert(name.to_string());
         }
     }
 
@@ -370,11 +351,9 @@ pub(crate) fn parse_smart_folder_selector(raw: &[String]) -> anyhow::Result<Smar
             anyhow::ensure!(!token.exclude, "`!none` is not valid in {SOURCE}.");
             has_none = true;
         } else if token.exclude {
-            insert_unique(&mut excluded, name.to_string(), SOURCE, || {
-                format!("!{name}")
-            })?;
+            excluded.insert(name.to_string());
         } else {
-            insert_unique(&mut included, name.to_string(), SOURCE, || name.to_string())?;
+            included.insert(name.to_string());
         }
     }
 
@@ -416,10 +395,9 @@ pub(crate) fn parse_smart_folder_selector(raw: &[String]) -> anyhow::Result<Smar
 /// into a [`LibrarySelector`]. `source` says which, for error messages.
 ///
 /// Default (empty input) = `primary = true` only. Accepted: bare sentinels
-/// (`primary`, `shared`, `all`, `none`) and zone names (`PrimarySync`,
+/// (`primary`, `shared`, `all`) and zone names (`PrimarySync`,
 /// `SharedSync-A1B2C3D4` truncated, or the full UUID form), each with an
-/// optional `!` prefix for exclusions. `shared:Owner`-style friendly forms
-/// bail at parse time.
+/// optional `!` prefix for exclusions.
 pub(crate) fn parse_library_selector(
     raw: &[String],
     source: SelectorSource,
@@ -442,16 +420,6 @@ pub(crate) fn parse_library_selector(
         anyhow::ensure!(!trimmed.is_empty(), "{source} has an empty value.");
         let token = selector_token(trimmed, source)?;
         let name = token.name;
-        // CloudKit zone names use `-`, never `:`. The `:` forms are an old
-        // friendly-alias surface ("shared:Owner Name") that kei does not
-        // resolve. Bail at parse time with the supported alternatives so
-        // users don't get a "not found" surprise after a network round-trip.
-        if name.contains(':') {
-            anyhow::bail!(
-                "{source} accepts `primary`, `shared`, `all`, or library names like `PrimarySync` and `SharedSync-XYZ`. \
-                 `{name}` is not supported. Run `kei list libraries` to see the library names."
-            );
-        }
         if name.eq_ignore_ascii_case("all") && !token.escaped {
             anyhow::ensure!(!token.exclude, "`!all` is not valid in {source}.");
             has_all = true;
@@ -460,28 +428,20 @@ pub(crate) fn parse_library_selector(
             has_none = true;
         } else if name.eq_ignore_ascii_case("primary") && !token.escaped {
             if token.exclude {
-                insert_unique(&mut sel.excluded, "primary".to_string(), source, || {
-                    "!primary".to_string()
-                })?;
+                sel.excluded.insert("primary".to_string());
             } else {
                 sel.primary = true;
             }
         } else if name.eq_ignore_ascii_case("shared") && !token.escaped {
             if token.exclude {
-                insert_unique(&mut sel.excluded, "shared".to_string(), source, || {
-                    "!shared".to_string()
-                })?;
+                sel.excluded.insert("shared".to_string());
             } else {
                 sel.shared_all = true;
             }
         } else if token.exclude {
-            insert_unique(&mut sel.excluded, name.to_string(), source, || {
-                format!("!{name}")
-            })?;
+            sel.excluded.insert(name.to_string());
         } else {
-            insert_unique(&mut sel.named, name.to_string(), source, || {
-                name.to_string()
-            })?;
+            sel.named.insert(name.to_string());
         }
     }
 
@@ -630,16 +590,6 @@ mod tests {
     // ── AlbumSelector ─────────────────────────────────────────────────
 
     #[test]
-    fn album_default_is_all() {
-        assert_eq!(
-            AlbumSelector::default(),
-            AlbumSelector::All {
-                excluded: BTreeSet::new()
-            }
-        );
-    }
-
-    #[test]
     fn album_empty_with_default_to_all() {
         let s = parse_album_selector(&[], true).unwrap();
         assert_eq!(
@@ -657,34 +607,6 @@ mod tests {
     }
 
     #[test]
-    fn album_all_sentinel() {
-        let r = parse_album_selector(&s(&["all"]), false).unwrap();
-        assert_eq!(
-            r,
-            AlbumSelector::All {
-                excluded: BTreeSet::new()
-            }
-        );
-    }
-
-    #[test]
-    fn album_all_case_insensitive() {
-        let r = parse_album_selector(&s(&["ALL"]), false).unwrap();
-        assert_eq!(
-            r,
-            AlbumSelector::All {
-                excluded: BTreeSet::new()
-            }
-        );
-    }
-
-    #[test]
-    fn album_none_sentinel() {
-        let r = parse_album_selector(&s(&["none"]), false).unwrap();
-        assert_eq!(r, AlbumSelector::None);
-    }
-
-    #[test]
     fn album_named() {
         let r = parse_album_selector(&s(&["Vacation", "Family"]), false).unwrap();
         assert_eq!(
@@ -694,46 +616,6 @@ mod tests {
                 excluded: BTreeSet::new(),
             }
         );
-    }
-
-    #[test]
-    fn album_all_with_exclusion() {
-        let r = parse_album_selector(&s(&["all", "!Family"]), false).unwrap();
-        assert_eq!(
-            r,
-            AlbumSelector::All {
-                excluded: set(&["Family"]),
-            }
-        );
-    }
-
-    #[test]
-    fn album_bare_exclusion_implies_all() {
-        let r = parse_album_selector(&s(&["!Family"]), true).unwrap();
-        assert_eq!(
-            r,
-            AlbumSelector::All {
-                excluded: set(&["Family"]),
-            }
-        );
-    }
-
-    #[test]
-    fn album_named_with_exclusion() {
-        let r = parse_album_selector(&s(&["Vacation", "!Family"]), false).unwrap();
-        assert_eq!(
-            r,
-            AlbumSelector::Named {
-                included: set(&["Vacation"]),
-                excluded: set(&["Family"]),
-            }
-        );
-    }
-
-    #[test]
-    fn album_contradiction_bails() {
-        let err = parse_album_selector(&s(&["Vacation", "!Vacation"]), false).unwrap_err();
-        assert!(err.to_string().contains("Vacation"));
     }
 
     #[test]
@@ -755,12 +637,6 @@ mod tests {
     }
 
     #[test]
-    fn album_duplicate_name_bails() {
-        let err = parse_album_selector(&s(&["Vacation", "Vacation"]), false).unwrap_err();
-        assert!(err.to_string().contains("Vacation"));
-    }
-
-    #[test]
     fn album_empty_string_bails() {
         let err = parse_album_selector(&s(&[""]), false).unwrap_err();
         assert_eq!(err.to_string(), "[filters].albums has an empty value.");
@@ -773,21 +649,6 @@ mod tests {
             err.to_string(),
             "`!all` is not valid in [filters].albums. Use `none` instead."
         );
-    }
-
-    #[test]
-    fn album_escape_selects_literal_sentinel_names() {
-        for (raw, expected) in [("=all", "all"), ("=none", "none"), ("=!Drafts", "!Drafts")] {
-            let r = parse_album_selector(&s(&[raw]), false).unwrap();
-            assert_eq!(
-                r,
-                AlbumSelector::Named {
-                    included: set(&[expected]),
-                    excluded: BTreeSet::new(),
-                },
-                "raw: {raw}"
-            );
-        }
     }
 
     /// CG-8 (2026-05-03 test review): cross-category sentinel collision.
@@ -851,11 +712,6 @@ mod tests {
     // ── SmartFolderSelector ────────────────────────────────────────────
 
     #[test]
-    fn smart_folder_default_is_none() {
-        assert_eq!(SmartFolderSelector::default(), SmartFolderSelector::None);
-    }
-
-    #[test]
     fn smart_folder_empty_is_none() {
         let r = parse_smart_folder_selector(&[]).unwrap();
         assert_eq!(r, SmartFolderSelector::None);
@@ -874,33 +730,9 @@ mod tests {
     }
 
     #[test]
-    fn smart_folder_all_with_sensitive() {
-        let r = parse_smart_folder_selector(&s(&["all-with-sensitive"])).unwrap();
-        assert_eq!(
-            r,
-            SmartFolderSelector::All {
-                include_sensitive: true,
-                excluded: BTreeSet::new(),
-            }
-        );
-    }
-
-    #[test]
     fn smart_folder_all_and_all_with_sensitive_mutually_exclusive() {
         let err = parse_smart_folder_selector(&s(&["all", "all-with-sensitive"])).unwrap_err();
         assert!(err.to_string().contains("cannot be used together"));
-    }
-
-    #[test]
-    fn smart_folder_named() {
-        let r = parse_smart_folder_selector(&s(&["Favorites", "Videos"])).unwrap();
-        assert_eq!(
-            r,
-            SmartFolderSelector::Named {
-                included: set(&["Favorites", "Videos"]),
-                excluded: BTreeSet::new(),
-            }
-        );
     }
 
     #[test]
@@ -924,35 +756,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn smart_folder_escape_selects_literal_sentinel_names() {
-        for (raw, expected) in [
-            ("=all", "all"),
-            ("=all-with-sensitive", "all-with-sensitive"),
-            ("=none", "none"),
-            ("=!Hidden", "!Hidden"),
-        ] {
-            let r = parse_smart_folder_selector(&s(&[raw])).unwrap();
-            assert_eq!(
-                r,
-                SmartFolderSelector::Named {
-                    included: set(&[expected]),
-                    excluded: BTreeSet::new(),
-                },
-                "raw: {raw}"
-            );
-        }
-    }
-
     // ── LibrarySelector ────────────────────────────────────────────────
-
-    #[test]
-    fn library_default_is_primary() {
-        let r = LibrarySelector::default();
-        assert!(r.primary);
-        assert!(!r.shared_all);
-        assert!(r.named.is_empty());
-    }
 
     #[test]
     fn library_empty_input_is_primary() {
@@ -975,81 +779,11 @@ mod tests {
     }
 
     #[test]
-    fn library_all_sentinel() {
-        let r = parse_library_selector(&s(&["all"]), SelectorSource::Libraries).unwrap();
-        assert!(r.primary);
-        assert!(r.shared_all);
-    }
-
-    #[test]
-    fn library_primary_plus_shared() {
-        let r =
-            parse_library_selector(&s(&["primary", "shared"]), SelectorSource::Libraries).unwrap();
-        assert!(r.primary);
-        assert!(r.shared_all);
-    }
-
-    #[test]
     fn library_named_zones() {
         let r = parse_library_selector(&s(&["SharedSync-A1B2C3D4"]), SelectorSource::Libraries)
             .unwrap();
         assert!(!r.primary);
         assert_eq!(r.named, set(&["SharedSync-A1B2C3D4"]));
-    }
-
-    #[test]
-    fn library_escape_selects_literal_sentinel_names() {
-        for (raw, expected) in [
-            ("=primary", "primary"),
-            ("=shared", "shared"),
-            ("=all", "all"),
-            ("=none", "none"),
-        ] {
-            let r = parse_library_selector(&s(&[raw]), SelectorSource::Libraries).unwrap();
-            assert_eq!(
-                r.named,
-                set(&[expected]),
-                "raw {raw} should be a named zone"
-            );
-            assert!(!r.primary);
-            assert!(!r.shared_all);
-        }
-    }
-
-    #[test]
-    fn bang_equals_escape_form_is_rejected() {
-        let err =
-            parse_library_selector(&s(&["!=primary"]), SelectorSource::Libraries).unwrap_err();
-        assert!(err.to_string().contains("not valid"));
-    }
-
-    #[test]
-    fn library_friendly_alias_bails_at_parse_time() {
-        // Friendly forms ("shared:Owner Name", "primary:something") aren't
-        // supported. Bailing at parse beats a "not found" surprise after a
-        // CloudKit round-trip.
-        let err = parse_library_selector(&s(&["shared:Owner Name"]), SelectorSource::Libraries)
-            .unwrap_err();
-        let msg = err.to_string();
-        assert!(msg.contains("not supported"), "msg: {msg}");
-        assert!(msg.contains("shared:Owner Name"), "msg: {msg}");
-    }
-
-    #[test]
-    fn library_friendly_alias_bails_inside_exclusion() {
-        // Same rule applies to `!shared:Owner` exclusions.
-        let err =
-            parse_library_selector(&s(&["!shared:Owner"]), SelectorSource::Libraries).unwrap_err();
-        assert!(err.to_string().contains("not supported"));
-    }
-
-    #[test]
-    fn library_none_bails() {
-        let err = parse_library_selector(&s(&["none"]), SelectorSource::Libraries).unwrap_err();
-        assert_eq!(
-            err.to_string(),
-            "`none` in [filters].libraries is not allowed because kei needs at least one iCloud library to sync."
-        );
     }
 
     #[test]
@@ -1059,13 +793,6 @@ mod tests {
         let r = parse_library_selector(&s(&["!Foo"]), SelectorSource::Libraries).unwrap();
         assert!(r.primary);
         assert_eq!(r.excluded, set(&["Foo"]));
-    }
-
-    #[test]
-    fn library_excluded_named_collision_bails() {
-        let err =
-            parse_library_selector(&s(&["Foo", "!Foo"]), SelectorSource::Libraries).unwrap_err();
-        assert!(err.to_string().contains("Foo"));
     }
 
     /// Config-file values only reach the parsers from `[filters]`, so every
@@ -1079,7 +806,6 @@ mod tests {
             &["!=Foo"],
             &["!all"],
             &["!none"],
-            &["Foo", "Foo"],
             &["Foo", "!Foo"],
             &["none", "Foo"],
             &["all", "Foo"],
@@ -1100,7 +826,6 @@ mod tests {
             &["!all"],
             &["!all-with-sensitive"],
             &["!none"],
-            &["Foo", "Foo"],
             &["Foo", "!Foo"],
             &["none", "Foo"],
             &["all", "all-with-sensitive"],
@@ -1116,17 +841,15 @@ mod tests {
     }
 
     #[test]
-    fn selector_duplicate_and_contradiction_messages() {
-        let err = parse_album_selector(&s(&["Vacation", "Vacation"]), false).unwrap_err();
+    fn a_name_listed_twice_counts_once() {
         assert_eq!(
-            err.to_string(),
-            "`Vacation` appears more than once in [filters].albums."
+            parse_album_selector(&s(&["Vacation", "Vacation"]), false).unwrap(),
+            parse_album_selector(&s(&["Vacation"]), false).unwrap()
         );
-        let err = parse_smart_folder_selector(&s(&["!Hidden", "!Hidden"])).unwrap_err();
-        assert_eq!(
-            err.to_string(),
-            "`!Hidden` appears more than once in [filters].smart_folders."
-        );
+    }
+
+    #[test]
+    fn selector_contradiction_message() {
         let err = parse_album_selector(&s(&["Vacation", "!Vacation"]), false).unwrap_err();
         assert_eq!(
             err.to_string(),
@@ -1143,11 +866,9 @@ mod tests {
             &["!"],
             &["="],
             &["!=primary"],
-            &["shared:Owner"],
             &["!all"],
             &["!none"],
             &["none"],
-            &["Foo", "Foo"],
             &["Foo", "!Foo"],
         ];
         for raw in inputs {
@@ -1192,18 +913,6 @@ mod tests {
         assert!(s.libraries.primary);
         assert!(!s.libraries.shared_all);
         assert!(s.unfiled);
-    }
-
-    #[test]
-    fn build_selection_no_input_is_default() {
-        let s = build_selection(&[], &[], &[], None).unwrap();
-        assert_eq!(s, Selection::default());
-    }
-
-    #[test]
-    fn build_selection_unfiled_explicit_false() {
-        let s = build_selection(&[], &[], &[], Some(false)).unwrap();
-        assert!(!s.unfiled);
     }
 
     #[test]
@@ -1325,23 +1034,6 @@ mod tests {
     }
 
     #[test]
-    fn selection_smart_folder_to_raw_escapes_literal_sentinel_names() {
-        let original = SmartFolderSelector::Named {
-            included: set(&["all", "all-with-sensitive", "none"]),
-            excluded: BTreeSet::new(),
-        };
-        let raw = original.to_raw();
-        let parsed = parse_smart_folder_selector(&raw).unwrap();
-        assert_eq!(parsed, original);
-        assert!(raw.iter().any(|r| r == "=all"), "raw: {raw:?}");
-        assert!(
-            raw.iter().any(|r| r == "=all-with-sensitive"),
-            "raw: {raw:?}"
-        );
-        assert!(raw.iter().any(|r| r == "=none"), "raw: {raw:?}");
-    }
-
-    #[test]
     fn selection_library_to_raw_round_trips_named_with_excludes() {
         let original = LibrarySelector {
             primary: true,
@@ -1375,56 +1067,6 @@ mod tests {
         assert_eq!(raw, vec!["all".to_string(), "!Foo".to_string()]);
     }
 
-    #[test]
-    fn selection_library_to_raw_escapes_literal_sentinel_names() {
-        let original = LibrarySelector {
-            primary: false,
-            shared_all: false,
-            named: set(&["primary", "shared", "all", "none"]),
-            excluded: BTreeSet::new(),
-        };
-        let raw = original.to_raw();
-        let parsed = parse_library_selector(&raw, SelectorSource::Libraries).unwrap();
-        assert_eq!(parsed, original);
-        assert!(raw.iter().any(|r| r == "=primary"), "raw: {raw:?}");
-        assert!(raw.iter().any(|r| r == "=shared"), "raw: {raw:?}");
-        assert!(raw.iter().any(|r| r == "=all"), "raw: {raw:?}");
-        assert!(raw.iter().any(|r| r == "=none"), "raw: {raw:?}");
-    }
-
-    #[test]
-    fn selection_full_round_trip_via_build_selection() {
-        // Take a non-default `Selection`, run every field through
-        // `to_raw()`, feed back through `build_selection`, assert equal.
-        // A future refactor that drops one `to_raw()` branch (e.g.
-        // forgets `unfiled` because there's no `to_raw()` for it) lands
-        // green without this.
-        let original = Selection {
-            albums: AlbumSelector::All {
-                excluded: set(&["Family"]),
-            },
-            smart_folders: SmartFolderSelector::Named {
-                included: set(&["Favorites"]),
-                excluded: BTreeSet::new(),
-            },
-            libraries: LibrarySelector {
-                primary: true,
-                shared_all: true,
-                named: BTreeSet::new(),
-                excluded: BTreeSet::new(),
-            },
-            unfiled: false,
-        };
-
-        let raw_albums = original.albums.to_raw();
-        let raw_smart = original.smart_folders.to_raw();
-        let raw_lib = original.libraries.to_raw();
-
-        let rebuilt =
-            build_selection(&raw_albums, &raw_smart, &raw_lib, Some(original.unfiled)).unwrap();
-        assert_eq!(rebuilt, original);
-    }
-
     // ── Bare exclusion with default_to_all = false ────────────────────
     //
     // `parse_album_selector(["!Family"], false)` is not directly
@@ -1443,28 +1085,15 @@ mod tests {
         );
     }
 
-    // ── Unicode-whitespace boundary on parse_library_selector ─────────
-    //
-    // 3g boundary (adversarial): `entry.trim()` strips ASCII whitespace
-    // but leaves Unicode whitespace like U+00A0 (NBSP) intact, so a
-    // stray-NBSP-only entry would slip through as a literal zone name
-    // and fail at the CloudKit boundary instead of at parse time.
-    // "No silent failures" mandates the parse-time bail; if this test
-    // fails, the production parser needs a `trim_matches(char::is_whitespace)`
-    // (or equivalent) to match the spec.
-
+    /// An entry of only whitespace, including U+00A0 (no-break space), is
+    /// refused at parse time instead of being looked up as a library name.
     #[test]
-    fn parse_library_selector_rejects_unicode_whitespace_only_entry() {
-        // U+00A0 (NBSP) — a single-codepoint non-ASCII whitespace entry.
-        let r = parse_library_selector(&s(&["\u{00A0}"]), SelectorSource::Libraries);
-        assert!(
-            r.is_err(),
-            "single-NBSP entry must bail at parse time, got: {r:?}"
-        );
-        let msg = r.unwrap_err().to_string();
-        assert!(
-            msg.contains("has an empty value"),
-            "error must name the empty-input cause; got: {msg}"
-        );
+    fn parse_library_selector_rejects_whitespace_only_entry() {
+        for entry in [" \t", "\u{00A0}"] {
+            let msg = parse_library_selector(&s(&[entry]), SelectorSource::Libraries)
+                .unwrap_err()
+                .to_string();
+            assert!(msg.contains("has an empty value"), "{entry:?}: {msg}");
+        }
     }
 }

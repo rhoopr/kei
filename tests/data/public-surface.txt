@@ -16,16 +16,13 @@ kei config show
 kei doctor
   --json
   --live
-  --missing-reference-inventory [hidden]
 kei import-existing
   --dry-run
-  --force-empty [env: KEI_FORCE_EMPTY]
   --library <LIBRARIES> [repeatable]
   --no-progress-bar
   --password, -p <PASSWORD> [env: ICLOUD_PASSWORD]
   --password-command <PASSWORD_COMMAND> [env: KEI_PASSWORD_COMMAND]
   --password-file <PASSWORD_FILE> [env: KEI_PASSWORD_FILE]
-  --recent <RECENT> [hidden]
 kei list
   --library <LIBRARIES> [repeatable] [env: KEI_LIBRARY]
   --password, -p <PASSWORD> [env: ICLOUD_PASSWORD]
@@ -39,7 +36,7 @@ kei login
   --password-file <PASSWORD_FILE> [env: KEI_PASSWORD_FILE]
 kei login get-code
 kei login submit-code
-  <CODE> [required]
+  <CODE> [env: KEI_TWO_FACTOR_CODE]
 kei manifest
   --format <FORMAT> [values: json, csv] [default: json]
 kei migrate-state
@@ -84,7 +81,6 @@ kei service run
   --password-file <PASSWORD_FILE> [env: KEI_PASSWORD_FILE]
   --refresh-metadata
   --repair-capture-timestamps
-  --repair-truncated
   --save-password
   --skip-created-after <SKIP_CREATED_AFTER>
   --skip-created-before <SKIP_CREATED_BEFORE>
@@ -106,7 +102,6 @@ kei sync
   --password-file <PASSWORD_FILE> [env: KEI_PASSWORD_FILE]
   --refresh-metadata
   --repair-capture-timestamps
-  --repair-truncated
   --save-password
   --skip-created-after <SKIP_CREATED_AFTER>
   --skip-created-before <SKIP_CREATED_BEFORE>
@@ -152,11 +147,13 @@ watch.notify_systemd
 == exit codes ==
 0 the sync ran
 1 kei could not run the sync
+1 another kei run holds the account lock
 2 the command line was not valid
 3 sign-in failed
 3 sign-in needs a two-factor code
 4 Apple refused the account
 5 some copies failed or a library could not be read
+6 iCloud is busy; run kei again later
 129 stopped by SIGHUP
 130 stopped by SIGINT
 143 stopped by SIGTERM
@@ -217,12 +214,10 @@ TYPE kei_db_assets_size_bytes gauge
   kei_db_assets_size_bytes{status="saved"}
 TYPE kei_db_last_sync_assets_seen gauge
   kei_db_last_sync_assets_seen
-TYPE kei_db_summary_read_failures counter
-  kei_db_summary_read_failures_total
 
 == kei manifest: CSV, then JSON ==
-library,asset_id,version,local_path,album,size_bytes,local_checksum,status,selected,is_deleted,deleted_at,imported_by_name,imported_by_bundle_id
-PrimarySync,PHOTO-ID,original,2024/03/15/IMG_0001.JPG,ALBUM-ID,3,0000000000000000000000000000000000000000000000000000000000000000,saved,true,true,2026-04-15T12:00:00+00:00,Camera,com.apple.camera
+library,asset_id,version,local_path,album,size_bytes,local_checksum,status,selected,is_deleted,deleted_at,imported_by_name,imported_by_bundle_id,created_at,added_at,filename,download_checksum,media_type,album_name,albums
+PrimarySync,PHOTO-ID,original,2024/03/15/IMG_0001.JPG,ALBUM-ID,3,0000000000000000000000000000000000000000000000000000000000000000,saved,true,true,2026-04-15T12:00:00Z,Camera,com.apple.camera,2024-03-15T09:30:00Z,2024-03-16T08:00:00Z,IMG_0001.JPG,1111111111111111111111111111111111111111111111111111111111111111,photo,"Trip, 2024","[""Family"",""Trip, 2024""]"
 [
   {
     "library": "PrimarySync",
@@ -237,7 +232,17 @@ PrimarySync,PHOTO-ID,original,2024/03/15/IMG_0001.JPG,ALBUM-ID,3,000000000000000
     "is_deleted": true,
     "deleted_at": "2026-04-15T12:00:00Z",
     "imported_by_name": "Camera",
-    "imported_by_bundle_id": "com.apple.camera"
+    "imported_by_bundle_id": "com.apple.camera",
+    "created_at": "2024-03-15T09:30:00Z",
+    "added_at": "2024-03-16T08:00:00Z",
+    "filename": "IMG_0001.JPG",
+    "download_checksum": "1111111111111111111111111111111111111111111111111111111111111111",
+    "media_type": "photo",
+    "album_name": "Trip, 2024",
+    "albums": [
+      "Family",
+      "Trip, 2024"
+    ]
   }
 ]
 
@@ -251,7 +256,7 @@ PrimarySync,PHOTO-ID,original,2024/03/15/IMG_0001.JPG,ALBUM-ID,3,000000000000000
 
 == report.json ==
 {
-  "version": "8",
+  "version": "9",
   "kei_version": "<version>",
   "timestamp": "2026-04-15T12:00:00Z",
   "status": "partial_failure",
@@ -279,15 +284,9 @@ PrimarySync,PHOTO-ID,original,2024/03/15/IMG_0001.JPG,ALBUM-ID,3,000000000000000
   "options": {
     "download_dir": "/photos",
     "folder_structure": "{:%Y/%m/%d}",
-    "resolution": "original",
     "live_photo_mode": "both",
-    "live_resolution": "original",
-    "edited": false,
     "edited_naming": "primary",
-    "alternative": false,
-    "raw_policy": "as-is",
     "file_match_policy": "name-size-dedup-with-suffix",
-    "force_resolution": false,
     "albums": [
       "Favorites"
     ],
@@ -297,17 +296,6 @@ PrimarySync,PHOTO-ID,original,2024/03/15/IMG_0001.JPG,ALBUM-ID,3,000000000000000
       "videos",
       "live-photos"
     ],
-    "skip_videos": false,
-    "skip_photos": false,
-    "set_exif_datetime": true,
-    "set_exif_orientation": false,
-    "set_exif_rating": false,
-    "set_exif_gps": false,
-    "set_exif_description": false,
-    "embed_xmp": false,
-    "xmp_sidecar": false,
-    "include_albums": false,
-    "include_people": false,
     "metadata_embed": [
       "capture-date",
       "orientation",
@@ -333,6 +321,7 @@ PrimarySync,PHOTO-ID,original,2024/03/15/IMG_0001.JPG,ALBUM-ID,3,000000000000000
     "exif_failures": 1,
     "elapsed_secs": 263.5,
     "interrupted": false,
+    "rate_limited": 4,
     "full_enumeration_reason": "position_rejected"
   },
   "failed_assets": [

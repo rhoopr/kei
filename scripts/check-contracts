@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """Check lightweight data-safety contract traceability.
 
-Each contract is listed in docs/dev/architecture.md, named by a production owner
-comment with `CONTRACT: SOME_ID`, and covered by at least one `contract_` test
-whose name includes the same ID in lower snake case.
+Each contract is listed in docs/dev/architecture.md with its owner files, named
+by a `CONTRACT: SOME_ID` comment in every one of those files (and in no other),
+and covered by at least one `contract_` test whose name includes the same ID in
+lower snake case.
+
+The catalog and the tests are read through scripts/ci/contracts.py, which
+routing.py and named_tests.py share.
 """
 
 from __future__ import annotations
@@ -13,20 +17,11 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "scripts" / "ci"))
+import contracts
+
 ARCHITECTURE = REPO / "docs" / "dev" / "architecture.md"
 CONTRACT_RE = re.compile(r"\bCONTRACT:\s+([A-Z][A-Z0-9_]+)\b")
-CATALOG_RE = re.compile(r"(?m)^\| `([A-Z][A-Z0-9_]*)` \|")
-TEST_RE = re.compile(r"(?m)^\s*(?:async\s+)?fn\s+(contract_[a-zA-Z0-9_]+)\s*\(")
-VALID_ID_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
-
-
-def rust_files_under(*roots: str) -> list[Path]:
-    files: list[Path] = []
-    for root in roots:
-        root_path = REPO / root
-        if root_path.exists():
-            files.extend(sorted(root_path.rglob("*.rs")))
-    return files
 
 
 def rel(path: Path) -> str:
@@ -34,15 +29,16 @@ def rel(path: Path) -> str:
 
 
 def main() -> int:
-    production_files = rust_files_under("src")
-    test_files = rust_files_under("src", "tests")
+    production_files = sorted((REPO / "src").rglob("*.rs"))
+    test_files = contracts.rust_files(REPO)
     contract_locations: dict[str, list[str]] = {}
     contract_tests: dict[str, list[str]] = {}
     errors: list[str] = []
 
-    architecture = ARCHITECTURE.read_text(encoding="utf-8")
-    catalog_ids = CATALOG_RE.findall(architecture)
+    catalog = contracts.catalog(ARCHITECTURE.read_text(encoding="utf-8"))
+    catalog_ids = [contract_id for contract_id, _ in catalog]
     catalog_set = set(catalog_ids)
+    owners = dict(catalog)
     if len(catalog_ids) != len(catalog_set):
         errors.append("docs/dev/architecture.md contains duplicate safety contract ids")
 
@@ -50,24 +46,33 @@ def main() -> int:
         text = path.read_text(encoding="utf-8")
         for match in CONTRACT_RE.finditer(text):
             contract_id = match.group(1)
-            if not VALID_ID_RE.match(contract_id):
-                errors.append(f"{rel(path)}: invalid CONTRACT id {contract_id!r}")
-                continue
             line = text.count("\n", 0, match.start()) + 1
             contract_locations.setdefault(contract_id, []).append(f"{rel(path)}:{line}")
 
     for path in test_files:
         text = path.read_text(encoding="utf-8")
-        for match in TEST_RE.finditer(text):
-            test_name = match.group(1)
+        for test_name, offset in contracts.test_functions(text):
+            if not test_name.startswith("contract_"):
+                continue
             for contract_id in contract_locations:
-                normalized_id = contract_id.lower()
-                if normalized_id in test_name:
-                    line = text.count("\n", 0, match.start()) + 1
+                if contract_id.lower() in test_name:
+                    line = text.count("\n", 0, offset) + 1
                     contract_tests.setdefault(contract_id, []).append(f"{rel(path)}:{line}")
 
     for contract_id in sorted(catalog_set - contract_locations.keys()):
         errors.append(f"{contract_id}: documented contract has no production owner marker")
+
+    for contract_id, files in sorted(owners.items()):
+        if not files:
+            errors.append(f"{contract_id}: documented contract lists no owner file")
+        marked = {location.rsplit(":", 1)[0] for location in contract_locations.get(contract_id, [])}
+        for owner in files:
+            if not (REPO / owner).is_file():
+                errors.append(f"{contract_id}: owner {owner} does not exist")
+            elif owner not in marked:
+                errors.append(f"{contract_id}: owner {owner} has no `CONTRACT: {contract_id}` marker")
+        for path in sorted(marked - set(files)):
+            errors.append(f"{contract_id}: {path} has a marker but is not listed as an owner")
 
     for contract_id in sorted(contract_locations.keys() - catalog_set):
         locations = ", ".join(contract_locations[contract_id])

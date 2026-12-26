@@ -7,13 +7,17 @@
 //! cycle finishes a full listing; then it, its SQLite companions and its
 //! schema backups are deleted.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
+use futures_util::StreamExt;
 use rusqlite::{Connection, OptionalExtension};
+use tokio_util::sync::CancellationToken;
 
-use crate::state::db::account::{AccountOwner, open_verified_read_only};
+use crate::account::AccountOwner;
 
+use super::legacy::open_verified_read_only;
 use super::state::{ImportedCopy, State};
 
 /// `kv` key naming the old state file while its cleanup is pending.
@@ -36,8 +40,9 @@ pub(crate) struct ImportReport {
     /// Verified copies the old state recorded.
     pub(crate) recorded: u64,
     pub(crate) imported: u64,
-    /// Carried over although the file is gone or its size changed since it
-    /// was recorded. Such a copy is never taken over.
+    /// Carried over although the file is gone or does not have the size
+    /// iCloud gave. [`settle_sizes`] sorts out which of them still hold the
+    /// recorded bytes; the rest are never taken over.
     pub(crate) changed_on_disk: u64,
     /// The recorded path is outside the current download directory.
     pub(crate) outside: u64,
@@ -68,7 +73,7 @@ pub(crate) async fn prepare(
     if exists(target).await? || !exists(legacy).await? {
         return Ok(None);
     }
-    let (legacy, owner_check, directory) =
+    let (legacy, owner_check, folder) =
         (legacy.to_path_buf(), owner.clone(), directory.to_path_buf());
     let legacy_for_read = legacy.clone();
     let (copies, mut report, provider) = tokio::task::spawn_blocking(move || {
@@ -77,7 +82,7 @@ pub(crate) async fn prepare(
             conn.query_row("SELECT provider_key FROM account_owner", [], |row| {
                 row.get(0)
             })?;
-        let (copies, report) = read_copies(&conn, &directory)?;
+        let (copies, report) = read_copies(&conn, &folder)?;
         anyhow::Ok((copies, report, provider))
     })
     .await??;
@@ -87,14 +92,125 @@ pub(crate) async fn prepare(
     let state = State::open(&building).await?;
     super::access::bind(&state, owner.key(), Some(&provider)).await?;
     report.imported = state.insert_imported(copies).await?;
+    crate::kill_point::reached("upgrade-copies-carried");
     state.set_kv(LEGACY_KEY, &legacy.to_string_lossy()).await?;
+    // CONTRACT: DOWNLOAD_FOLDER_MUST_HOLD_SAVED_COPIES
+    // The carried-over paths are relative to this folder. Recording it lets
+    // the first cycle stop when the folder looks unmounted, instead of
+    // downloading the library into an empty mount point and then removing
+    // the previous state after a full listing.
+    state
+        .set_kv(super::DIRECTORY_KEY, &directory.to_string_lossy())
+        .await?;
     state.validate().await?;
     state.close().await?;
+    crate::kill_point::reached("upgrade-built-before-installed");
     tokio::fs::rename(&building, target)
         .await
         .with_context(|| format!("Could not install upgraded state at {}", target.display()))?;
     crate::fs_util::fsync_parent_dir_async(target).await?;
     Ok(Some(report))
+}
+
+/// How many corrected sizes [`settle_sizes`] saves at once, so a stopped run
+/// repeats little.
+const SIZE_BATCH: usize = 256;
+
+/// Correct the recorded size of each carried-over copy whose file has
+/// another one but still holds the recorded bytes. The old state recorded
+/// the size iCloud gave, also for a copy it then wrote metadata into, and
+/// everything after this tells an unchanged file by its size. Only a file
+/// whose size differs is read. Run before planning, and not by the import:
+/// `kei status` may start that.
+///
+/// Returns the photos, as the copies name them, whose file kei could not
+/// check: they must wait, or kei would download them again beside the file.
+/// `None` when shutdown stopped the check: nothing may be planned then, for
+/// the same reason.
+pub(super) async fn settle_sizes(
+    state: &State,
+    directory: &Path,
+    concurrency: usize,
+    cancel: &CancellationToken,
+) -> anyhow::Result<Option<HashSet<String>>> {
+    let copies = state.list_imported().await?;
+    let (total, mut checked) = (copies.len(), 0_usize);
+    let mut sizes = Vec::new();
+    let mut unreadable = HashSet::new();
+    let mut example = None;
+    let mut progress = super::progress::Progress::start();
+    let mut checks = futures_util::stream::iter(copies)
+        .take_while(|_| std::future::ready(!cancel.is_cancelled()))
+        .map(|copy| async move {
+            let size = tokio::select! {
+                () = cancel.cancelled() => Ok(None),
+                size = rewritten_size(directory, &copy) => size,
+            };
+            (copy, size)
+        })
+        .buffer_unordered(concurrency.max(1));
+    while let Some((copy, size)) = checks.next().await {
+        checked += 1;
+        match size {
+            Ok(Some(size)) => sizes.push((copy.path, size)),
+            Ok(None) => {}
+            Err(error) => {
+                example.get_or_insert((copy.path, error));
+                unreadable.insert(copy.master);
+            }
+        }
+        if sizes.len() >= SIZE_BATCH {
+            state.set_imported_sizes(std::mem::take(&mut sizes)).await?;
+        }
+        if progress.due() {
+            tracing::info!(
+                checked,
+                total,
+                "Checking the photos an earlier version of kei saved"
+            );
+        }
+    }
+    drop(checks);
+    state.set_imported_sizes(sizes).await?;
+    if cancel.is_cancelled() {
+        return Ok(None);
+    }
+    if let Some((path, error)) = example {
+        tracing::warn!(
+            photos = unreadable.len(),
+            example = %path,
+            error = %format!("{error:#}"),
+            "kei could not read some photos an earlier version of kei saved, so they wait. \
+             Check that kei can read them. kei tries again next sync."
+        );
+    }
+    Ok(Some(unreadable))
+}
+
+/// The size of `copy`'s file when it is not the recorded one and the file
+/// holds the recorded bytes.
+async fn rewritten_size(directory: &Path, copy: &ImportedCopy) -> anyhow::Result<Option<u64>> {
+    let Some(recorded) = &copy.sha256 else {
+        return Ok(None);
+    };
+    let path = directory.join(&copy.path);
+    match tokio::fs::symlink_metadata(&path).await {
+        Ok(meta) if meta.is_file() && meta.len() != copy.size => {}
+        Ok(_) => return Ok(None),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(error.into()),
+    }
+    let hashed = crate::download::core_io::hash_file(&path).await?;
+    Ok(hashed
+        .filter(|(_, sha256)| sha256 == recorded)
+        .map(|(size, _)| size))
 }
 
 /// What finishing the upgrade removed and left behind.
@@ -110,36 +226,65 @@ pub(crate) struct Finished {
     pub(crate) leftovers: u64,
 }
 
+/// Whether `report` is a cycle the upgrade cleanup may follow: every zone
+/// listed to the end without error, outside indexing, and the cycle neither
+/// stopped nor was interrupted. A cycle that stopped because the download
+/// folder went away would find none of the carried-over files and lose the
+/// list of leftovers.
+// CONTRACT: UPGRADE_CLEANUP_REQUIRES_VALIDATED_STATE
+pub(crate) fn cycle_allows_cleanup(report: &super::CycleReport) -> bool {
+    !report.interrupted
+        && report.stopped.is_none()
+        && report
+            .zones
+            .iter()
+            .all(|zone| zone.listed_to_end() && !zone.indexing)
+}
+
 /// After a cycle that listed every zone completely, delete the old state
 /// file, its companions and its schema backups, and record which of the
-/// carried-over copies nothing took over. Returns `None` when no cleanup
-/// was pending.
+/// carried-over copies nothing took over. A copy whose photo still waits to
+/// be planned in one of `zones`, the selected libraries, stays carried over
+/// for a later cycle. Returns `None` when no cleanup was pending, or when
+/// the download folder now looks unmounted: then nothing changes and a
+/// later cycle tries again.
 // CONTRACT: UPGRADE_CLEANUP_REQUIRES_VALIDATED_STATE
-// The caller runs this only after a cycle in which every zone listed to the
-// end without error; the new state was integrity-checked before it was used.
-pub(crate) async fn finish(state: &State, directory: &Path) -> anyhow::Result<Option<Finished>> {
+// The caller runs this only after a cycle that [`cycle_allows_cleanup`]
+// accepts; the new state was integrity-checked before it was used.
+pub(crate) async fn finish(
+    state: &State,
+    directory: &Path,
+    zones: &[String],
+) -> anyhow::Result<Option<Finished>> {
     let legacy = state.get_kv(LEGACY_KEY).await?.map(PathBuf::from);
     let reset = state.get_kv(RESET_KEY).await?.is_some();
-    if legacy.is_none() && !reset {
+    let retirable = state.retirable_imported(zones.to_vec()).await?;
+    if legacy.is_none() && !reset && retirable.is_empty() {
+        return Ok(None);
+    }
+    // The folder may have gone away since the cycle checked it. Missing
+    // files would then all be forgotten instead of listed as leftovers.
+    if let Some(problem) = super::unmounted_folder_before_cleanup(state, directory).await? {
+        tracing::warn!("{problem}");
         return Ok(None);
     }
     let mut freed = 0;
     if let Some(legacy) = &legacy {
         freed += remove_sqlite_files(legacy).await?;
         freed += remove_backups(legacy).await?;
+        crate::kill_point::reached("upgrade-previous-removed");
     }
     // Only a file still there is worth reporting; a missing one has nothing
     // to clean up.
-    let mut on_disk = Vec::new();
-    for copy in state.list_imported().await? {
-        if matches!(
-            tokio::fs::symlink_metadata(directory.join(&copy.path)).await,
+    let mut retired = Vec::with_capacity(retirable.len());
+    for path in retirable {
+        let on_disk = matches!(
+            tokio::fs::symlink_metadata(directory.join(&path)).await,
             Ok(meta) if meta.is_file()
-        ) {
-            on_disk.push(copy.path);
-        }
+        );
+        retired.push((path, on_disk));
     }
-    let leftovers = state.retire_imported(on_disk).await?;
+    let leftovers = state.retire_imported(retired).await?;
     state.delete_kv(LEGACY_KEY).await?;
     state.delete_kv(RESET_KEY).await?;
     Ok(Some(Finished {
@@ -179,22 +324,26 @@ pub(crate) struct ResetReport {
 ///
 /// The new state is built and checked under its own name, then renamed
 /// over the current file. Until that rename the current state is unchanged.
+/// The account lock is held throughout, so this refuses while a sync runs.
 pub(crate) async fn reset(
     location: &super::access::Location,
     owner: &AccountOwner,
     directory: Option<&Path>,
     lock: super::access::AccountLock<'_>,
 ) -> anyhow::Result<ResetReport> {
+    // CONTRACT: RESTART_RESUMES_OWED_WORK
+    // The reset replaces the state file and removes its log, so it holds the
+    // account lock throughout and refuses while a sync holds it. A sync
+    // waiting between watch cycles has closed the state before letting the
+    // lock go, and opens the reset state when it takes the lock back.
+    let _guard = lock.take().await?;
     super::access::check_existing(location, owner).await?;
     if !location.current_exists() {
         if !exists(&location.legacy).await? {
             return Ok(ResetReport::default());
         }
         let directory = directory.context(PREVIOUS_NEEDS_DIRECTORY)?;
-        // A file a stopped first sync left holds nothing, and the upgrade
-        // builds the state only where none is.
-        super::access::discard_unfinished(location, Some(lock)).await?;
-        prepare(&location.legacy, &location.current, owner, directory).await?;
+        super::access::upgrade(location, owner, directory).await?;
     }
 
     let old = State::open(&location.current).await?;
@@ -205,6 +354,15 @@ pub(crate) async fn reset(
         .map(Path::to_path_buf)
         .or(recorded_directory.clone());
     if let Some(folder) = &folder {
+        // CONTRACT: DOWNLOAD_FOLDER_MUST_HOLD_SAVED_COPIES
+        // A copy whose file is not found is not carried, so a folder that
+        // looks unmounted would lose the record of every saved copy, and
+        // the next sync would download the library again. Nothing has been
+        // changed yet.
+        if let Some(problem) = super::unmounted_folder_before_reset(&old, folder).await? {
+            old.close().await?;
+            anyhow::bail!(problem);
+        }
         settle_receipts(&old, folder).await?;
     }
     let mut copies = old.saved_copies().await?;
@@ -252,6 +410,7 @@ pub(crate) async fn reset(
     }
     state.validate().await?;
     state.close().await?;
+    crate::kill_point::reached("reset-built-before-installed");
 
     // CONTRACT: UPGRADE_CLEANUP_REQUIRES_VALIDATED_STATE
     // The reset removes the previous release's state file, as asked, once the
@@ -262,6 +421,7 @@ pub(crate) async fn reset(
     // file's, so the companions go first.
     remove_sqlite_files(&location.legacy).await?;
     remove_companions(&location.current).await?;
+    crate::kill_point::reached("reset-previous-removed");
     tokio::fs::rename(&building, &location.current)
         .await
         .with_context(|| {
@@ -278,36 +438,23 @@ pub(crate) async fn reset(
 pub(crate) const PREVIOUS_NEEDS_DIRECTORY: &str = "Set [download].directory in the config file \
      so kei can keep the previous release's list of saved files. The state was not changed.";
 
-/// Record the bytes of a publication kei finished but did not record, as
-/// the metadata pass would: a copy whose file holds its receipt's bytes
-/// takes them as its recorded bytes. Any other copy keeps its record. A
-/// metadata rewrite's temporary file is settled as the metadata pass
-/// would, since the new state does not carry its receipt.
+/// Settle each replacement a stop interrupted, as a sync would. An old
+/// version moved aside goes back when nothing took its place, so the copy is
+/// carried over instead of forgotten. A copy whose file holds its receipt's
+/// bytes takes them as its recorded bytes; any other copy keeps its record.
+///
+/// A metadata rewrite's temporary file is left alone: the new state does not
+/// carry its receipt, so the file stays beside the photo.
 async fn settle_receipts(state: &State, directory: &Path) -> anyhow::Result<()> {
-    for (id, path, receipt, recorded) in state.temp_receipts().await? {
-        // The reset state does not carry these receipts, so a file this
-        // cannot settle stays unrecorded.
-        let left_behind = |error: Option<&anyhow::Error>| {
-            let temp = super::metadata::receipt_path(&receipt);
-            tracing::warn!(path = %path, temp = ?temp, error = ?error.map(|error| format!("{error:#}")), "Could not clean up a temporary metadata file before the reset; it stays on disk and is safe to delete while kei is not running");
-        };
+    for (id, path, receipt, recorded) in state.receipts().await? {
         let copy = directory.join(&path);
         if let Err(error) =
             crate::download::core_io::recover_replacement(directory, &copy, recorded.as_deref())
                 .await
         {
-            left_behind(Some(&error));
-            continue;
+            tracing::warn!(path = %path, error = %format!("{error:#}"), "kei was stopped while replacing this file, and could not check it before the reset. If the file is missing, its previous version may be beside it, in a hidden file whose name starts with .kei-moved-aside-");
         }
-        match super::metadata::settle_temp(state, directory, &copy, id, &path, &receipt).await {
-            Ok(super::metadata::Settled::Done) => {}
-            Ok(super::metadata::Settled::Waiting) => left_behind(None),
-            Err(error) => left_behind(Some(&error)),
-        }
-    }
-    for (id, path, receipt) in state.receipts().await? {
-        if let Ok(Some((_, sha256))) =
-            crate::download::core_io::hash_file(&directory.join(&path)).await
+        if let Ok(Some((_, sha256))) = crate::download::core_io::hash_file(&copy).await
             && sha256 == receipt
         {
             state.accept_pending(id).await?;
@@ -624,7 +771,8 @@ fn read_copies(
             continue;
         };
         // Kept either way: the planner takes over only a file with the
-        // recorded size, and verify reports the rest.
+        // recorded size, once [`settle_sizes`] corrected it, and verify
+        // reports the rest.
         match std::fs::symlink_metadata(&absolute) {
             Ok(meta) if meta.is_file() && meta.len() == copy.size => {}
             _ => report.changed_on_disk += 1,
@@ -695,7 +843,7 @@ fn legacy_copy_sha256(path: &Path) -> Option<String> {
     if !meta.is_file() {
         return None;
     }
-    let mut file = std::fs::File::open(path).ok()?;
+    let mut file = crate::fs_util::open_regular_for_reading(path).ok()?;
     let mut hasher = sha2::Sha256::new();
     std::io::copy(&mut file, &mut hasher).ok()?;
     Some(format!("{:x}", hasher.finalize()))

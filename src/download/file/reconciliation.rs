@@ -5,33 +5,17 @@ use std::path::Path;
 use anyhow::Context;
 
 use super::fingerprint::{ExistingFileFingerprint, fingerprint_open_file_snapshot_blocking};
-use crate::fs_util::{ConfinedPath, ConfinedRoot, FileIdentity, file_identity};
+use crate::fs_util::{ConfinedPath, FileIdentity, file_identity};
 
-/// What [`remove_recorded_temp_blocking`] found at a recorded path.
+/// What [`remove_checked`] found at a path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RecordedTemp {
-    /// It was the file kei recorded; it is removed and its folder synced.
+    /// It was the file to remove; it is gone and its folder synced.
     Removed,
     /// Nothing is there.
     Missing,
     /// Something else is there, and it is left as it is.
     Kept(&'static str),
-}
-
-// CONTRACT: TEMP_FILE_DELETE_REQUIRES_DURABLE_OWNERSHIP
-// A temporary file a stopped run left is removed only while it is the exact
-// file kei recorded (its inode, or its file id on Windows where the
-// filesystem gives one) and still holds the bytes kei wrote; its folder is
-// synced afterwards. Links, folders and any other file stay. Only the file
-// number is compared, not the device or volume number, which can change when
-// a network or removable volume is mounted again; the bytes must still match.
-pub(crate) fn remove_recorded_temp_blocking(
-    root: &Path,
-    path: &Path,
-    expected: ExistingFileFingerprint,
-    expected_identity: Option<FileIdentity>,
-) -> anyhow::Result<RecordedTemp> {
-    remove_checked(root, path, |actual| *actual == expected, expected_identity)
 }
 
 // CONTRACT: TEMP_FILE_DELETE_REQUIRES_DURABLE_OWNERSHIP
@@ -74,14 +58,14 @@ pub(crate) fn remove_displaced_copies_blocking(
 /// the one whose bytes were checked, where the filesystem gives an id.
 /// `root` is the download folder `path` is below: no folder between them
 /// is followed when it is a link.
-pub(super) fn remove_checked(
+pub(in crate::download) fn remove_checked(
     root: &Path,
     path: &Path,
     accept: impl FnOnce(&ExistingFileFingerprint) -> bool,
     expected_identity: Option<FileIdentity>,
 ) -> anyhow::Result<RecordedTemp> {
     // CONTRACT: PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER
-    let confined = match ConfinedPath::open(root, path, ConfinedRoot::Trusted) {
+    let confined = match ConfinedPath::open(root, path) {
         Ok(confined) => confined,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(RecordedTemp::Missing);
@@ -102,9 +86,7 @@ pub(super) fn remove_checked(
         Err(error) => return Err(error.into()),
     };
     let identity = file_identity(&file).ok();
-    if let Some(expected_identity) = expected_identity
-        && !identity.is_some_and(|identity| identity.same_file_number(expected_identity))
-    {
+    if expected_identity.is_some() && identity != expected_identity {
         return Ok(RecordedTemp::Kept("it is a different file"));
     }
     let actual = fingerprint_open_file_snapshot_blocking(&mut file, path)?.fingerprint;
@@ -135,16 +117,24 @@ pub(super) fn remove_checked(
 
 #[cfg(test)]
 mod tests {
-    use super::{RecordedTemp, remove_displaced_copies_blocking, remove_recorded_temp_blocking};
-    use crate::download::file::ExistingFileFingerprint;
+    use super::{RecordedTemp, remove_checked, remove_displaced_copies_blocking};
     use crate::fs_util::file_identity;
     use sha2::{Digest, Sha256};
 
-    fn fingerprint(bytes: &[u8]) -> ExistingFileFingerprint {
-        ExistingFileFingerprint {
-            size: bytes.len() as u64,
-            sha256: Sha256::digest(bytes).into(),
-        }
+    /// Remove the file at `path` while it is `identity` and holds `bytes`.
+    fn remove(
+        root: &std::path::Path,
+        path: &std::path::Path,
+        bytes: &[u8],
+        identity: crate::fs_util::FileIdentity,
+    ) -> anyhow::Result<RecordedTemp> {
+        let expected: [u8; 32] = Sha256::digest(bytes).into();
+        remove_checked(
+            root,
+            path,
+            |actual| actual.sha256 == expected,
+            Some(identity),
+        )
     }
 
     fn identity(path: &std::path::Path) -> crate::fs_util::FileIdentity {
@@ -154,20 +144,14 @@ mod tests {
     #[test]
     fn contract_temp_file_delete_requires_durable_ownership_removes_only_the_recorded_file() {
         let dir = tempfile::tempdir().unwrap();
-        let temp = dir.path().join(".kei-metadata-1-0.kei-tmp");
+        let temp = dir.path().join("kei-metadata-1-0.kei-tmp");
         std::fs::write(&temp, b"prepared").unwrap();
         let recorded = identity(&temp);
 
         // The recorded file with changed bytes is kept.
         std::fs::write(&temp, b"prepared and edited").unwrap();
         assert_eq!(
-            remove_recorded_temp_blocking(
-                temp.parent().unwrap(),
-                &temp,
-                fingerprint(b"prepared"),
-                Some(recorded)
-            )
-            .unwrap(),
+            remove(dir.path(), &temp, b"prepared", recorded).unwrap(),
             RecordedTemp::Kept("its bytes changed")
         );
         assert_eq!(std::fs::read(&temp).unwrap(), b"prepared and edited");
@@ -178,13 +162,7 @@ mod tests {
         std::fs::rename(&other, &temp).unwrap();
         assert_ne!(identity(&temp), recorded);
         assert_eq!(
-            remove_recorded_temp_blocking(
-                temp.parent().unwrap(),
-                &temp,
-                fingerprint(b"prepared"),
-                Some(recorded)
-            )
-            .unwrap(),
+            remove(dir.path(), &temp, b"prepared", recorded).unwrap(),
             RecordedTemp::Kept("it is a different file")
         );
         assert_eq!(std::fs::read(&temp).unwrap(), b"prepared");
@@ -192,48 +170,14 @@ mod tests {
         // The recorded file with its bytes is removed, once.
         let recorded = identity(&temp);
         assert_eq!(
-            remove_recorded_temp_blocking(
-                temp.parent().unwrap(),
-                &temp,
-                fingerprint(b"prepared"),
-                Some(recorded)
-            )
-            .unwrap(),
+            remove(dir.path(), &temp, b"prepared", recorded).unwrap(),
             RecordedTemp::Removed
         );
         assert!(!temp.exists());
         assert_eq!(
-            remove_recorded_temp_blocking(
-                temp.parent().unwrap(),
-                &temp,
-                fingerprint(b"prepared"),
-                Some(recorded)
-            )
-            .unwrap(),
+            remove(dir.path(), &temp, b"prepared", recorded).unwrap(),
             RecordedTemp::Missing
         );
-    }
-
-    /// A volume mounted again can report another device number for the same
-    /// file; the file number and bytes still identify it.
-    #[test]
-    fn contract_temp_file_delete_requires_durable_ownership_survives_a_new_device_number() {
-        let dir = tempfile::tempdir().unwrap();
-        let temp = dir.path().join(".kei-metadata-1-0.kei-tmp");
-        std::fs::write(&temp, b"prepared").unwrap();
-        let recorded = identity(&temp).remounted();
-        assert_ne!(recorded, identity(&temp));
-        assert_eq!(
-            remove_recorded_temp_blocking(
-                temp.parent().unwrap(),
-                &temp,
-                fingerprint(b"prepared"),
-                Some(recorded)
-            )
-            .unwrap(),
-            RecordedTemp::Removed
-        );
-        assert!(!temp.exists());
     }
 
     #[cfg(unix)]
@@ -242,20 +186,42 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("photo.jpg");
         std::fs::write(&target, b"prepared").unwrap();
-        let temp = dir.path().join(".kei-metadata-1-0.kei-tmp");
+        let temp = dir.path().join("kei-metadata-1-0.kei-tmp");
         std::os::unix::fs::symlink(&target, &temp).unwrap();
         assert_eq!(
-            remove_recorded_temp_blocking(
-                temp.parent().unwrap(),
-                &temp,
-                fingerprint(b"prepared"),
-                Some(identity(&target))
-            )
-            .unwrap(),
+            remove(dir.path(), &temp, b"prepared", identity(&target)).unwrap(),
             RecordedTemp::Kept("it is not a file (it may be a folder or a link)")
         );
         assert!(std::fs::symlink_metadata(&temp).is_ok());
         assert_eq!(std::fs::read(&target).unwrap(), b"prepared");
+    }
+
+    /// A temporary file is removed only from the download folder: not
+    /// through a linked folder inside it (a symlink, or a junction on
+    /// Windows), even when the file there is the one kei recorded.
+    #[test]
+    fn contract_publish_stays_below_download_folder_temp_files_are_never_removed_through_a_link() {
+        let base = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let photos = base.path().join("photos");
+        std::fs::create_dir(&photos).unwrap();
+        crate::test_helpers::link_folder(outside.path(), &photos.join("Trip"));
+        let target = outside.path().join("kei-metadata-1-0.kei-tmp");
+        std::fs::write(&target, b"prepared").unwrap();
+        let temp = photos.join("Trip/kei-metadata-1-0.kei-tmp");
+
+        assert!(remove(&photos, &temp, b"prepared", identity(&target)).is_err());
+        let recorded: [u8; 32] = Sha256::digest(b"prepared").into();
+        let copy = photos.join("Trip/IMG_0001.JPG");
+        let displaced =
+            crate::download::file::staging::staging_path(&copy, b"v2", ".kei-part").unwrap();
+        std::fs::write(&displaced, b"prepared").unwrap();
+        assert_eq!(
+            remove_displaced_copies_blocking(&photos, &copy, ".kei-part", recorded).unwrap(),
+            0
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), b"prepared");
+        assert_eq!(std::fs::read(&displaced).unwrap(), b"prepared");
     }
 
     /// Only staging files of this copy that hold the recorded old bytes go:

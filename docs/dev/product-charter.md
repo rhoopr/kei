@@ -1,16 +1,16 @@
 # kei product charter
 
-kei is a reliability-first local backup engine for cloud-hosted photos and
-videos.
+kei backs up iCloud Photos libraries to storage the user controls. Reliability
+comes first.
 
-Today kei backs up iCloud Photos. The product direction is broader: source
-media from cloud services, keep a useful local catalog, and write files or
+iCloud Photos is the only service kei supports today. The long-term direction
+is broader: other cloud photo services, a useful local catalog, and files or
 exports that users can trust.
 
 ## Product promise
 
-kei copies photo and video libraries into storage the user controls, with safe
-file writes, resumable sync, and enough state to explain what happened.
+kei copies the photos and videos in iCloud to local files, with safe file writes,
+resumable sync, and enough state to explain what happened.
 
 The default product promise is local backup, not photo management. kei should
 make a local archive safer and easier to operate before it grows into
@@ -65,9 +65,9 @@ Users should be able to answer practical questions without reading logs:
 - What should I send when I need help?
 
 This points first to hardening existing sync, recovery, status, reports, and
-retry behavior. Support tools such as manifest export or a redacted diagnostic
-bundle should come only when they help prove or debug reliability. Catalog query,
-provider expansion, destination work, UI, and deletion workflows are later.
+retry behavior. `kei manifest` and `kei support-export` exist to help prove and
+debug that reliability, and new support tools should meet the same test. Catalog
+query, provider expansion, destination work, UI, and deletion workflows are later.
 
 ## Non-goals
 

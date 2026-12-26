@@ -1,6 +1,6 @@
+use crate::config;
 use crate::startup::watch::{refresh_metadata_forces_one_shot, validate_capture_timestamp_repair};
 use crate::startup::{SERVICE_MODE_DEFAULT_WATCH_INTERVAL, service_mode_default_interval};
-use crate::{config, download};
 
 #[test]
 fn service_mode_default_locked_at_one_day() {
@@ -58,17 +58,14 @@ fn refresh_metadata_rejected_with_narrowing_filter() {
 
 #[test]
 fn capture_timestamp_repair_requires_embedded_datetime_output() {
-    let repair = download::CaptureTimestampRepair::ReplaceWithCaptureLocal;
-    let err =
-        validate_capture_timestamp_repair(repair, &config::MetadataConfig::default()).unwrap_err();
+    let off = config::MetadataConfig::default();
+    validate_capture_timestamp_repair(false, &off).unwrap();
+    let err = validate_capture_timestamp_repair(true, &off).unwrap_err();
     assert!(err.to_string().contains("capture-date"), "{err}");
 
     let metadata = config::MetadataConfig {
         embed: config::MetadataFields::CAPTURE_DATE,
         ..config::MetadataConfig::default()
     };
-    assert_eq!(
-        validate_capture_timestamp_repair(repair, &metadata).unwrap(),
-        repair
-    );
+    validate_capture_timestamp_repair(true, &metadata).unwrap();
 }

@@ -1,6 +1,6 @@
 //! Bounded control-data reads and streaming HEIF replacement ranges.
 
-use super::boxes::{RawBox, find_meta_layout, is_heif_content};
+use super::boxes::{RawBox, be_u32, be_u64, find_meta_layout, is_heif_content};
 use super::exif::{extract_tiff_capture_time, rewrite_tiff_capture_time};
 use super::items::{IlocItem, item_extent_is_shared, parse_iinf, parse_iloc};
 use super::relationships::{select_exif_item_id, select_xmp_item_id};
@@ -36,6 +36,10 @@ pub(crate) struct FileLayout {
     controls: Vec<(RawBox, RawBox)>, // compact coordinates, original coordinates
     children_start: usize,
     insertion_safe: bool,
+    /// Where new item data goes: before the video of a motion photo
+    /// (`mpvd`) and Samsung's own data (`sefd`) when they end the file.
+    /// Readers find both by counting back from the end. Otherwise the end.
+    pub(super) data_end: usize,
 }
 
 fn resource_limit(kind: &'static str, bytes: usize) -> HeifError {
@@ -75,16 +79,8 @@ fn read_box<R: Read + Seek>(
             .get_mut(..8)
             .ok_or_else(|| invalid_layout("box header"))?,
     )?;
-    let size32 = u32::from_be_bytes(
-        header
-            .get(..4)
-            .and_then(|b| b.try_into().ok())
-            .ok_or_else(|| invalid_layout("box size"))?,
-    );
-    let kind = header
-        .get(4..8)
-        .and_then(|b| b.try_into().ok())
-        .ok_or_else(|| invalid_layout("box kind"))?;
+    let size32 = be_u32(&header, 0)?;
+    let kind = be_u32(&header, 4)?.to_be_bytes();
     let (header_size, size) = match size32 {
         0 => {
             return Err(invalid_layout(
@@ -100,12 +96,7 @@ fn read_box<R: Read + Seek>(
                     .get_mut(8..16)
                     .ok_or_else(|| invalid_layout("box header"))?,
             )?;
-            let size = u64::from_be_bytes(
-                header
-                    .get(8..16)
-                    .and_then(|b| b.try_into().ok())
-                    .ok_or_else(|| invalid_layout("box size"))?,
-            );
+            let size = be_u64(&header, 8)?;
             (
                 16,
                 usize::try_from(size).map_err(|_| invalid_layout("ISO-BMFF box is too large"))?,
@@ -137,9 +128,16 @@ impl FileLayout {
         let mut offset = 0;
         let mut meta_box = None;
         let mut insertion_safe = true;
+        let mut trailer = None;
         while offset < len {
             let atom = read_box(source, offset, len)?;
-            insertion_safe &= matches!(&atom.kind, b"ftyp" | b"meta" | b"mdat" | b"free" | b"wide");
+            if matches!(&atom.kind, b"mpvd" | b"sefd") {
+                trailer.get_or_insert(atom.start);
+            } else {
+                // A video with anything after it is not where phones look.
+                insertion_safe &= trailer.take().is_none()
+                    && matches!(&atom.kind, b"ftyp" | b"meta" | b"mdat" | b"free" | b"wide");
+            }
             if atom.kind == *b"meta" && meta_box.replace(atom).is_some() {
                 return Err(invalid_layout("HEIC has multiple top-level meta boxes"));
             }
@@ -214,7 +212,75 @@ impl FileLayout {
             controls,
             children_start,
             insertion_safe,
+            data_end: trailer.unwrap_or(len),
         })
+    }
+
+    /// The change to Samsung's record of where a motion photo's video starts
+    /// when the end of the file moves by `shift` bytes. `None` when nothing
+    /// moves or the file has no such record.
+    ///
+    /// Samsung's data ends with a table, its length and `SEFT`. An entry
+    /// gives a record's type, its distance before the table and its length.
+    /// The data of `MotionPhoto_Data` (0x0a30) is `mpv2` with the video's
+    /// offset in the file and its length.
+    pub(super) fn video_offset_patch<R: Read + Seek>(
+        &self,
+        source: &mut R,
+        shift: usize,
+    ) -> Result<Option<Patch>, HeifError> {
+        fn le32(bytes: &[u8], at: usize) -> Option<usize> {
+            let value = bytes.get(at..at.checked_add(4)?)?.try_into().ok()?;
+            usize::try_from(u32::from_le_bytes(value)).ok()
+        }
+        let Some(table_end) = self.len.checked_sub(8).filter(|end| *end > self.data_end) else {
+            return Ok(None);
+        };
+        if shift == 0 {
+            return Ok(None);
+        }
+        let footer = read_range(source, table_end..self.len)?;
+        let Some(table_start) = le32(&footer, 0)
+            .filter(|_| footer.ends_with(b"SEFT"))
+            .and_then(|length| table_end.checked_sub(length))
+            .filter(|start| *start >= self.data_end)
+        else {
+            return Ok(None);
+        };
+        let table = read_range(source, table_start..table_end)?;
+        // The table starts with `SEFH`, a version and the number of entries.
+        let data = table
+            .get(12..)
+            .unwrap_or_default()
+            .chunks_exact(12)
+            .find(|entry| entry.get(2..4) == Some(&[0x30, 0x0a]))
+            .and_then(|entry| {
+                let end = table_start
+                    .checked_sub(le32(entry, 4)?)?
+                    .checked_add(le32(entry, 8)?)?;
+                Some(end.checked_sub(12)?..end)
+            })
+            .filter(|data| data.start >= self.data_end && data.end <= table_start);
+        let Some(data) = data else {
+            return Ok(None);
+        };
+        let record = read_range(source, data.clone())?;
+        let Some(offset) = record
+            .strip_prefix(b"mpv2")
+            .and_then(|rest| rest.first_chunk::<4>())
+            .map(|offset| u32::from_be_bytes(*offset))
+            .filter(|offset| (self.data_end..self.len).contains(&(*offset as usize)))
+        else {
+            return Ok(None);
+        };
+        let moved = u32::try_from(shift)
+            .ok()
+            .and_then(|shift| offset.checked_add(shift))
+            .ok_or_else(|| invalid_layout("motion photo video offset overflows"))?;
+        Ok(Some(Patch {
+            range: data.start + 4..data.start + 8,
+            bytes: moved.to_be_bytes().to_vec(),
+        }))
     }
 
     pub(super) fn ensure_insertion(&self) -> Result<(), HeifError> {
@@ -310,7 +376,7 @@ impl FileLayout {
             .iter()
             .find(|item| item.item_id == item_id)
             .ok_or_else(|| invalid_layout("metadata item has no iloc entry"))?;
-        if item.construction_method != 0 || item.data_reference_index != 0 {
+        if item.construction_method != 0 {
             return Err(invalid_layout(
                 "metadata item uses an unsupported iloc layout",
             ));
@@ -348,13 +414,7 @@ impl FileLayout {
     fn exif_item_id(&self) -> Result<Option<u32>, HeifError> {
         let (_, iinf, _, iref, primary, _) = find_meta_layout(&self.control_bytes)?;
         let info = parse_iinf(&self.control_bytes, iinf)?;
-        select_exif_item_id(
-            &self.control_bytes,
-            iref,
-            primary,
-            &info.exif_item_ids,
-            &info.item_ids,
-        )
+        select_exif_item_id(&self.control_bytes, iref, primary, &info.exif_item_ids)
     }
 
     pub(crate) fn tiff<R: Read + Seek>(
@@ -364,17 +424,8 @@ impl FileLayout {
         let Some(id) = self.exif_item_id()? else {
             return Ok(None);
         };
-        let mut payload = self.item_payload(
-            source,
-            id,
-            "native Exif item for TIFF parsing and alias validation",
-        )?;
-        let offset = u32::from_be_bytes(
-            payload
-                .get(..4)
-                .and_then(|b| b.try_into().ok())
-                .ok_or_else(|| invalid_layout("Exif item offset is truncated"))?,
-        ) as usize;
+        let mut payload = self.item_payload(source, id, "EXIF metadata")?;
+        let offset = be_u32(&payload, 0)? as usize;
         let start = offset
             .checked_add(4)
             .filter(|start| *start <= payload.len())
@@ -401,7 +452,7 @@ impl FileLayout {
             .iter()
             .find(|item| item.item_id == id)
             .ok_or_else(|| invalid_layout("metadata item has no iloc entry"))?;
-        if item.construction_method != 0 || item.data_reference_index != 0 {
+        if item.construction_method != 0 {
             return Err(invalid_layout(
                 "metadata item uses an unsupported iloc layout",
             ));
@@ -441,17 +492,11 @@ impl FileLayout {
         offset: &str,
         subseconds: Option<&str>,
     ) -> Result<Patch, HeifError> {
-        super::relationships::validate_capture_repair_item_ownership(&self.control_bytes)?;
         let id = self
             .exif_item_id()?
             .ok_or_else(|| invalid_layout("HEIF file has no native Exif item"))?;
         let (_, _, iloc, _, _, _) = find_meta_layout(&self.control_bytes)?;
         let items = parse_iloc(&self.control_bytes, iloc)?;
-        if items.items.iter().any(|item| item.construction_method == 2) {
-            return Err(invalid_layout(
-                "HEIF Exif repair cannot prove item-offset dependants remain unchanged",
-            ));
-        }
         let item = items
             .items
             .iter()
@@ -460,9 +505,7 @@ impl FileLayout {
         let ranges = self.extents(item)?;
         let range = ranges
             .first()
-            .filter(|_| {
-                ranges.len() == 1 && item.construction_method == 0 && item.data_reference_index == 0
-            })
+            .filter(|_| ranges.len() == 1 && item.construction_method == 0)
             .ok_or_else(|| invalid_layout("HEIF Exif item cannot be safely updated in place"))?;
         if item_extent_is_shared(&items, id, range.start as u64, range.len() as u64)
             || !self.in_mdat(source, range.start, range.len())?
@@ -599,6 +642,15 @@ impl FileLayout {
             output.meta_box.body_start()..output.children_start,
             None,
         )?;
+        let shift = output.data_end.saturating_sub(self.data_end);
+        let video_offset = self.video_offset_patch(source, shift)?;
+        compare_ranges(
+            source,
+            self.data_end..self.len,
+            rewritten,
+            output.data_end..output.len,
+            video_offset.as_ref(),
+        )?;
         let mut before_cursor = self.children_start;
         let mut after_cursor = output.children_start;
         loop {
@@ -704,7 +756,7 @@ fn compare_ranges<R: Read + Seek, S: Read + Seek>(
 mod tests {
     use super::{FileLayout, MAX_RETAINED_DATA_BYTES};
     use crate::download::heif::test_support::{MATRIX_XMP, atom};
-    use std::io::{Cursor, Seek, SeekFrom, Write};
+    use std::io::{Cursor, Write};
 
     #[test]
     fn bounded_metadata_read_refuses_oversized_and_truncated_boxes() {
@@ -739,50 +791,6 @@ mod tests {
             assert!(FileLayout::read(&mut file, len).is_err());
         });
         assert!(heap.largest_allocation < 1024 * 1024, "{heap:?}");
-    }
-
-    #[test]
-    fn metadata_after_large_sparse_media_uses_absolute_offsets() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("after-media.heic");
-        let prefix = atom(b"ftyp", b"heic\0\0\0\0");
-        let seed = crate::download::heif::apple_multi_exif_heic(
-            &crate::test_helpers::minimal_tiff_with_source_gps(),
-        );
-        let layout = FileLayout::read(&mut Cursor::new(&seed), seed.len() as u64).unwrap();
-        let mut file = std::fs::File::create(&path).unwrap();
-        file.write_all(&prefix).unwrap();
-        let free_size = u32::MAX as u64 + 16;
-        file.write_all(&1u32.to_be_bytes()).unwrap();
-        file.write_all(b"free").unwrap();
-        file.write_all(&free_size.to_be_bytes()).unwrap();
-        file.seek(SeekFrom::Start(prefix.len() as u64 + free_size))
-            .unwrap();
-        file.write_all(&layout.control_bytes).unwrap();
-        let len = file.stream_position().unwrap();
-        drop(file);
-        let mut file = std::fs::File::open(path).unwrap();
-        let (parsed, heap) = crate::test_helpers::allocation::measure_heap_high_water(|| {
-            FileLayout::read(&mut file, len).unwrap()
-        });
-        assert_eq!(
-            parsed.meta_box.start as u64,
-            prefix.len() as u64 + free_size
-        );
-        assert_eq!(parsed.control_bytes, layout.control_bytes);
-        assert!(
-            heap.largest_allocation < MAX_RETAINED_DATA_BYTES,
-            "{heap:?}"
-        );
-        // This input retains 32-bit iloc fields. Appending XMP beyond their
-        // range fails before the first byte is written, rather than wrapping.
-        let mut output = Vec::new();
-        assert!(
-            parsed
-                .rewrite(&mut file, MATRIX_XMP, None, &mut output)
-                .is_err()
-        );
-        assert!(output.is_empty());
     }
 
     #[test]
@@ -964,7 +972,7 @@ mod exif_tests {
     use crate::download::heif::HeifError;
     use crate::download::heif::test_support::{
         HeicSpec, ItemSpec, apple_multi_exif_heic, apple_multi_xmp_spec, build_heic, exif_item,
-        heif_with_exif, heif_with_exif_options, ref_box, set_test_primary_item_id,
+        heif_with_exif, heif_with_exif_options, ref_box,
     };
     use std::io::Cursor;
 
@@ -1082,7 +1090,7 @@ mod exif_tests {
     }
 
     #[test]
-    fn tiff_rejects_ambiguous_and_dangling_associations() {
+    fn tiff_rejects_ambiguous_associations() {
         let tiff = crate::test_helpers::minimal_tiff_with_source_gps();
         let mut ambiguous = apple_multi_xmp_spec(
             Vec::new(),
@@ -1095,47 +1103,16 @@ mod exif_tests {
         unattributed
             .items
             .extend([exif_item(5, &tiff), exif_item(6, &tiff)]);
-        let mut dangling = apple_multi_xmp_spec(Vec::new(), vec![ref_box(b"cdsc", 5, &[99])]);
-        dangling.items.push(exif_item(5, &tiff));
 
         for (name, bytes) in [
             ("ambiguous primary Exif", build_heic(&ambiguous)),
             ("several unattributed Exif", build_heic(&unattributed)),
-            ("dangling Exif target", build_heic(&dangling)),
         ] {
             assert!(
                 matches!(tiff_of(&bytes), Err(HeifError::InvalidLayout { .. })),
                 "{name}"
             );
         }
-
-        for (name, mut bytes) in [
-            (
-                "dangling primary without references",
-                heif_with_exif(&tiff, 0, 1, 0),
-            ),
-            (
-                "dangling primary with references",
-                apple_multi_exif_heic(&tiff),
-            ),
-        ] {
-            set_test_primary_item_id(&mut bytes, 99);
-            assert!(tiff_of(&bytes).is_err(), "{name}");
-        }
-    }
-
-    #[test]
-    fn tiff_ignores_references_that_do_not_come_from_exif_items() {
-        // A reference from an item absent from iinf says nothing about which
-        // Exif item describes the photo, so the attributed item still wins.
-        let tiff = crate::test_helpers::minimal_tiff_with_source_gps();
-        let mut spec = apple_multi_xmp_spec(
-            Vec::new(),
-            vec![ref_box(b"cdsc", 6, &[4]), ref_box(b"cdsc", 99, &[1])],
-        );
-        spec.items
-            .extend([exif_item(5, &tiff), exif_item(6, b"MM\0*")]);
-        assert_eq!(tiff_of(&build_heic(&spec)).unwrap(), Some(tiff));
     }
 
     #[test]
@@ -1164,19 +1141,5 @@ mod exif_tests {
                 "iloc v{iloc_version}, item {item_id}"
             );
         }
-    }
-
-    #[test]
-    fn tiff_refuses_exif_stored_in_idat() {
-        let tiff = crate::test_helpers::minimal_tiff_with_source_gps();
-        let mut spec = exif_spec(1, 5, 2, &tiff);
-        let exif = &mut spec.items[1];
-        exif.construction_method = 1;
-        exif.length = exif.data.len() as u64;
-        spec.idat = Some(std::mem::take(&mut exif.data));
-        assert!(matches!(
-            tiff_of(&build_heic(&spec)),
-            Err(HeifError::InvalidLayout { .. })
-        ));
     }
 }

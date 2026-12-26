@@ -1,28 +1,13 @@
-# Rust
-**/target/
-**/artifacts/
-**/corpus/
-
-# Git & GitHub
-.git/
-.github/
-.gitignore
-
-# Claude
-.claude/
-
-# Docs & scratch
-docs/
-.scratch/
-*.md
-!README.md
-
-# Docker
-.dockerignore
-
-# Credentials
-.env
-.test-cookies/
+# The image builds only from the files listed below, so tests, media
+# fixtures, docs, scripts, release archives and local credentials (.env,
+# .test-cookies/) never enter the build context. Add a path here when the
+# Dockerfile starts copying it.
+*
+!Cargo.toml
+!Cargo.lock
+!build.rs
+!src/
+!docker/
 
 # macOS Junk
-.DS_Store
+**/.DS_Store

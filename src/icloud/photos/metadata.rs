@@ -8,8 +8,7 @@
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-use crate::state::AssetMetadata;
-use crate::state::types::embedded_absence;
+use crate::photo_metadata::{AssetMetadata, embedded_absence};
 use crate::types::AssetVersionSize;
 
 use super::asset::f64_to_millis_datetime;
@@ -198,7 +197,7 @@ fn i64_field(fields: &Value, key: &str) -> Option<i64> {
 mod tests {
     #[test]
     fn explicit_field_absence_survives_roundtrip_without_treating_missing_as_removed() {
-        use crate::state::types::embedded_absence;
+        use crate::photo_metadata::embedded_absence;
         let unknown = super::extract(&serde_json::json!({}), &serde_json::json!({}));
         assert_eq!(super::explicit_metadata_absence(&unknown), 0);
         let invalid = super::extract(
@@ -263,7 +262,7 @@ mod tests {
     }
 
     #[test]
-    fn extract_hidden_and_deleted_flags() {
+    fn extract_deleted_flag_and_expunge_date() {
         let m = extract(
             &json!({}),
             &json!({
@@ -272,7 +271,10 @@ mod tests {
             }),
         );
         assert!(m.is_deleted);
-        assert!(m.deleted_at.is_some());
+        assert_eq!(
+            m.deleted_at.map(|at| at.to_string()).as_deref(),
+            Some("2023-11-14T22:13:20Z")
+        );
     }
 
     #[test]
@@ -289,20 +291,6 @@ mod tests {
         assert_eq!(m.latitude, Some(10.0));
         assert_eq!(m.longitude, Some(-20.0));
         assert_eq!(m.altitude, Some(5.0));
-    }
-
-    #[test]
-    fn extract_location_from_plain_fallback() {
-        let m = extract(
-            &json!({}),
-            &json!({
-                "locationLatitude": {"value": 1.0},
-                "locationLongitude": {"value": 2.0},
-            }),
-        );
-        assert_eq!(m.latitude, Some(1.0));
-        assert_eq!(m.longitude, Some(2.0));
-        assert_eq!(m.altitude, None);
     }
 
     #[test]
@@ -359,12 +347,6 @@ mod tests {
                 "containerId": {"value": "c1"},
             }),
         );
-        assert_eq!(m.provider_data, None);
-    }
-
-    #[test]
-    fn extract_provider_data_none_when_no_unmapped_fields() {
-        let m = extract(&json!({}), &json!({}));
         assert_eq!(m.provider_data, None);
     }
 }

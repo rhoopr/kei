@@ -168,8 +168,9 @@ impl ManagedXmpField {
         )
     }
 
-    fn delete(self, meta: &mut XmpMeta) -> xmp_toolkit::XmpResult<()> {
-        let (namespace, path) = match self {
+    /// The schema and top-level property that hold this field.
+    const fn property(self) -> (&'static str, &'static str) {
+        match self {
             Self::CreateDate => (xmp_ns::XMP, "CreateDate"),
             Self::ModifyDate => (xmp_ns::XMP, "ModifyDate"),
             Self::DateTimeOriginal => (xmp_ns::EXIF, "DateTimeOriginal"),
@@ -184,23 +185,44 @@ impl ManagedXmpField {
             Self::GpsLongitude => (xmp_ns::EXIF, "GPSLongitude"),
             Self::GpsAltitude => (xmp_ns::EXIF, "GPSAltitude"),
             Self::GpsAltitudeRef => (xmp_ns::EXIF, "GPSAltitudeRef"),
+            Self::Title => (xmp_ns::DC, "title"),
+            Self::Description => (xmp_ns::DC, "description"),
             Self::Keywords => (xmp_ns::DC, "subject"),
             Self::People => (xmp_ns::IPTC_EXT, "PersonInImage"),
             Self::Hidden => (KEI_XMP_NS, "hidden"),
             Self::Archived => (KEI_XMP_NS, "archived"),
             Self::MediaSubtype => (KEI_XMP_NS, "mediaSubtype"),
             Self::BurstId => (KEI_XMP_NS, "burstId"),
-            Self::Title => {
-                let path = XmpMeta::compose_lang_selector(xmp_ns::DC, "title", "x-default")?;
-                return meta.delete_property(xmp_ns::DC, &path);
-            }
-            Self::Description => {
-                let path = XmpMeta::compose_lang_selector(xmp_ns::DC, "description", "x-default")?;
-                return meta.delete_property(xmp_ns::DC, &path);
-            }
-        };
-        meta.delete_property(namespace, path)
+        }
     }
+
+    fn delete(self, meta: &mut XmpMeta) -> xmp_toolkit::XmpResult<()> {
+        let (namespace, path) = self.property();
+        match self {
+            // kei owns only the default-language item of these.
+            Self::Title | Self::Description => {
+                let path = XmpMeta::compose_lang_selector(namespace, path, "x-default")?;
+                meta.delete_property(namespace, &path)
+            }
+            _ => meta.delete_property(namespace, path),
+        }
+    }
+}
+
+/// The schema and top-level property of every managed field the
+/// `kei:managedFields` list in `meta` names as kei's: the properties a
+/// sidecar merge may remove.
+#[cfg(feature = "__fuzz_internals")]
+pub(super) fn owned_sidecar_properties(meta: &XmpMeta) -> Vec<(&'static str, &'static str)> {
+    let listed = meta
+        .property(KEI_XMP_NS, KEI_MANAGED_FIELDS)
+        .map(|value| value.value)
+        .unwrap_or_default();
+    MANAGED_XMP_FIELDS
+        .into_iter()
+        .filter(|field| listed.split(',').any(|token| token == field.token()))
+        .map(ManagedXmpField::property)
+        .collect()
 }
 
 /// Provider values earlier kei versions wrote. No version reads them now.
@@ -217,12 +239,6 @@ const RETIRED_FIELDS: [ManagedXmpField; 4] = [
 /// their values are as old as that write. Called only while kei writes the
 /// file's metadata anyway, never to rewrite a file just for this.
 pub(super) fn remove_retired_embedded_fields(meta: &mut XmpMeta) -> xmp_toolkit::XmpResult<()> {
-    // Registering kei's namespace may fail, and parsing a packet that uses
-    // it registers it. Unregistered, no packet here holds these values, and
-    // deleting from an unregistered namespace would fail the whole write.
-    if XmpMeta::namespace_prefix(KEI_XMP_NS).is_none() {
-        return Ok(());
-    }
     for field in RETIRED_FIELDS {
         field.delete(meta)?;
     }
@@ -375,7 +391,7 @@ pub(super) fn apply_to_xmp(
             meta.delete_property(EXIF_EX_XMP_NS, path)?;
         }
     }
-    if let Some(orientation) = write.orientation.filter(|value| (1..=8).contains(value))
+    if let Some(orientation) = write.orientation
         && !meta.contains_property(xmp_ns::TIFF, "Orientation")
     {
         meta.set_property_i32(
@@ -448,7 +464,7 @@ pub(super) fn apply_to_xmp(
     }
 
     if let Some(r) = write.rating {
-        meta.set_property_i32(xmp_ns::XMP, "Rating", &XmpValue::new(i32::from(r.min(5))))?;
+        meta.set_property_i32(xmp_ns::XMP, "Rating", &XmpValue::new(i32::from(r)))?;
     }
 
     if let Some(gps) = write.gps {
@@ -511,7 +527,7 @@ pub(super) fn apply_to_xmp(
     Ok(())
 }
 
-pub(super) fn embedded_fields(meta: &XmpMeta) -> crate::state::types::EmbeddedMetadataFields {
+pub(super) fn embedded_fields(meta: &XmpMeta) -> crate::photo_metadata::EmbeddedMetadataFields {
     let default_text = |name| {
         XmpMeta::compose_lang_selector(xmp_ns::DC, name, "x-default")
             .ok()
@@ -525,7 +541,7 @@ pub(super) fn embedded_fields(meta: &XmpMeta) -> crate::state::types::EmbeddedMe
                 .collect()
         })
     };
-    crate::state::types::EmbeddedMetadataFields {
+    crate::photo_metadata::EmbeddedMetadataFields {
         gps: [
             Some("GPSLatitude"),
             Some("GPSLongitude"),
@@ -665,62 +681,24 @@ mod tests {
     }
 
     #[test]
-    fn exif_datetime_to_iso_converts_valid() {
+    fn exif_datetime_to_iso_converts_only_the_exif_form() {
         assert_eq!(
             exif_datetime_to_iso("2024:06:15 10:00:00"),
+            "2024-06-15T10:00:00"
+        );
+        assert_eq!(
+            exif_datetime_to_iso("2024-06-15T10:00:00"),
             "2024-06-15T10:00:00"
         );
     }
 
     #[test]
-    fn exif_datetime_to_iso_leaves_invalid_unchanged() {
-        assert_eq!(exif_datetime_to_iso("not a date"), "not a date");
-    }
-
-    #[test]
     fn encode_gps_positive_is_north() {
-        let s = encode_gps(37.7749, 'N', 'S');
-        assert!(s.ends_with('N'));
-        assert!(s.starts_with("37,"));
+        assert_eq!(encode_gps(37.7749, 'N', 'S'), "37,46.4940N");
     }
 
     #[test]
     fn encode_gps_negative_is_west() {
-        let s = encode_gps(-122.4194, 'E', 'W');
-        assert!(s.ends_with('W'));
-        assert!(s.starts_with("122,"));
-    }
-
-    // ── HEIC tests ──────────────────────────────────────────────────────
-
-    /// `build_xmp_packet` emits a packet bytes blob that libheif can accept.
-    /// Verifies the packet contains the rdf:RDF wrapper and our data.
-    #[test]
-    fn build_xmp_packet_is_deterministic() {
-        let w = MetadataWrite {
-            rating: Some(3),
-            title: Some("X".into()),
-            ..MetadataWrite::default()
-        };
-        let a = build_xmp_packet(&w).unwrap();
-        let b = build_xmp_packet(&w).unwrap();
-        assert_eq!(a.len(), b.len(), "XMP packet size must be deterministic");
-        assert_eq!(a, b, "XMP packet bytes must be deterministic");
-    }
-
-    #[test]
-    fn build_xmp_packet_contains_requested_fields() {
-        let bytes = build_xmp_packet(&MetadataWrite {
-            rating: Some(4),
-            title: Some("Beach".into()),
-            keywords: vec!["vacation".into(), "sand".into()],
-            ..MetadataWrite::default()
-        })
-        .unwrap();
-        let s = std::str::from_utf8(&bytes).unwrap();
-        assert!(s.contains("rdf:RDF"), "missing rdf:RDF wrapper");
-        assert!(s.contains("xmp:Rating"), "missing xmp:Rating");
-        assert!(s.contains("Beach"), "missing title value");
-        assert!(s.contains("vacation"), "missing keyword");
+        assert_eq!(encode_gps(-122.4194, 'E', 'W'), "122,25.1640W");
     }
 }

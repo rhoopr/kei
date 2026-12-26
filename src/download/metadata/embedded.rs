@@ -145,15 +145,13 @@ fn sniff_regular_heif(path: &Path) -> Result<bool> {
 #[allow(clippy::unused_result_ok, reason = "test cleanup is best-effort")]
 mod tests {
     #[cfg(feature = "xmp")]
-    use super::super::test_support::{
-        apply_metadata_with_default_suffix, fresh_heic, fresh_jpeg, test_tmp_dir,
-    };
+    use super::super::test_support::{apply_metadata_with_default_suffix, fresh_heic, fresh_jpeg};
     use super::super::values::MetadataWrite;
     use crate::download::metadata::test_support::current_fingerprint;
     use std::fs;
 
-    /// #1048: the identity a prepared rewrite records for its temporary
-    /// file is the file at the reserved path holding the bytes publication
+    /// The identity a prepared rewrite is checked against before it is
+    /// published is the file at the reserved path holding the bytes publication
     /// installs, also when the XMP Toolkit replaced the file kei created.
     #[test]
     fn prepared_temp_identity_names_the_file_holding_the_output() {
@@ -163,16 +161,17 @@ mod tests {
             fresh_heic(dir.path(), "IMG_0002.HEIC"),
         ] {
             let temp = dir.path().join(format!(
-                ".kei-metadata-1-{}.kei-tmp",
+                "kei-metadata-1-{}.kei-tmp",
                 media.file_name().unwrap().to_string_lossy()
             ));
+            let reserved = crate::fs_util::ConfinedPath::open(dir.path(), &temp).unwrap();
             let prepared = super::prepare_metadata_with_expected_fingerprint(
                 &media,
                 &MetadataWrite {
                     rating: Some(4),
                     ..Default::default()
                 },
-                super::EmbedTemp::Reserved(&temp),
+                super::EmbedTemp::Reserved(&reserved),
                 current_fingerprint(&media),
             )
             .unwrap();
@@ -195,6 +194,37 @@ mod tests {
                 }
             );
         }
+    }
+
+    /// A download folder given as a relative path leaves the media path
+    /// relative, while the reserved temporary file's path is absolute; the
+    /// two are still found to share a folder and the rewrite is prepared.
+    #[test]
+    fn a_reserved_temp_is_beside_media_named_by_a_relative_path() {
+        let dir = tempfile::Builder::new().tempdir_in(".").unwrap();
+        let cwd = std::env::current_dir().unwrap();
+        let relative = dir.path().strip_prefix(&cwd).unwrap_or(dir.path());
+        assert!(relative.is_relative(), "{}", relative.display());
+        let media = relative.join(fresh_jpeg(dir.path(), "IMG_0001.JPG").file_name().unwrap());
+        let reserved = crate::fs_util::ConfinedPath::open(
+            relative,
+            &relative.join("kei-metadata-1-1.kei-tmp"),
+        )
+        .unwrap();
+        assert!(reserved.path().is_absolute());
+
+        let prepared = super::prepare_metadata_with_expected_fingerprint(
+            &media,
+            &MetadataWrite {
+                rating: Some(4),
+                ..Default::default()
+            },
+            super::EmbedTemp::Reserved(&reserved),
+            current_fingerprint(&media),
+        )
+        .unwrap();
+        assert!(reserved.path().is_file());
+        drop(prepared);
     }
 
     #[test]
@@ -231,14 +261,43 @@ mod tests {
         }
     }
 
+    /// When the folder of a prepared rewrite was replaced by a link,
+    /// publication refuses, and neither the copy nor a file at the link's
+    /// target is replaced.
+    #[cfg(unix)]
     #[test]
-    fn apply_metadata_noop_when_empty() {
-        let dir = test_tmp_dir("meta_tests");
-        let path = fresh_jpeg(&dir, "noop.jpg");
-        let before = fs::read(&path).unwrap();
-        apply_metadata_with_default_suffix(&path, &MetadataWrite::default()).unwrap();
-        let after = fs::read(&path).unwrap();
-        assert_eq!(before, after, "empty write must not touch the file");
-        fs::remove_file(&path).ok();
+    fn contract_publish_stays_below_download_folder_metadata_refuses_a_folder_now_a_link() {
+        let root = tempfile::tempdir().unwrap();
+        let album = root.path().join("album");
+        let media = fresh_jpeg(&album, "IMG_0001.JPG");
+        let temp = album.join("kei-metadata-1-1.kei-tmp");
+        let reserved = crate::fs_util::ConfinedPath::open(root.path(), &temp).unwrap();
+        let original = fs::read(&media).unwrap();
+        let prepared = super::prepare_metadata_with_expected_fingerprint(
+            &media,
+            &MetadataWrite {
+                rating: Some(4),
+                ..Default::default()
+            },
+            super::EmbedTemp::Reserved(&reserved),
+            current_fingerprint(&media),
+        )
+        .unwrap();
+
+        // The same files in a folder outside, and a link to it in the
+        // album's place.
+        let outside = tempfile::tempdir().unwrap();
+        fs::copy(&media, outside.path().join("IMG_0001.JPG")).unwrap();
+        fs::copy(&temp, outside.path().join("kei-metadata-1-1.kei-tmp")).unwrap();
+        let moved = root.path().join("album-moved");
+        fs::rename(&album, &moved).unwrap();
+        std::os::unix::fs::symlink(outside.path(), &album).unwrap();
+
+        prepared.publish_through(&reserved, &media).unwrap_err();
+        assert_eq!(
+            fs::read(outside.path().join("IMG_0001.JPG")).unwrap(),
+            original
+        );
+        assert_eq!(fs::read(moved.join("IMG_0001.JPG")).unwrap(), original);
     }
 }

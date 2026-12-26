@@ -197,7 +197,6 @@ def saved(directory):
 def synced(name, field):
     total = None
     for line in (work / f"{name}.err").read_text().splitlines():
-        line = re.sub(r"\x1b\[[0-9;]*m", "", line)
         if "Library synced" in line:
             found = re.search(rf"\b{field}=(\d+)", line)
             if found:

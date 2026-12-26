@@ -1,11 +1,7 @@
-#![allow(
-    clippy::print_stdout,
-    reason = "CLI subcommand whose primary purpose is to print login/2FA status to stdout"
-)]
-
 use crate::auth;
 use crate::cli;
 use crate::config;
+use crate::output::{print, println};
 
 use crate::startup::retry_on_lock_contention;
 
@@ -54,6 +50,7 @@ pub(crate) async fn run_login(
             );
         }
         Some(cli::LoginCommand::SubmitCode { code }) => {
+            let code = resolve_submitted_code(code, input_mode)?;
             let result = retry_on_lock_contention(|| {
                 auth::authenticate_in_input_mode(
                     &cookie_directory,
@@ -92,4 +89,99 @@ pub(crate) async fn run_login(
         }
     }
     Ok(())
+}
+
+/// Get the code for `login submit-code` from the argument, `KEI_TWO_FACTOR_CODE`, or
+/// standard input. Reading happens before any sign-in work, so a password
+/// command cannot consume the piped code first.
+fn resolve_submitted_code(
+    code: Option<cli::CodeInput>,
+    input_mode: crate::InputMode,
+) -> anyhow::Result<String> {
+    match code {
+        Some(cli::CodeInput::Given(code)) => checked_code(&code),
+        Some(cli::CodeInput::Stdin) | None => {
+            if input_mode.can_prompt() {
+                print!("Enter the two-factor code: ");
+                std::io::Write::flush(&mut std::io::stdout())?;
+            }
+            read_code_line(std::io::stdin().lock())
+        }
+    }
+}
+
+const MALFORMED_CODE: &str = "The two-factor code must have exactly 6 digits. Check the code on your Apple device and run the command again.";
+
+/// The 6-digit code in `text`, from the argument, `KEI_TWO_FACTOR_CODE` or
+/// standard input, with separators such as in "123 456" or "123-456" left
+/// out. The error never echoes `text`.
+fn checked_code(text: &str) -> anyhow::Result<String> {
+    let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+    if digits.len() != 6 {
+        anyhow::bail!(crate::NeedsUserError(MALFORMED_CODE.to_owned()));
+    }
+    Ok(digits)
+}
+
+/// Read and validate one line holding a two-factor code. Errors never echo
+/// what was read.
+fn read_code_line(mut reader: impl std::io::BufRead) -> anyhow::Result<String> {
+    let mut line = String::new();
+    reader
+        .read_line(&mut line)
+        .map_err(|e| {
+            anyhow::anyhow!(
+                "Could not read the two-factor code from standard input: {e}. \
+                 Send only the 6-digit code, for example `echo 123456 | kei login submit-code`, and run the command again."
+            )
+        })?;
+    if line.trim().is_empty() {
+        anyhow::bail!(crate::NeedsUserError(
+            "No two-factor code was given. Add it after `submit-code`, set KEI_TWO_FACTOR_CODE, \
+             or send it on standard input, for example `echo 123456 | kei login submit-code`."
+                .to_owned(),
+        ));
+    }
+    checked_code(&line)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_code_from_first_line() {
+        let code = read_code_line(&b"123 456\nignored\n"[..]).unwrap();
+        assert_eq!(code, "123456");
+    }
+
+    #[test]
+    fn reads_code_without_trailing_newline() {
+        assert_eq!(read_code_line(&b"654321"[..]).unwrap(), "654321");
+    }
+
+    #[test]
+    fn empty_input_explains_how_to_send_a_code() {
+        for input in [&b""[..], &b"\n"[..], &b"   \n"[..]] {
+            let err = read_code_line(input).unwrap_err().to_string();
+            assert!(err.contains("No two-factor code was given"), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_code_without_exactly_6_digits_is_rejected() {
+        for bad in ["12345", "1234567", "abcdef", "12-34"] {
+            assert!(checked_code(bad).is_err(), "{bad:?} should be rejected");
+        }
+    }
+
+    #[test]
+    fn given_code_is_used_without_reading_stdin() {
+        let code = resolve_submitted_code(
+            Some(cli::CodeInput::Given("123-456".to_string())),
+            crate::InputMode::NoInput,
+        )
+        .unwrap();
+        assert_eq!(code, "123456");
+    }
 }

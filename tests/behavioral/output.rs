@@ -64,12 +64,12 @@ friendly = false
 
     let body = std::fs::read_to_string(&report_path).expect("sync_report.json");
     let json: serde_json::Value = serde_json::from_str(&body).expect("valid report JSON");
-    assert_eq!(json["version"], "8", "schema version");
+    assert_eq!(json["version"], "9", "schema version");
     assert!(json["kei_version"].as_str().is_some_and(|v| !v.is_empty()));
     assert!(
         json["timestamp"]
             .as_str()
-            .is_some_and(|ts| chrono::DateTime::parse_from_rfc3339(ts).is_ok()),
+            .is_some_and(|ts| ts.parse::<jiff::Timestamp>().is_ok()),
         "timestamp must be RFC3339: {}",
         json["timestamp"]
     );
@@ -109,15 +109,20 @@ friendly = false
 
 #[test]
 fn status_no_db() {
+    // Also before any setup, with no config file and so no download folder.
     let dir = tempfile::tempdir().unwrap();
-    clean_cmd()
-        .env("ICLOUD_USERNAME", "test@example.com")
-        .env("KEI_DATA_DIR", dir.path())
-        .args(super::download_config_args(dir.path()))
-        .args(["status"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("No state database found"));
+    for config in [&super::download_config_args(dir.path())[..], &[]] {
+        clean_cmd()
+            .env("ICLOUD_USERNAME", "test@example.com")
+            .env("HOME", dir.path())
+            .env("XDG_CONFIG_HOME", dir.path().join("xdg"))
+            .env("KEI_DATA_DIR", dir.path())
+            .args(config)
+            .args(["status"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("No sync yet. Run `kei sync`"));
+    }
 }
 #[test]
 fn status_pending_empty_when_none_pending() {

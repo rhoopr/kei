@@ -6,6 +6,23 @@ kei refuses a removed command, flag or config key before it signs in or writes a
 
 If you are upgrading an existing backup, follow the [upgrade checklist](upgrade.md) first. For the current settings, see [Configuration](configuration.md) and [`example.config.toml`](../example.config.toml).
 
+## v0.31
+
+| Removed | Use now |
+|---|---|
+| `kei import-existing --force-empty`, `KEI_FORCE_EMPTY` | Nothing. When iCloud lists no photos, `import-existing` stops: try again later, or run `kei sync` if the library really is empty. kei ignores the variable. |
+| The metric `kei_db_summary_read_failures_total` | The warning in kei's log when it cannot read its record. |
+
+`--repair-truncated`, `kei import-existing --recent` and `kei doctor --missing-reference-inventory` stopped working in v0.30 and are now removed. See [the v0.30 list](#commands-and-flags) for what to use instead.
+
+These `report.json` fields described settings kei no longer has. Update scripts and dashboards that read them.
+
+| Removed from `options` | Use now |
+|---|---|
+| `resolution`, `live_resolution`, `edited`, `alternative`, `raw_policy`, `force_resolution` | Nothing. They always had the same value. |
+| `skip_videos`, `skip_photos` | `options.media`, which lists `photos`, `videos` and `live-photos` when they are saved. |
+| `set_exif_datetime`, `set_exif_orientation`, `set_exif_rating`, `set_exif_gps`, `set_exif_description`, `embed_xmp`, `xmp_sidecar`, `include_albums`, `include_people` | `options.metadata_embed` and `options.metadata_sidecar`, which list the fields kei writes. |
+
 ## v0.30
 
 v0.30 replaced the sync engine. It saves every available full-resolution original, current edit and RAW/JPEG pair for each photo it selects, so the settings that chose sizes and versions are gone. It also stopped managing services.
@@ -43,9 +60,9 @@ Removing `recent` or a date limit without replacing it can select much more of y
 | `--recent`, `--recent-scope` on `kei sync` and `kei service run` | `--skip-created-before` and `--skip-created-after` with fixed dates. |
 | `kei import-existing --recent` | Run it without `--recent`. It checks the whole selected library. |
 | `kei import-existing --strict` | Run it without `--strict`. |
-| `kei sync --repair-truncated` | `kei reconcile --inspect-path PATH`, then `--confirm-damage` with the fingerprint it prints, then `kei sync`. See [Repair a confirmed damaged copy](backup-maintenance.md#repair-a-confirmed-damaged-copy). |
+| `--repair-truncated` on `kei sync` and `kei service run` | `kei reconcile --inspect-path PATH`, then `--confirm-damage` with the fingerprint it prints, then `kei sync`. See [Repair a confirmed damaged copy](backup-maintenance.md#repair-a-confirmed-damaged-copy). |
 | `kei reconcile trust-legacy-files` | `kei sync`. The command still exists but only says so. |
-| `kei doctor --missing-reference-inventory` | Nothing. The flag still exists but only says it was retired. |
+| `kei doctor --missing-reference-inventory` | Run `kei doctor` without it. |
 | `KEI_NO_AUTO_CONFIG` | Nothing. kei no longer writes a config file on its own, so you can remove it. |
 
 `kei status` no longer prints a `Service:` line, and `kei config setup` no longer asks for a PID file, a retry count or a reconcile interval.
@@ -54,7 +71,7 @@ Removing `recent` or a date limit without replacing it can select much more of y
 
 These always read zero or false with the v0.30 engine and were removed. Update scripts and dashboards that read them.
 
-- `report.json` `stats`: `api_total_at_start`, `api_total_at_start_partial`, `skipped`, `disk_bytes_written`, `metadata_capture_revision`, `metadata_capture_refreshed`, `metadata_capture_failures`, `metadata_capture_remaining`, `metadata_capture_unresolved`, `metadata_capture_deferred`, `unattributed_legacy_assets`, `unattributed_legacy_pending`, `state_write_failures`, `enumeration_errors`, `count_probe_failures`, `stale_pending_pruned`, `pagination_shortfall_warnings`, `pagination_shortfall_assets`, `tail_probes`, `count_undercount_assets`, `enumeration_incomplete`, the `inventory_drop_*` fields, the `sync_token_*` fields, `same_cycle_recovery_attempts`, `same_cycle_recovery_successes`, `rate_limited`, `photos_downloaded` and `videos_downloaded`.
+- `report.json` `stats`: `api_total_at_start`, `api_total_at_start_partial`, `skipped`, `disk_bytes_written`, `metadata_capture_revision`, `metadata_capture_refreshed`, `metadata_capture_failures`, `metadata_capture_remaining`, `metadata_capture_unresolved`, `metadata_capture_deferred`, `unattributed_legacy_assets`, `unattributed_legacy_pending`, `state_write_failures`, `enumeration_errors`, `count_probe_failures`, `stale_pending_pruned`, `pagination_shortfall_warnings`, `pagination_shortfall_assets`, `tail_probes`, `count_undercount_assets`, `enumeration_incomplete`, the `inventory_drop_*` fields, the `sync_token_*` fields, `same_cycle_recovery_attempts`, `same_cycle_recovery_successes`, `photos_downloaded` and `videos_downloaded`.
 - `report.json` `options.username`. Take the Apple ID from your own config.
 - Notification script variables: `KEI_SKIPPED` and the `KEI_SKIPPED_*` variables, `KEI_DISK_BYTES`, `KEI_STATE_WRITE_FAILURES`, `KEI_ENUMERATION_ERRORS`, `KEI_PAGINATION_SHORTFALL_WARNINGS`, `KEI_PAGINATION_SHORTFALL_ASSETS`, `KEI_SYNC_TOKEN_BLOCKED` and `KEI_SYNC_TOKEN_BLOCK_REASON`.
 - `/metrics`: `kei_sync_skipped`, `kei_sync_disk_bytes_written`, `kei_sync_state_write_failures`, `kei_sync_enumeration_errors`, `kei_sync_pagination_shortfall_warnings`, `kei_sync_pagination_shortfall_assets`, `kei_sync_token_blocked_cycles`, `kei_sync_tail_probes`, `kei_sync_count_undercount_assets`, `kei_sync_same_cycle_recovery_attempts`, `kei_sync_same_cycle_recovery_successes`, `kei_state_mark_downloaded_zero_rows_total`, `kei_state_mark_failed_zero_rows_total`, `kei_sync_checkpoint_decisions_total`, `kei_sync_targeted_record_lookups_total` and `kei_sync_transfers_deferred_after_checkpoint_total`.
@@ -67,14 +84,12 @@ See [Monitoring](monitoring.md) for the fields kei writes now.
 ## v0.22
 
 - Running `kei` with no command prints help instead of starting a sync. Use `kei sync --config /path/to/config.toml` in scripts and scheduled jobs.
-- kei no longer renames an old `.credential-key` file. If you still have one from before v0.6.2, rename it to `.kei-state` before using the encrypted-file password store.
-- kei no longer copies config, sessions or state from old `icloudpd-rs` folders. Copy what you need into kei's folder, or the container's `/config`, yourself.
 
 ## v0.20
 
 v0.20 moved settings you keep into the config file. Command-line flags became one-run controls, and environment variables were kept for passwords, file locations and container setup.
 
-Removed flags stop with `unexpected argument` and a note to move the setting into `config.toml`. kei ignores the removed environment variables. When it stops for a missing download folder, it names the ones it found. The Docker image stops with `no /config/config.toml was found, and sync settings now go in that file` when it finds them and no `/config/config.toml`. `KEI_LIBRARY` is among them for sync, but still applies to `kei list albums`.
+Removed flags stop with `unexpected argument` and a note to move the setting into `config.toml`. kei ignores the removed environment variables. When it stops for a missing download folder, it names the ones it found. `KEI_LIBRARY` is among them for sync, but still applies to `kei list albums`.
 
 The tables give the v0.20 replacement only where it still applies. Where v0.30 removed that too, the right column says what to use now.
 

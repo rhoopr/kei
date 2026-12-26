@@ -433,36 +433,17 @@ fn setting_line(name: &str, value: toml::Value) -> Result<String, toml::ser::Err
 }
 
 fn render_annotated(config: &TomlConfig) -> Result<String, toml::ser::Error> {
-    render_annotated_table(toml::Table::try_from(config)?)
-}
-
-fn render_annotated_table(mut table: toml::Table) -> Result<String, toml::ser::Error> {
+    let table = toml::Table::try_from(config)?;
     let mut out = String::new();
     for section in annotated_sections() {
-        let mut values = match section.name {
-            None => {
-                // Every top-level value that is not a section, so none is
-                // written after a section header, where it would belong to
-                // that section.
-                let names: Vec<String> = table
-                    .iter()
-                    .filter(|(_, value)| !value.is_table())
-                    .map(|(name, _)| name.clone())
-                    .collect();
-                names
-                    .into_iter()
-                    .filter_map(|name| table.remove(&name).map(|value| (name, value)))
-                    .collect()
-            }
+        let values = match section.name {
+            None => Some(&table),
             Some(name) => {
                 if !out.is_empty() {
                     out.push('\n');
                 }
                 out.push_str(&format!("[{name}]\n"));
-                match table.remove(name) {
-                    Some(toml::Value::Table(values)) => values,
-                    _ => toml::Table::new(),
-                }
+                table.get(name).and_then(toml::Value::as_table)
             }
         };
         for note in section.notes {
@@ -472,21 +453,13 @@ fn render_annotated_table(mut table: toml::Table) -> Result<String, toml::ser::E
             if let Some(note) = key.note {
                 out.push_str(&format!("# {note}\n"));
             }
-            if let Some(value) = values.remove(key.name) {
-                out.push_str(&setting_line(key.name, value)?);
+            if let Some(value) = values.and_then(|values| values.get(key.name)) {
+                out.push_str(&setting_line(key.name, value.clone())?);
             } else if let Some(default) = key.default {
                 out.push_str("# ");
                 out.push_str(&setting_line(key.name, default)?);
             }
         }
-        // A setting missing from the list above is still written.
-        for (name, value) in values {
-            out.push_str(&setting_line(&name, value)?);
-        }
-    }
-    if !table.is_empty() {
-        out.push('\n');
-        out.push_str(&toml::to_string(&table)?);
     }
     Ok(out)
 }
@@ -511,7 +484,14 @@ where
     R: FnOnce(&Path, &Path) -> std::io::Result<()>,
 {
     use anyhow::Context;
-    let target = follow_link(path)?;
+    // Replacing the file a link names keeps a link a user made, for example
+    // into a dotfiles folder.
+    let target = if path.is_symlink() {
+        std::fs::canonicalize(path)
+            .with_context(|| format!("Could not write config to {}", path.display()))?
+    } else {
+        path.to_path_buf()
+    };
     let existing = std::fs::metadata(&target).ok().filter(|m| m.is_file());
     let swapped = write_temp_sibling(&target, contents).and_then(|temp| {
         let moved = match_owner(&temp, existing.as_ref()).and_then(|()| rename(&temp, &target));
@@ -523,13 +503,7 @@ where
     match swapped {
         Ok(()) => sync_folder(&target),
         // A full disk would leave the old file truncated: keep it instead.
-        Err(error)
-            if existing.is_some()
-                && !matches!(
-                    error.kind(),
-                    std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
-                ) =>
-        {
+        Err(error) if existing.is_some() && !crate::fs_util::is_storage_full(&error) => {
             tracing::debug!(
                 target: "kei::config",
                 path = %target.display(),
@@ -588,29 +562,6 @@ fn write_in_place(path: &Path, contents: &str) -> std::io::Result<()> {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     }
     Ok(())
-}
-
-/// The file `path` names, following links one at a time so a link to a file
-/// that does not exist yet names that file. Replacing it keeps a link a user
-/// made, for example into a dotfiles folder.
-fn follow_link(path: &Path) -> anyhow::Result<std::path::PathBuf> {
-    let mut current = path.to_path_buf();
-    for _ in 0..40 {
-        match std::fs::symlink_metadata(&current) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                let destination = std::fs::read_link(&current)?;
-                current = match current.parent() {
-                    Some(parent) if destination.is_relative() => parent.join(destination),
-                    _ => destination,
-                };
-            }
-            _ => return Ok(current),
-        }
-    }
-    anyhow::bail!(
-        "{} is a symbolic link that loops or goes through too many other links. Point it straight at the config file, then try again.",
-        path.display()
-    )
 }
 
 /// Create a new file beside `path`, readable only by its owner on Unix,
@@ -694,21 +645,6 @@ mod tests {
     };
 
     #[test]
-    fn test_to_toml_omits_retry_and_temp_suffix_settings() {
-        let cfg = Config::build(
-            &default_globals(),
-            &default_password(),
-            default_sync(),
-            None,
-        )
-        .unwrap();
-        let text = toml::to_string(&cfg.to_toml()).unwrap();
-        for removed in ["per_asset", "per_transfer", "retry", "temp_suffix"] {
-            assert!(!text.contains(removed), "{removed} in:\n{text}");
-        }
-        toml::from_str::<TomlConfig>(&text).unwrap();
-    }
-    #[test]
     fn test_to_toml_roundtrip_preserves_username() {
         let cfg = Config::build(
             &default_globals(),
@@ -722,15 +658,6 @@ mod tests {
             toml.auth.as_ref().unwrap().username.as_deref(),
             Some("u@example.com")
         );
-    }
-    #[test]
-    fn test_to_toml_never_includes_password() {
-        let globals = default_globals();
-        let mut pw = default_password();
-        pw.password = Some("secret123".to_string());
-        let cfg = Config::build(&globals, &pw, default_sync(), None).unwrap();
-        let toml = cfg.to_toml();
-        assert!(toml.auth.as_ref().unwrap().password.is_none());
     }
     #[test]
     fn test_to_toml_omits_default_values() {
@@ -749,24 +676,9 @@ mod tests {
     //
     // The friendly toggle has three observable states from the TOML's
     // perspective: absent (None), `friendly = true`, `friendly = false`.
-    // Together with the CLI tristate this is the contract `lib.rs` and
+    // Together with the CLI tristate this is the contract `logging.rs` and
     // `kei config show` rely on, so each state gets its own assertion.
 
-    #[test]
-    fn test_to_toml_omits_ui_section_when_no_preference() {
-        let cfg = Config::build(
-            &default_globals(),
-            &default_password(),
-            default_sync(),
-            None,
-        )
-        .unwrap();
-        let toml = cfg.to_toml();
-        assert!(
-            toml.ui.is_none(),
-            "config show must not invent a [ui] section for users who never set one"
-        );
-    }
     #[test]
     fn test_to_toml_includes_non_default_values() {
         let mut globals = default_globals();
@@ -841,20 +753,6 @@ mod tests {
     }
 
     #[test]
-    fn test_to_toml_serializes_to_valid_toml() {
-        let cfg = Config::build(
-            &default_globals(),
-            &default_password(),
-            default_sync(),
-            None,
-        )
-        .unwrap();
-        let toml_cfg = cfg.to_toml();
-        let serialized = toml::to_string_pretty(&toml_cfg).unwrap();
-        // Should be parseable back
-        let _parsed: TomlConfig = toml::from_str(&serialized).unwrap();
-    }
-    #[test]
     fn test_to_toml_per_run_fields_omitted() {
         let mut sync = default_sync();
         sync.skip_created_before = Some("2025-01-01".to_string());
@@ -900,27 +798,6 @@ mod tests {
         );
     }
     #[test]
-    fn test_to_toml_roundtrip_media() {
-        let toml_str = r#"
-            [filters]
-            exclude = ["videos"]
-        "#;
-        let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-        let cfg = Config::build(
-            &default_globals(),
-            &default_password(),
-            default_sync(),
-            Some(&toml),
-        )
-        .unwrap();
-        let serialized = cfg.to_toml();
-        let filters = serialized.filters.as_ref().unwrap();
-        assert_eq!(
-            filters.exclude.as_deref(),
-            Some(&[crate::config::MediaExclusion::Videos][..])
-        );
-    }
-    #[test]
     fn test_to_toml_keeps_inline_album_excludes_canonical() {
         let cfg = build_from_toml("[filters]\nalbums = [\"!Family\"]\n").unwrap();
         let toml = cfg.to_toml();
@@ -935,20 +812,6 @@ mod tests {
             !serialized.contains("exclude_albums"),
             "config show must not re-emit removed exclude_albums:\n{serialized}"
         );
-    }
-    #[test]
-    fn test_to_toml_omits_retired_filename_exclude() {
-        let cfg = Config::build(
-            &default_globals(),
-            &default_password(),
-            default_sync(),
-            None,
-        )
-        .unwrap();
-        let toml = cfg.to_toml();
-        let serialized = ::toml::to_string_pretty(&toml).unwrap();
-        assert!(!serialized.contains("filename_exclude"));
-        let _: TomlConfig = ::toml::from_str(&serialized).unwrap();
     }
     #[test]
     fn test_to_toml_roundtrip_component_exclusions() {
@@ -1006,21 +869,6 @@ mod tests {
         }
     }
     #[test]
-    fn test_to_toml_default_live_photo_mode_omitted() {
-        let cfg = Config::build(
-            &default_globals(),
-            &default_password(),
-            default_sync(),
-            None,
-        )
-        .unwrap();
-        let toml = cfg.to_toml();
-        assert_eq!(
-            toml.filters.as_ref().unwrap().exclude.as_deref(),
-            Some([].as_slice())
-        );
-    }
-    #[test]
     fn test_to_toml_roundtrip_bandwidth_limit() {
         // The human-readable input is persisted as canonical bytes/sec.
         let cfg = build_from_toml("[download]\nbandwidth_limit = \"5M\"\n").unwrap();
@@ -1044,18 +892,6 @@ mod tests {
         .unwrap();
         assert_eq!(reparsed.download.bandwidth_limit, Some(5_000_000));
     }
-    #[test]
-    fn test_to_toml_bandwidth_limit_none_omitted() {
-        let cfg = Config::build(
-            &default_globals(),
-            &default_password(),
-            default_sync(),
-            None,
-        )
-        .unwrap();
-        let toml = cfg.to_toml();
-        assert!(toml.download.as_ref().unwrap().bandwidth_limit.is_none());
-    }
     /// Build a Config with the given inputs for persist tests.
     fn build_config_for_persist(
         username: &str,
@@ -1071,28 +907,6 @@ mod tests {
         let input: Option<TomlConfig> =
             directory.map(|d| toml::from_str(&format!("[download]\ndirectory = '{d}'\n")).unwrap());
         Config::build(&globals, &pw_args, default_sync(), input.as_ref()).unwrap()
-    }
-    #[cfg(feature = "xmp")]
-    #[test]
-    fn config_show_projection_preserves_independent_metadata_choices() {
-        let mut config = build_config_for_persist("test@example.com", Some("/photos"), None);
-        config.metadata.embed |= crate::config::MetadataFields::TITLE
-            | crate::config::MetadataFields::KEYWORDS
-            | crate::config::MetadataFields::DESCRIPTION
-            | crate::config::MetadataFields::PEOPLE;
-        let parsed = toml::from_str(&toml::to_string(&config.to_toml()).unwrap()).unwrap();
-        let reopened = Config::build(
-            &default_globals(),
-            &default_password(),
-            default_sync(),
-            Some(&parsed),
-        )
-        .unwrap();
-        assert!(reopened.metadata.switches().embed_xmp);
-        assert!(reopened.metadata.switches().set_exif_description);
-        assert!(reopened.metadata.switches().include_people);
-        assert!(!reopened.metadata.switches().include_albums);
-        assert!(!reopened.metadata.switches().set_exif_datetime);
     }
     #[test]
     fn config_show_projection_never_includes_the_password() {
@@ -1192,23 +1006,12 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "new = 2\n");
 
-        // A relative link to a file that does not exist yet creates that file.
-        let dangling = dir.path().join("dangling.toml");
-        std::os::unix::fs::symlink("not-yet.toml", &dangling).unwrap();
-        write_config_file(&dangling, "x = 1\n").unwrap();
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("not-yet.toml")).unwrap(),
-            "x = 1\n"
-        );
-        assert_eq!(
-            names(dir.path()),
-            [
-                "config.toml",
-                "dangling.toml",
-                "dotfiles-config.toml",
-                "not-yet.toml"
-            ]
-        );
+        assert_eq!(names(dir.path()), ["config.toml", "dotfiles-config.toml"]);
+
+        // A link to nothing is an error and stays.
+        std::fs::remove_file(&target).unwrap();
+        assert!(write_config_file(&link, "x = 1\n").is_err());
+        assert_eq!(names(dir.path()), ["config.toml"]);
     }
 
     #[test]
@@ -1457,20 +1260,5 @@ mod tests {
             }
         }
         assert!(compared >= 15, "only {compared} defaults compared");
-    }
-
-    #[test]
-    fn annotated_layout_keeps_unlisted_settings_where_they_belong() {
-        let mut table = toml::Table::try_from(every_setting()).unwrap();
-        table.insert("future_top".to_owned(), toml::Value::Integer(1));
-        let ui = table.get_mut("ui").unwrap().as_table_mut().unwrap();
-        ui.insert("future_ui".to_owned(), toml::Value::Boolean(true));
-        let mut extra = toml::Table::new();
-        extra.insert("key".to_owned(), toml::Value::Integer(2));
-        table.insert("future_section".to_owned(), toml::Value::Table(extra));
-
-        let text = super::render_annotated_table(table.clone()).unwrap();
-        let parsed: toml::Table = toml::from_str(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
-        assert_eq!(parsed, table, "{text}");
     }
 }

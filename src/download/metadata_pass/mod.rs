@@ -4,21 +4,20 @@
 //! This module builds each copy's payload from the catalog, plans the
 //! embedded write against what the file already holds, and drives the
 //! guarded writers in [`super::metadata`]. An embedded rewrite replaces the
-//! media only while both the file and the prepared output still match the
-//! fingerprints it was planned from; a sidecar is replaced only while it
-//! still matches the writer's initial read.
+//! media only while the file still matches the fingerprint it was planned
+//! from; a sidecar is replaced only while it still matches the writer's
+//! initial read.
 
 mod planning;
 
 use std::path::Path;
 
-use chrono::{DateTime, FixedOffset};
 use sha2::{Digest, Sha256};
 
 use super::file::ExistingFileFingerprint;
 use super::filter::MetadataPayload;
 use crate::icloud::photos::PhotoAsset;
-use crate::state::types::EmbeddedMetadataFields;
+use crate::photo_metadata::EmbeddedMetadataFields;
 use crate::types::AssetVersionSize;
 
 use planning::gps_from_payload;
@@ -90,7 +89,7 @@ pub(crate) struct Payload {
     sidecar: MetadataPayload,
     /// `None` for a photo iCloud sent without a capture date: no capture
     /// date is written for it.
-    created_local: Option<DateTime<FixedOffset>>,
+    created_local: Option<crate::dates::LocalTime>,
     /// Identifies the values this payload writes, not the file's state.
     pub(crate) hash: String,
 }
@@ -198,6 +197,8 @@ pub(crate) enum Outcome<T> {
 pub(crate) struct PreparedEmbed {
     prepared: super::metadata::PreparedMetadataFile,
     temp_identity: Option<crate::fs_util::FileIdentity>,
+    /// The temporary file, below the download folder.
+    temp: crate::fs_util::ConfinedPath,
 }
 
 impl PreparedEmbed {
@@ -205,17 +206,6 @@ impl PreparedEmbed {
     /// the temporary file.
     pub(crate) fn output_sha256(&self) -> String {
         data_encoding::HEXLOWER.encode(&self.prepared.output_fingerprint().sha256)
-    }
-
-    /// Size of the bytes publication installs.
-    pub(crate) fn output_size(&self) -> u64 {
-        self.prepared.output_fingerprint().size
-    }
-
-    /// The temporary file's identity once it was written, where the
-    /// filesystem gives one.
-    pub(crate) fn temp_identity(&self) -> Option<crate::fs_util::FileIdentity> {
-        self.temp_identity
     }
 
     /// The embedded fields kei owns after publication, as JSON.
@@ -229,17 +219,28 @@ pub(crate) fn embeds_into(settings: &Settings, path: &Path) -> bool {
     settings.embeds() && super::metadata::is_embed_writable_path(path)
 }
 
-/// A path beside `path` for an embedded rewrite's temporary file that
-/// nothing is at now. The caller records it before [`prepare_embed`]
-/// creates the file there.
+/// A path beside the copy at `path` for an embedded rewrite's temporary
+/// file that nothing is at now, below the download folder `root`.
+/// The caller records it before [`prepare_embed`] creates the file there.
+// CONTRACT: PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER
+// No folder between `root` and the copy is followed when it is a link, so
+// the temporary file is created through the copy's own folder.
 pub(crate) async fn reserve_embed_temp(
     settings: &Settings,
+    root: &Path,
     path: &Path,
-) -> anyhow::Result<std::path::PathBuf> {
-    let path = path.to_path_buf();
+) -> anyhow::Result<crate::fs_util::ConfinedPath> {
+    use crate::fs_util::{ConfinedPath, refuse_linked_folders};
+
+    let (root, path) = (root.to_path_buf(), path.to_path_buf());
     let suffix = settings.temp_suffix.clone();
-    tokio::task::spawn_blocking(move || super::metadata::free_embed_temp_path(&path, &suffix))
-        .await?
+    tokio::task::spawn_blocking(move || {
+        refuse_linked_folders(&root, &path, "write metadata into files")?;
+        let copy = ConfinedPath::open(&root, &path)?;
+        let temp = super::metadata::free_embed_temp_path(&path, &suffix)?;
+        Ok(copy.sibling(&temp)?)
+    })
+    .await?
 }
 
 /// An embedded rewrite planned from reading the file only. Preparing it
@@ -286,18 +287,17 @@ pub(crate) async fn plan_embed(
 }
 
 /// Prepare a planned rewrite of `path` in a temporary file created at
-/// `temp`.
+/// `temp`, below the download folder.
 pub(crate) async fn prepare_embed(
     path: &Path,
     planned: PlannedEmbed,
-    temp: &Path,
+    temp: crate::fs_util::ConfinedPath,
 ) -> Outcome<PreparedEmbed> {
     let path = path.to_path_buf();
-    let temp = temp.to_path_buf();
     let dispatcher = tracing::dispatcher::get_default(Clone::clone);
     tokio::task::spawn_blocking(move || {
         tracing::dispatcher::with_default(&dispatcher, || {
-            prepare_embed_blocking(&path, planned, &temp)
+            prepare_embed_blocking(&path, planned, temp)
         })
     })
     .await
@@ -364,7 +364,7 @@ struct EmbedRequest {
     expected: ExistingFileFingerprint,
     original_bytes: bool,
     payload: MetadataPayload,
-    created_local: Option<DateTime<FixedOffset>>,
+    created_local: Option<crate::dates::LocalTime>,
     flags: MetadataFlags,
     repair: CaptureTimestampRepair,
 }
@@ -410,44 +410,6 @@ fn plan_embed_blocking(
     }
     let mut write =
         plan_metadata_write_with_repair(*flags, payload, created_local.as_ref(), *repair, &probe);
-    if let Some(found) = probe.heif_exif_rejected_by_little_exif() {
-        // #1352: one line for what an unreadable HEIC EXIF block leaves out,
-        // and none when the settings or the photo would not have had it
-        // written anyway.
-        let dated = flags.contains(MetadataFlags::CAPTURE_DATE) && created_local.is_some();
-        let repair_skipped = repair_requested && dated && found.has_capture_date;
-        let left_out = [
-            ("capture date", dated && !found.has_capture_date),
-            (
-                "location",
-                flags.contains(MetadataFlags::LOCATION)
-                    && gps_from_payload(payload).is_some()
-                    && !found.has_location,
-            ),
-        ]
-        .into_iter()
-        .filter_map(|(field, skipped)| skipped.then_some(field))
-        .collect::<Vec<_>>()
-        .join(" or ");
-        let what = match (repair_skipped, left_out.is_empty()) {
-            (false, true) => None,
-            (true, true) => Some(
-                "--repair-capture-timestamps did not fix the capture time of this photo".to_owned(),
-            ),
-            (false, false) => Some(format!("Not adding the {left_out} to this photo")),
-            (true, false) => Some(format!(
-                "--repair-capture-timestamps did not fix the capture time of this photo, and kei is not adding its {left_out}"
-            )),
-        };
-        if let Some(what) = what {
-            let next = if write.is_empty() {
-                "The file is left as it is"
-            } else {
-                "kei still writes the other metadata"
-            };
-            tracing::info!(path = %path.display(), "{what}: kei cannot read its EXIF metadata. {next}; no action is needed");
-        }
-    }
     // Set only when a capture date is known.
     if write.require_native_heif_capture_time
         && let Some(created_local) = created_local
@@ -455,27 +417,39 @@ fn plan_embed_blocking(
         let Some(expected_offset) = repair_offset else {
             return Outcome::Failed;
         };
-        match probe.native_heif_capture_time_repair_required(created_local, &expected_offset) {
-            Ok(Some(_)) => {
-                write.datetime = Some(created_local.format("%Y:%m:%d %H:%M:%S").to_string());
-                let millis = created_local.timestamp_subsec_millis();
+        match probe.holds_native_heif_capture_time() {
+            Some(true) => {
+                write.datetime = Some(created_local.exif_date_time());
+                let millis = created_local.subsec_millis();
                 write.datetime_subseconds = (millis != 0).then(|| format!("{millis:03}"));
                 write.offset_time_original = Some(expected_offset);
                 write.clear_datetime_offsets = probe.has_any_datetime_offset();
             }
-            Ok(None) => {}
-            Err(reason) => {
-                tracing::warn!(path = %path.display(), reason, "Could not safely fix the capture time in this HEIC photo; kei leaves the file as it is");
+            None => {}
+            Some(false) => {
+                tracing::warn!(path = %path.display(), "Could not fix the capture time in this HEIC photo, because kei finds no capture time with a time zone in its EXIF metadata; kei leaves the file as it is");
                 return Outcome::Failed;
             }
         }
     }
+    // #1352: whether a HEIC EXIF block little_exif rejects keeps kei from
+    // writing something the settings ask for and the photo does not have.
+    let left_out = probe.heif_exif_rejected.is_some_and(|found| {
+        let date = flags.contains(MetadataFlags::CAPTURE_DATE)
+            && created_local.is_some()
+            && (!found.has_capture_date
+                || (repair_requested && !write.require_native_heif_capture_time));
+        let location = flags.contains(MetadataFlags::LOCATION)
+            && !found.has_location
+            && gps_from_payload(payload).is_some();
+        date || location
+    });
     crate::support::observe_metadata(
         path,
         "support_metadata_v1",
         serde_json::json!({
             "operation": "prepare",
-            "source_fractional": created_local.is_some_and(|created| created.timestamp_subsec_nanos() != 0),
+            "source_fractional": created_local.is_some_and(|created| created.subsec_nanos() != 0),
             "planned_fractional": write.datetime.as_ref().is_some_and(|v| v.contains('.')),
             "timestamp_planned": write.datetime.is_some()}),
     );
@@ -483,16 +457,17 @@ fn plan_embed_blocking(
     // native EXIF block too. When little_exif cannot read that block, kei
     // could never remove them later, so it does not add them.
     #[cfg(feature = "xmp")]
-    if (write.has_location() || write.description.is_some())
+    let left_out = if (write.has_location() || write.description.is_some())
         && super::metadata::native_exif_unreadable(path)
     {
         write.clear_location();
         write.description = None;
-        if write.is_empty() {
-            tracing::info!(path = %path.display(), "Not adding the location or caption to this photo: kei cannot read its EXIF metadata, so it could not remove them later. The file is left as it is; no action is needed");
-        } else {
-            tracing::info!(path = %path.display(), "Not adding the location or caption to this photo: kei cannot read its EXIF metadata, so it could not remove them later. kei still writes the other metadata; no action is needed");
-        }
+        true
+    } else {
+        left_out
+    };
+    if left_out {
+        tracing::info!(path = %path.display(), "kei cannot read this photo's EXIF metadata, so it did not write some of these into the file: capture date, location, caption. No action is needed");
     }
     if write.is_empty() {
         return Outcome::Unchanged;
@@ -521,7 +496,7 @@ pub(crate) fn before_prepare(path: &Path, hook: BeforePrepareHook) {
 fn prepare_embed_blocking(
     path: &Path,
     planned: PlannedEmbed,
-    temp: &Path,
+    temp: crate::fs_util::ConfinedPath,
 ) -> Outcome<PreparedEmbed> {
     #[cfg(test)]
     {
@@ -541,7 +516,7 @@ fn prepare_embed_blocking(
     let prepared = match super::metadata::prepare_metadata_with_expected_fingerprint(
         path,
         &planned.write,
-        super::metadata::EmbedTemp::Reserved(temp),
+        super::metadata::EmbedTemp::Reserved(&temp),
         planned.expected,
     ) {
         Ok(prepared) => prepared,
@@ -577,6 +552,7 @@ fn prepare_embed_blocking(
     Outcome::Written(PreparedEmbed {
         prepared,
         temp_identity,
+        temp,
     })
 }
 
@@ -584,10 +560,32 @@ fn prepare_embed_blocking(
 /// was prepared from. Returns the installed bytes' SHA-256.
 pub(crate) async fn publish_embed(path: &Path, embed: PreparedEmbed) -> Outcome<String> {
     let target = path.to_path_buf();
-    let published = tokio::task::spawn_blocking(move || embed.prepared.publish(&target)).await;
+    let published = tokio::task::spawn_blocking(move || {
+        // CONTRACT: PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER
+        // Checked again just before publication: no folder on the way
+        // became a link, and the prepared file is still the one written.
+        let still_below = match embed.temp_identity {
+            Some(identity) => embed.temp.validate_identity(identity).map(drop),
+            None => embed.temp.open_regular().map(drop),
+        };
+        if let Err(error) = still_below {
+            // Not removed by its path, which may now lead elsewhere; the
+            // recorded receipt lets a later visit remove it.
+            embed.prepared.keep_temp();
+            // Not wrapped as an `io::Error`: a `NotFound` from this check
+            // (a folder moved or replaced) would read as a changed copy, but
+            // the copy is untouched and the write stays owed.
+            return Err(anyhow::anyhow!(
+                "A folder on the way to the file changed while kei updated its metadata: {error}"
+            ));
+        }
+        let output = embed.prepared.publish_through(&embed.temp, &target)?;
+        Ok((output, crate::fs_util::fsync_parent_dir(&target)))
+    })
+    .await;
     match published {
-        Ok(Ok(output)) => {
-            if let Err(error) = crate::fs_util::fsync_parent_dir_async(path).await {
+        Ok(Ok((output, synced))) => {
+            if let Err(error) = synced {
                 tracing::warn!(path = %path.display(), error = %error, "Could not flush the folder to disk after writing metadata");
                 return Outcome::Failed;
             }
@@ -631,22 +629,14 @@ pub(crate) async fn write_sidecar(
     settings: &Settings,
     root: &Path,
     path: &Path,
-    source_sha256: Option<&str>,
     payload: &Payload,
 ) -> Outcome<()> {
     let media = path.to_path_buf();
-    let source = source_sha256.map(ToOwned::to_owned);
     let plan_payload = payload.sidecar.clone();
     let fields = settings.sidecar;
     let created_local = payload.created_local;
     let planned = tokio::task::spawn_blocking(move || {
-        plan_sidecar_write(
-            &media,
-            &plan_payload,
-            fields,
-            created_local.as_ref(),
-            source.as_deref(),
-        )
+        plan_sidecar_write(&media, &plan_payload, fields, created_local.as_ref())
     })
     .await;
     let (write, source_error) = match planned {
@@ -666,7 +656,7 @@ pub(crate) async fn write_sidecar(
         "support_metadata_v1",
         serde_json::json!({
             "operation": "sidecar",
-            "source_fractional": created_local.is_some_and(|created| created.timestamp_subsec_nanos() != 0),
+            "source_fractional": created_local.is_some_and(|created| created.subsec_nanos() != 0),
             "planned_fractional": write.datetime.as_ref().is_some_and(|v| v.contains('.')),
             "timestamp_planned": write.datetime.is_some()}),
     );
@@ -698,7 +688,6 @@ pub(crate) async fn write_sidecar(
     _settings: &Settings,
     _root: &Path,
     _path: &Path,
-    _source_sha256: Option<&str>,
     _payload: &Payload,
 ) -> Outcome<()> {
     Outcome::Unchanged
@@ -707,18 +696,16 @@ pub(crate) async fn write_sidecar(
 /// The sidecar fields `fields` lists. Fields it does not list are left as
 /// the sidecar holds them, neither written nor cleared. Source GPS facts are
 /// read from the media on each attempt that writes the location. Native
-/// horizontal accuracy needs the exact downloaded bytes and matching
-/// coordinates.
+/// horizontal accuracy needs matching coordinates.
 #[cfg(feature = "xmp")]
 fn plan_sidecar_write(
     path: &Path,
     payload: &MetadataPayload,
     fields: MetadataFlags,
-    created_local: Option<&DateTime<FixedOffset>>,
-    source_sha256: Option<&str>,
+    created_local: Option<&crate::dates::LocalTime>,
 ) -> (super::metadata::MetadataWrite, Option<anyhow::Error>) {
     let location = fields.contains(MetadataFlags::LOCATION);
-    let (source_gps, mut source_error) = if location {
+    let (source_gps, source_error) = if location {
         match super::metadata::read_source_gps(path) {
             Ok(metadata) => (metadata, None),
             Err(error) => (super::metadata::SourceGpsMetadata::default(), Some(error)),
@@ -736,23 +723,8 @@ fn plan_sidecar_write(
             .is_some_and(|(latitude, longitude)| {
                 payload.latitude == Some(latitude) && payload.longitude == Some(longitude)
             });
-    // An earlier embed may have inserted these coordinates, so only the bytes
-    // kei downloaded establish native provenance.
-    let original_source = accuracy_matches_location
-        && source_gps.horizontal_positioning_error.is_some()
-        && source_sha256.is_some_and(|expected| {
-            match super::file::fingerprint_regular_file_snapshot_blocking(path) {
-                Ok(actual) => {
-                    data_encoding::HEXLOWER.encode(&actual.fingerprint.sha256) == expected
-                }
-                Err(error) => {
-                    source_error = Some(error);
-                    false
-                }
-            }
-        });
     let mut write = super::metadata::MetadataWrite {
-        datetime: created_local.map(|created| created.format("%Y-%m-%dT%H:%M:%S%.f").to_string()),
+        datetime: created_local.map(|created| created.xmp_date_time()),
         // An offset describes a timestamp; an undated photo has none.
         offset_time_original: created_local.and_then(|_| offset_time_original(payload)),
         gps_datetime: source_gps.datetime,
@@ -760,7 +732,7 @@ fn plan_sidecar_write(
         gps_speed_ref: source_gps.speed_ref,
         gps_h_positioning_error: source_gps
             .horizontal_positioning_error
-            .filter(|_| original_source),
+            .filter(|_| accuracy_matches_location),
         preserve_source_gps: source_error.is_some(),
         rating: payload.rating,
         gps: gps_from_payload(payload),
@@ -809,7 +781,6 @@ fn limit_sidecar_write(write: &mut super::metadata::MetadataWrite, fields: Metad
 mod tests {
     use super::*;
     use crate::test_helpers::{exif_with_source_gps, ur64};
-    use chrono::TimeZone;
 
     /// A JPEG whose EXIF fixes 37.7 N, 122.4 W with a 1.5 m horizontal error.
     fn jpeg_with_location() -> Vec<u8> {
@@ -835,6 +806,69 @@ mod tests {
             .write_to_vec(&mut bytes, little_exif::filetype::FileExtension::JPEG)
             .unwrap();
         bytes
+    }
+
+    /// The saved metadata hash includes the capture time as text. These
+    /// values were computed by kei before it moved from chrono to jiff, so a
+    /// library upgraded in place sees the same hash and owes no metadata
+    /// rewrite.
+    #[test]
+    fn payload_hash_matches_what_kei_saved_before_jiff() {
+        let config = crate::config::MetadataConfig {
+            embed: MetadataFlags::RATING,
+            sidecar: MetadataFlags::empty(),
+        };
+        let settings =
+            Settings::from_config(&config, CaptureTimestampRepair::Preserve, ".part").unwrap();
+        let hash = |fields: serde_json::Value| {
+            let asset = crate::icloud::photos::asset::PhotoAsset::new(
+                serde_json::json!({"recordName": "M1"}),
+                serde_json::json!({"recordName": "A1", "fields": fields}),
+            );
+            payload(
+                (&settings, "key"),
+                &asset,
+                "original",
+                &[],
+                EmbeddedMetadataFields::default(),
+            )
+            .unwrap()
+            .hash
+        };
+        let hashes = [
+            // Milliseconds at +05:30.
+            hash(serde_json::json!({
+                "assetDate": {"value": 1_736_937_000_629.0_f64},
+                "timeZoneOffset": {"value": 19_800},
+            })),
+            // A whole second at UTC.
+            hash(serde_json::json!({
+                "assetDate": {"value": 1_736_937_000_000.0_f64},
+                "timeZoneOffset": {"value": 0},
+            })),
+            // Half a second at -05:00.
+            hash(serde_json::json!({
+                "assetDate": {"value": 1_736_937_000_500.0_f64},
+                "timeZoneOffset": {"value": -18_000},
+            })),
+            // Before 1970, with an offset in seconds.
+            hash(serde_json::json!({
+                "assetDate": {"value": -1_500.0_f64},
+                "timeZoneOffset": {"value": 19_831},
+            })),
+            // No capture date.
+            hash(serde_json::json!({})),
+        ];
+        assert_eq!(
+            hashes,
+            [
+                "56feb7fcb122ff6c0b738c07cb2afd4d143967f6f8174fc4b59252a4fc2a537c",
+                "cfbdd5c73b003ec0b4b6885c1839d2ae8cd8e5bf398ec69d49e26bd8d534fc46",
+                "2357ff97e8ee5a582962372caa5ddbaf4b6b74123c21abb580013d94581e085c",
+                "2e797ae62a0e2311cec79ad98ead440413a6a87a8e64295e1a0d3f374a2d1e9d",
+                "32c1700cfcaeffcbf56996cbcbde5f223d23e84defe7b97a183f060f32e342a5",
+            ]
+        );
     }
 
     #[test]
@@ -872,25 +906,20 @@ mod tests {
     }
 
     #[test]
-    fn contract_xmp_gps_accuracy_requires_matching_location_and_downloaded_bytes() {
+    fn contract_xmp_gps_accuracy_requires_matching_location() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("photo.jpg");
-        let bytes = jpeg_with_location();
-        std::fs::write(&path, &bytes).unwrap();
-        let downloaded = data_encoding::HEXLOWER.encode(&{
-            use sha2::Digest;
-            Sha256::digest(&bytes)
-        });
+        std::fs::write(&path, jpeg_with_location()).unwrap();
         let source = super::super::metadata::read_source_gps(&path).unwrap();
         let payload = |latitude, longitude| MetadataPayload {
             latitude: Some(latitude),
             longitude: Some(longitude),
             ..MetadataPayload::default()
         };
-        let created = FixedOffset::east_opt(0)
-            .unwrap()
-            .with_ymd_and_hms(2024, 6, 15, 10, 0, 0)
-            .unwrap();
+        let created = crate::dates::LocalTime::new(
+            "2024-06-15T10:00:00Z".parse().unwrap(),
+            crate::dates::Offset::UTC,
+        );
         let (latitude, longitude) = (source.latitude.unwrap(), source.longitude.unwrap());
 
         let (write, error) = plan_sidecar_write(
@@ -898,10 +927,10 @@ mod tests {
             &payload(latitude, longitude),
             MetadataFlags::LEGACY_SIDECAR,
             Some(&created),
-            Some(&downloaded),
         );
         assert!(error.is_none());
-        assert!(write.gps_h_positioning_error.is_some());
+        let accuracy = write.gps_h_positioning_error;
+        assert!(accuracy.is_some());
 
         // Coordinates that differ from the file's fix carry no accuracy.
         let (write, _) = plan_sidecar_write(
@@ -909,27 +938,38 @@ mod tests {
             &payload(latitude + 0.001, longitude),
             MetadataFlags::LEGACY_SIDECAR,
             Some(&created),
-            Some(&downloaded),
         );
         assert!(write.gps_h_positioning_error.is_none());
 
-        // Without the downloaded bytes, kei cannot tell its own embed from the camera's.
-        let (write, _) = plan_sidecar_write(
+        // kei embeds before it writes the sidecar, so the camera's accuracy
+        // still counts in a file kei has rewritten.
+        let expected = {
+            let bytes = std::fs::read(&path).unwrap();
+            ExistingFileFingerprint {
+                size: bytes.len() as u64,
+                sha256: Sha256::digest(&bytes).into(),
+            }
+        };
+        super::super::metadata::prepare_metadata_with_expected_fingerprint(
+            &path,
+            &super::super::metadata::MetadataWrite {
+                rating: Some(5),
+                ..Default::default()
+            },
+            super::super::metadata::EmbedTemp::Unique(".meta-tmp"),
+            expected,
+        )
+        .unwrap()
+        .publish(&path)
+        .unwrap();
+        let (write, error) = plan_sidecar_write(
             &path,
             &payload(latitude, longitude),
             MetadataFlags::LEGACY_SIDECAR,
             Some(&created),
-            None,
         );
-        assert!(write.gps_h_positioning_error.is_none());
-        let (write, _) = plan_sidecar_write(
-            &path,
-            &payload(latitude, longitude),
-            MetadataFlags::LEGACY_SIDECAR,
-            Some(&created),
-            Some(&"0".repeat(64)),
-        );
-        assert!(write.gps_h_positioning_error.is_none());
+        assert!(error.is_none());
+        assert_eq!(write.gps_h_positioning_error, accuracy);
     }
 
     /// Each output gets the keywords its list names: the photo's own with
@@ -974,13 +1014,12 @@ mod tests {
             keywords: vec!["coast".into()],
             ..MetadataPayload::default()
         };
-        let created = FixedOffset::east_opt(0)
-            .unwrap()
-            .with_ymd_and_hms(2024, 6, 15, 10, 0, 0)
-            .unwrap();
+        let created = crate::dates::LocalTime::new(
+            "2024-06-15T10:00:00Z".parse().unwrap(),
+            crate::dates::Offset::UTC,
+        );
         let without_location = MetadataFlags::LEGACY_SIDECAR.difference(MetadataFlags::LOCATION);
-        let (write, error) =
-            plan_sidecar_write(&path, &payload, without_location, Some(&created), None);
+        let (write, error) = plan_sidecar_write(&path, &payload, without_location, Some(&created));
         assert!(error.is_none());
         assert!(write.gps.is_none());
         assert!(write.gps_datetime.is_none());
@@ -991,8 +1030,7 @@ mod tests {
         assert!(write.datetime.is_some());
         assert_eq!(write.title.as_deref(), Some("Bridge"));
 
-        let (write, _) =
-            plan_sidecar_write(&path, &payload, MetadataFlags::RATING, Some(&created), None);
+        let (write, _) = plan_sidecar_write(&path, &payload, MetadataFlags::RATING, Some(&created));
         assert_eq!(write.rating, Some(5));
         assert!(write.datetime.is_none() && write.title.is_none() && write.description.is_none());
         assert!(write.keywords.is_empty());
@@ -1006,18 +1044,18 @@ mod tests {
         assert!(!write.untouched.contains(MetadataFlags::RATING));
     }
 
-    /// #1352: planning an embedded write into a HEIC whose EXIF little_exif
-    /// rejects says in one INFO line what kei leaves out, only what the
-    /// settings would have written and the photo does not already have, and
-    /// never warns: kei handles the photo.
+    /// #1352: planning an embedded write into a photo whose EXIF little_exif
+    /// rejects says in one INFO line that kei leaves something out, only when
+    /// the settings would have written it and the photo does not already have
+    /// it, and never warns: kei handles the photo.
     #[test]
-    fn heic_little_exif_rejection_logs_one_info_line_for_what_it_leaves_out() {
+    fn little_exif_rejection_logs_one_info_line_when_it_leaves_something_out() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("IMG_0001.HEIC");
-        let created_local = chrono::FixedOffset::east_opt(39_600)
-            .unwrap()
-            .with_ymd_and_hms(2019, 5, 4, 10, 2, 1)
-            .unwrap();
+        let path = dir.path().join("IMG_0001");
+        let created_local = crate::dates::LocalTime::new(
+            "2019-05-04T10:02:01+11:00".parse().unwrap(),
+            crate::dates::capture_offset(39_600).unwrap(),
+        );
         let plan = |bytes: &[u8], flags: MetadataFlags, repair: CaptureTimestampRepair| {
             std::fs::write(&path, bytes).unwrap();
             let request = EmbedRequest {
@@ -1053,11 +1091,9 @@ mod tests {
                 .filter_map(|event| event.message().map(ToOwned::to_owned))
                 .collect::<Vec<_>>()
         };
-        let line = |what: &str| {
-            vec![format!(
-                "{what}: kei cannot read its EXIF metadata. kei still writes the other metadata; no action is needed"
-            )]
-        };
+        let line = [
+            "kei cannot read this photo's EXIF metadata, so it did not write some of these into the file: capture date, location, caption. No action is needed",
+        ];
         let dated = crate::download::heif::heic_with_short_scene_type();
         let undated = crate::download::heif::heic_with_short_scene_type_and(false, None);
         let located = crate::download::heif::heic_with_short_scene_type_and(
@@ -1080,28 +1116,19 @@ mod tests {
         );
         // The XMP already has a location, so kei would not add one anyway.
         assert_eq!(plan(&located, location, preserve), Vec::<String>::new());
-        assert_eq!(
-            plan(&dated, location, preserve),
-            line("Not adding the location to this photo")
-        );
+        assert_eq!(plan(&dated, location, preserve), line);
         assert_eq!(
             plan(&dated, rating, repair),
-            line("--repair-capture-timestamps did not fix the capture time of this photo")
+            Vec::<String>::new(),
+            "the camera's capture time is repaired"
         );
-        assert_eq!(
-            plan(&dated, location, repair),
-            line(
-                "--repair-capture-timestamps did not fix the capture time of this photo, and kei is not adding its location"
-            )
-        );
+        assert_eq!(plan(&dated, location, repair), line);
         // With no capture time to fix, kei says it adds none.
-        assert_eq!(
-            plan(&undated, rating, repair),
-            line("Not adding the capture date to this photo")
-        );
-        assert_eq!(
-            plan(&undated, location, preserve),
-            line("Not adding the capture date or location to this photo")
-        );
+        assert_eq!(plan(&undated, rating, repair), line);
+        assert_eq!(plan(&undated, location, preserve), line);
+        // A JPEG says the same.
+        let jpeg = crate::test_helpers::jpeg_with_short_scene_type();
+        assert_eq!(plan(&jpeg, rating, preserve), Vec::<String>::new());
+        assert_eq!(plan(&jpeg, location, preserve), line);
     }
 }

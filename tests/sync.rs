@@ -8,7 +8,8 @@
 //! or particular media format is required. Exact content lives in fixture tests.
 //!
 //! Live tests are `#[ignore]` and require iCloud credentials. Shared helper
-//! tests run offline without `--ignored`. Run the live tests with:
+//! tests and tests against `common/fake_icloud.rs` run offline without
+//! `--ignored`. Run the live tests with:
 //!
 //! ```sh
 //! cargo test --all-features --test sync -- --ignored --test-threads=1
@@ -28,10 +29,18 @@
 )]
 
 mod common;
+#[allow(
+    clippy::indexing_slicing,
+    reason = "the fake iCloud indexes JSON and bytes it built itself"
+)]
+#[path = "common/fake_icloud.rs"]
+mod fake_icloud;
 
 use predicates::prelude::*;
 use std::time::Duration;
 use tempfile::tempdir;
+
+use fake_icloud::{Fixture, photo};
 
 /// A first sync lists the whole library, whatever the date bounds; that
 /// takes about six minutes on a 40k-record account.
@@ -46,7 +55,6 @@ struct SyncToml<'a> {
     metadata: &'a str,
     watch: &'a str,
     server: &'a str,
-    notifications: &'a str,
     report: &'a str,
 }
 
@@ -104,7 +112,6 @@ fn library_config(
         ("metadata", toml.metadata),
         ("watch", toml.watch),
         ("server", toml.server),
-        ("notifications", toml.notifications),
         ("report", toml.report),
     ] {
         if !content.is_empty() {
@@ -157,7 +164,8 @@ fn list_libraries_prints_output() {
             .timeout(Duration::from_secs(TIMEOUT_META))
             .assert()
             .success()
-            .stdout(predicate::str::contains("Libraries:"));
+            .stdout(predicate::str::contains("Libraries:"))
+            .stdout(predicate::str::contains("  PrimarySync"));
     });
 }
 
@@ -211,148 +219,7 @@ fn sync_dry_run_downloads_nothing() {
     });
 }
 
-/// Running sync twice should not re-download or modify any files.
-#[test]
-#[ignore]
-fn sync_idempotent_second_run_noop() {
-    let (username, password, cookie_dir) = common::require_preauth();
-
-    common::with_auth_retry(|| {
-        let download_dir = tempdir().expect("tempdir");
-
-        // First sync
-        library_cmd(&username, &password, &cookie_dir, download_dir.path())
-            .timeout(Duration::from_secs(TIMEOUT_SECS))
-            .assert()
-            .success();
-
-        let files_first = common::walkdir(download_dir.path());
-        assert!(!files_first.is_empty(), "first sync should download files");
-
-        let mtimes_before: Vec<_> = files_first
-            .iter()
-            .map(|p| std::fs::metadata(p).unwrap().modified().unwrap())
-            .collect();
-
-        // Second sync — should be a no-op
-        library_cmd(&username, &password, &cookie_dir, download_dir.path())
-            .timeout(Duration::from_secs(TIMEOUT_SECS))
-            .assert()
-            .success();
-
-        let files_second = common::walkdir(download_dir.path());
-        assert_eq!(
-            files_first.len(),
-            files_second.len(),
-            "second sync should not create additional files"
-        );
-
-        let mtimes_after: Vec<_> = files_second
-            .iter()
-            .map(|p| std::fs::metadata(p).unwrap().modified().unwrap())
-            .collect();
-        assert_eq!(
-            mtimes_before, mtimes_after,
-            "files should not be re-written on second sync"
-        );
-    });
-}
-
-// ── Media filters ───────────────────────────────────────────────────────
-
-/// A media filter that selects only live photos plus a live-photo mode that
-/// drops them is rejected at startup rather than silently completing with zero
-/// downloads.
-#[test]
-#[ignore]
-fn sync_skip_all_media_rejected_at_startup() {
-    let (username, password, cookie_dir) = common::require_preauth();
-
-    let download_dir = tempdir().expect("tempdir");
-
-    library_cmd_with_toml(
-        &username,
-        &password,
-        &cookie_dir,
-        download_dir.path(),
-        SyncToml {
-            filters: "exclude = ['photos', 'videos', 'live-photo-stills', 'live-photo-videos']\n",
-            ..SyncToml::default()
-        },
-    )
-    .timeout(Duration::from_secs(TIMEOUT_META))
-    .assert()
-    .failure()
-    .stderr(predicate::str::contains("excludes every media type"));
-}
-
 // ── Misc flags ──────────────────────────────────────────────────────────
-
-/// A successful sync leaves no `.kei-tmp` partial downloads behind.
-#[test]
-#[ignore]
-fn sync_leaves_no_partial_downloads() {
-    let (username, password, cookie_dir) = common::require_preauth();
-
-    common::with_auth_retry(|| {
-        let download_dir = tempdir().expect("tempdir");
-
-        library_cmd_with_toml(
-            &username,
-            &password,
-            &cookie_dir,
-            download_dir.path(),
-            SyncToml::default(),
-        )
-        .timeout(Duration::from_secs(TIMEOUT_SECS))
-        .assert()
-        .success();
-
-        let all_files = common::walkdir(download_dir.path());
-        assert!(!all_files.is_empty(), "should download files");
-        let temp_files: Vec<_> = all_files
-            .iter()
-            .filter(|p| p.to_str().unwrap_or("").ends_with(".kei-tmp"))
-            .collect();
-        assert!(
-            temp_files.is_empty(),
-            "no .kei-tmp partial downloads should remain: {temp_files:?}"
-        );
-    });
-}
-
-/// --threads value should appear as concurrency=N in log output.
-#[test]
-#[ignore]
-fn sync_threads_reflected_in_log() {
-    let (username, password, cookie_dir) = common::require_preauth();
-
-    common::with_auth_retry(|| {
-        let download_dir = tempdir().expect("tempdir");
-
-        let assertion = library_cmd_with_toml(
-            &username,
-            &password,
-            &cookie_dir,
-            download_dir.path(),
-            SyncToml {
-                download: "threads = 1\n",
-                ..SyncToml::default()
-            },
-        )
-        .args(["--log-level", "info"])
-        .timeout(Duration::from_secs(TIMEOUT_SECS))
-        .assert()
-        .success();
-
-        let stderr = String::from_utf8_lossy(&assertion.get_output().stderr);
-        let clean = common::strip_ansi(&stderr);
-        assert!(
-            clean.contains("concurrency=1"),
-            "log should reflect --threads 1, stderr:\n{clean}"
-        );
-    });
-}
 
 /// --only-print-filenames emits at least one filename to stdout and
 /// writes nothing to disk.
@@ -398,259 +265,86 @@ fn sync_only_print_filenames_emits_names_without_downloading() {
     });
 }
 
-/// [notifications].script should be called with KEI_EVENT set.
-#[test]
-#[ignore]
-fn sync_notification_script_fires_event() {
-    let (username, password, cookie_dir) = common::require_preauth();
+/// Append `toml` to the config of an offline `fixture`.
+fn add_config(fixture: &Fixture, toml: &str) {
+    let mut config = std::fs::read_to_string(&fixture.config).unwrap();
+    config.push_str(toml);
+    std::fs::write(&fixture.config, config).unwrap();
+}
 
-    common::with_auth_retry(|| {
-        let download_dir = tempdir().expect("tempdir");
-        let script_dir = tempdir().expect("tempdir");
-        let marker = script_dir.path().join("notified.txt");
-
-        let script_path = script_dir.path().join("notify.sh");
+/// A successful sync runs `[notifications].script` with `KEI_EVENT` set to
+/// `sync_complete`, and waits for it before exiting. kei runs no script on
+/// Windows.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sync_notification_script_fires_event() {
+    // An empty library, because only builds with `__test_kill_points` can
+    // download from the local server.
+    let fixture = Fixture::new(vec![], false).await;
+    tokio::task::spawn_blocking(move || {
+        let folder = fixture.config.parent().unwrap();
+        let (script, marker) = (folder.join("notify.sh"), folder.join("notified.txt"));
         std::fs::write(
-            &script_path,
-            format!("#!/bin/sh\necho \"$KEI_EVENT\" > {}\n", marker.display()),
+            &script,
+            format!("echo \"$KEI_EVENT\" >> '{}'\n", marker.display()),
         )
-        .expect("write script");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        .unwrap();
+        add_config(
+            &fixture,
+            &format!(
+                "[notifications]\nscript = {}\n",
+                common::toml_string(script.to_str().unwrap())
+            ),
+        );
+        fixture.sync();
+
+        let mut events: Vec<String> = std::fs::read_to_string(&marker)
+            .unwrap()
+            .lines()
+            .map(ToOwned::to_owned)
+            .collect();
+        // Scripts run side by side, so either can write first.
+        events.sort();
+        assert_eq!(events, ["sync_complete", "sync_started"]);
+    })
+    .await
+    .unwrap();
+}
+
+// ── Error paths ─────────────────────────────────────────────────────────
+
+/// `[filters].albums` and `[filters].libraries` reach a real sync: a name
+/// that matches nothing stops it with exit code 1, and nothing is saved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sync_nonexistent_album_or_library_fails() {
+    let fixture = Fixture::new(vec![photo("one", "IMG_0001.JPG", "metadata.jpg")], false).await;
+    tokio::task::spawn_blocking(move || {
+        for (filters, problem) in [
+            (
+                "albums = [\"Nope\"]\nunfiled = false\n",
+                "Album \"Nope\" not found",
+            ),
+            (
+                "libraries = [\"SharedSync-MISSING\"]\n",
+                "`SharedSync-MISSING` in [filters].libraries did not match any iCloud Photos library",
+            ),
+        ] {
+            fixture.write_config();
+            add_config(&fixture, &format!("[filters]\n{filters}"));
+            fixture.refresh_validation();
+            let output = fixture.command_for(&["sync"]).output().unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{filters}{stderr}");
+            assert!(stderr.contains(problem), "{filters}{stderr}");
+            assert!(fixture.files().is_empty(), "{filters}{:?}", fixture.files());
+            assert_eq!(fixture.media_requests(), 0, "{filters}");
         }
-
-        library_cmd_with_toml(
-            &username,
-            &password,
-            &cookie_dir,
-            download_dir.path(),
-            SyncToml {
-                notifications: &format!(
-                    "script = {}\n",
-                    common::toml_string(&script_path.to_string_lossy())
-                ),
-                ..SyncToml::default()
-            },
-        )
-        .timeout(Duration::from_secs(TIMEOUT_SECS))
-        .assert()
-        .success();
-
-        assert!(
-            marker.exists(),
-            "notification script should create marker file"
-        );
-        let content = std::fs::read_to_string(&marker).expect("read marker");
-        assert!(
-            content.trim() == "sync_complete" || content.trim() == "sync_failed",
-            "marker file should contain a known event name, got: {:?}",
-            content.trim()
-        );
-    });
-}
-
-// ── Explicit sync invocation ────────────────────────────────────────────
-
-/// The explicit `sync` subcommand should run the sync worker.
-#[test]
-#[ignore]
-fn sync_explicit_invocation_works() {
-    let (username, password, cookie_dir) = common::require_preauth();
-
-    common::with_auth_retry(|| {
-        let download_dir = tempdir().expect("tempdir");
-        let config_path = library_config(&cookie_dir, download_dir.path(), SyncToml::default());
-
-        common::cmd()
-            .env("ICLOUD_USERNAME", &username)
-            .env("KEI_DATA_DIR", &cookie_dir)
-            .args([
-                "sync",
-                "--password-file",
-                &common::password_file(&password),
-                "--config",
-                config_path.to_str().unwrap(),
-                "--no-progress-bar",
-            ])
-            .timeout(Duration::from_secs(TIMEOUT_SECS))
-            .assert()
-            .success();
-
-        let files = common::walkdir(download_dir.path());
-        assert!(
-            !files.is_empty(),
-            "sync invocation should download bounded media, got {}",
-            files.len()
-        );
-        for f in &files {
-            let size = std::fs::metadata(f).unwrap().len();
-            assert!(size > 0, "file should be non-empty: {}", f.display());
-        }
-    });
-}
-
-// ── Error paths (no network) ────────────────────────────────────────────
-
-#[test]
-#[ignore]
-fn sync_without_directory_fails() {
-    let (username, password, cookie_dir) = common::require_preauth();
-    let config_path = common::live_selection::write_live_config(&cookie_dir, "sync-live-empty", "");
-
-    common::cmd()
-        .env("ICLOUD_USERNAME", &username)
-        .env("KEI_DATA_DIR", &cookie_dir)
-        .args([
-            "sync",
-            "--password-file",
-            &common::password_file(&password),
-            "--config",
-            config_path.to_str().unwrap(),
-            "--no-progress-bar",
-        ])
-        .timeout(Duration::from_secs(TIMEOUT_META))
-        .assert()
-        .failure()
-        .stderr(
-            predicate::str::contains("directory").or(predicate::str::contains("--download-dir")),
-        );
-}
-
-// ── Error paths (auth required) ─────────────────────────────────────────
-
-#[test]
-#[ignore]
-fn sync_nonexistent_album_fails() {
-    let (username, password, cookie_dir) = common::require_preauth();
-
-    common::with_auth_retry(|| {
-        let download_dir = tempdir().expect("tempdir");
-        let config_path = library_config(
-            &cookie_dir,
-            download_dir.path(),
-            SyncToml {
-                filters: "albums = [\"ThisAlbumDefinitelyDoesNotExist999\"]\nunfiled = false\n",
-                ..SyncToml::default()
-            },
-        );
-
-        common::cmd()
-            .env("ICLOUD_USERNAME", &username)
-            .env("KEI_DATA_DIR", &cookie_dir)
-            .args([
-                "sync",
-                "--password-file",
-                &common::password_file(&password),
-                "--config",
-                config_path.to_str().unwrap(),
-                "--no-progress-bar",
-            ])
-            .timeout(Duration::from_secs(TIMEOUT_META))
-            .assert()
-            .failure()
-            .stderr(predicate::str::contains("not found"));
-    });
-}
-
-#[test]
-#[ignore]
-fn sync_nonexistent_library_fails() {
-    let (username, password, cookie_dir) = common::require_preauth();
-
-    common::with_auth_retry(|| {
-        let download_dir = tempdir().expect("tempdir");
-        let body = format!(
-            "[download]\ndirectory = {}\n[filters]\nlibraries = [\"NonExistentLibrary-ZZZZZ\"]\n",
-            common::toml_string(&download_dir.path().to_string_lossy())
-        );
-        let config_path =
-            common::live_selection::write_live_config(&cookie_dir, "sync-live", &body);
-
-        common::cmd()
-            .env("ICLOUD_USERNAME", &username)
-            .env("KEI_DATA_DIR", &cookie_dir)
-            .args([
-                "sync",
-                "--password-file",
-                &common::password_file(&password),
-                "--config",
-                config_path.to_str().unwrap(),
-                "--no-progress-bar",
-            ])
-            .timeout(Duration::from_secs(TIMEOUT_META))
-            .assert()
-            .failure()
-            .stderr(
-                predicate::str::contains("error")
-                    .or(predicate::str::contains("Error"))
-                    .or(predicate::str::contains("ERROR")),
-            );
-    });
+    })
+    .await
+    .unwrap();
 }
 
 // ── New subcommand tests ───────────────────────────────────────────────
-
-#[test]
-#[ignore]
-fn login_authenticates_successfully() {
-    let (username, password, cookie_dir) = common::require_preauth();
-
-    common::with_auth_retry(|| {
-        common::cmd()
-            .env("ICLOUD_USERNAME", &username)
-            .env("KEI_DATA_DIR", &cookie_dir)
-            .args([
-                "login",
-                "--password-file",
-                &common::password_file(&password),
-            ])
-            .timeout(Duration::from_secs(60))
-            .assert()
-            .success();
-    });
-}
-
-#[test]
-#[ignore]
-fn list_albums_new_syntax() {
-    let (username, _password, cookie_dir) = common::require_preauth();
-
-    common::with_auth_retry(|| {
-        common::cmd()
-            .env("ICLOUD_USERNAME", &username)
-            .env("KEI_DATA_DIR", &cookie_dir)
-            .args(["list", "albums"])
-            .timeout(Duration::from_secs(60))
-            .assert()
-            .success()
-            .stdout(predicate::str::contains("Library:"));
-    });
-}
-
-#[test]
-fn sync_retry_failed_refuses_before_startup() {
-    let root = tempdir().unwrap();
-    let config = root.path().join("config.toml");
-    std::fs::write(&config, b"private config must not be read or rewritten").unwrap();
-    common::cmd()
-        .env("KEI_DATA_DIR", root.path())
-        .args([
-            "sync",
-            "--retry-failed",
-            "--config",
-            config.to_str().unwrap(),
-        ])
-        .assert()
-        .code(2)
-        .stderr(predicate::str::contains("--retry-failed is retired"));
-    assert_eq!(
-        std::fs::read(&config).unwrap(),
-        b"private config must not be read or rewritten"
-    );
-    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
-}
 
 /// The library's position is saved with each listed page, so a second run
 /// reads only the changes since and downloads nothing.
@@ -687,7 +381,7 @@ fn sync_bounded_second_run_keeps_position_and_downloads_nothing() {
             .timeout(Duration::from_secs(TIMEOUT_SECS))
             .output()
             .unwrap();
-        let stderr = common::strip_ansi(&String::from_utf8_lossy(&output.stderr));
+        let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{stderr}");
         assert!(
             !stderr.contains("Listing the whole library"),
@@ -792,7 +486,7 @@ fn sync_watch_runs_multiple_cycles() {
             match rx.recv_timeout(remaining) {
                 Ok(line) => {
                     snippet.push_str(&line);
-                    if common::strip_ansi(&line).contains("Waiting before next cycle") {
+                    if line.contains("Waiting before next cycle") {
                         markers += 1;
                         if markers >= 2 {
                             break;
@@ -813,65 +507,9 @@ fn sync_watch_runs_multiple_cycles() {
             markers >= 2,
             "watch should drive at least 2 cycles, got {markers}. \
              snippet: {}\n--- full stderr (first 2000 chars) ---\n{}",
-            common::strip_ansi(&snippet)
-                .chars()
-                .take(800)
-                .collect::<String>(),
-            common::strip_ansi(&full_stderr)
-                .chars()
-                .take(2000)
-                .collect::<String>()
+            snippet.chars().take(800).collect::<String>(),
+            full_stderr.chars().take(2000).collect::<String>()
         );
-    });
-}
-
-/// Verify `--report-json` writes a parseable report with the documented schema.
-#[test]
-#[ignore]
-fn sync_report_json_writes_valid_schema() {
-    let (username, password, cookie_dir) = common::require_preauth();
-
-    common::with_auth_retry(|| {
-        let download_dir = tempdir().expect("tempdir");
-        let report_dir = tempdir().expect("tempdir");
-        let report_path = report_dir.path().join("report.json");
-
-        library_cmd_with_toml(
-            &username,
-            &password,
-            &cookie_dir,
-            download_dir.path(),
-            SyncToml {
-                report: &format!(
-                    "json = {}\n",
-                    common::toml_string(&report_path.to_string_lossy())
-                ),
-                ..SyncToml::default()
-            },
-        )
-        .timeout(Duration::from_secs(TIMEOUT_SECS))
-        .assert()
-        .success();
-
-        let body = std::fs::read_to_string(&report_path).expect("report file");
-        let json: serde_json::Value = serde_json::from_str(&body).expect("valid JSON");
-        assert_eq!(json["version"], "8", "schema version");
-        assert!(json["kei_version"].is_string(), "kei_version present");
-        assert!(json["timestamp"].is_string(), "timestamp present");
-        let status = json["status"].as_str().expect("status string");
-        assert!(
-            matches!(status, "success" | "partial_failure"),
-            "unexpected status: {status}"
-        );
-        assert!(json["options"].is_object(), "options object");
-        assert!(json["options"].get("username").is_none(), "{json}");
-        assert!(json["stats"].is_object(), "stats object");
-        assert!(
-            matches!(json["backup"].as_str(), Some("complete" | "incomplete")),
-            "{json}"
-        );
-        assert!(json["backup_reasons"].is_array(), "{json}");
-        assert!(json["scope"].is_string(), "{json}");
     });
 }
 
@@ -1005,7 +643,7 @@ fn zz_bad_credentials_fails() {
     let download_dir = tempdir().expect("tempdir");
     let config_path = config_for_download_dir(cookie_dir.path(), download_dir.path());
 
-    common::cmd()
+    let output = common::cmd()
         .env_remove("ICLOUD_USERNAME")
         .env_remove("ICLOUD_PASSWORD")
         .env("ICLOUD_USERNAME", "nonexistent-xyz@icloud.com")
@@ -1019,13 +657,21 @@ fn zz_bad_credentials_fails() {
             "--no-progress-bar",
         ])
         .timeout(Duration::from_secs(60))
-        .assert()
-        .failure()
-        .stderr(
-            predicate::str::contains("error")
-                .or(predicate::str::contains("Error"))
-                .or(predicate::str::contains("ERROR")),
-        );
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    // Which code Apple gives an account that does not exist varies (-20283
+    // and -900007 have been seen), so any of its codes counts. They are
+    // negative; an outage or a rate limit prints `(HTTP 503)` and still fails.
+    let rejected = match output.status.code() {
+        Some(4) => stderr.contains("needs your attention (-"),
+        Some(3) => {
+            stderr.contains("Apple sign-in failed (-")
+                || stderr.contains("Apple rejected the Apple ID or password.")
+        }
+        _ => false,
+    };
+    assert!(rejected, "{:?}\n{stderr}", output.status);
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────

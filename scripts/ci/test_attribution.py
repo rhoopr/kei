@@ -154,7 +154,11 @@ class AttributionTests(unittest.TestCase):
                                  f'python3 "$CLAUDE_PROJECT_DIR/scripts/ci/attribution.py" {mode}')
 
     def test_hooks_ignore_input_they_cannot_read(self):
-        self.assertEqual(run("stop", self.repo.path, "not json").returncode, 0)
+        no_tool_input = json.dumps({"tool_name": "Bash"})
+        for mode, stdin in [("stop", "not json"), ("pre-tool-use", "not json"), ("pre-tool-use", no_tool_input)]:
+            with self.subTest(mode=mode, stdin=stdin):
+                result = run(mode, self.repo.path, stdin)
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
 
 
 if __name__ == "__main__":

@@ -142,36 +142,6 @@ pub(super) fn ftyp_prefix(brand: &[u8; 4]) -> Vec<u8> {
     bytes
 }
 
-pub(super) fn malformed_iinf_meta_box() -> Vec<u8> {
-    let mut hdlr: Vec<u8> = Vec::new();
-    hdlr.extend_from_slice(&0x21_u32.to_be_bytes());
-    hdlr.extend_from_slice(b"hdlr");
-    hdlr.extend_from_slice(&[0; 4]);
-    hdlr.extend_from_slice(&[0; 4]);
-    hdlr.extend_from_slice(b"pict");
-    hdlr.extend_from_slice(&[0; 12]);
-    hdlr.push(0);
-
-    let mut iinf: Vec<u8> = Vec::new();
-    // size = 9 (header 8 + body 1); body is 1 byte but Iinf::decode_body
-    // requires at least version+flags+entry_count (6 bytes).
-    iinf.extend_from_slice(&0x09_u32.to_be_bytes());
-    iinf.extend_from_slice(b"iinf");
-    iinf.push(0);
-
-    let mut meta_body: Vec<u8> = Vec::new();
-    meta_body.extend_from_slice(&[0; 4]);
-    meta_body.extend_from_slice(&hdlr);
-    meta_body.extend_from_slice(&iinf);
-
-    let mut meta_box: Vec<u8> = Vec::new();
-    let total = (8 + meta_body.len()) as u32;
-    meta_box.extend_from_slice(&total.to_be_bytes());
-    meta_box.extend_from_slice(b"meta");
-    meta_box.extend_from_slice(&meta_body);
-    meta_box
-}
-
 pub(super) fn xmp_and_primary_item_ids(bytes: &[u8]) -> (u32, u32) {
     let (_, iinf, _, iref, primary_item_id, _) = find_meta_layout(bytes).unwrap();
     let iinf_layout = parse_iinf(bytes, iinf).unwrap();
@@ -279,8 +249,8 @@ pub(super) fn decode_iloc_from_heic(bytes: &[u8]) -> Option<Iloc> {
 pub(super) const MATRIX_XMP: &[u8] = b"<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF><rdf:Description><xmp:Rating xmlns:xmp='http://ns.adobe.com/xap/1.0/'>4</xmp:Rating></rdf:Description></rdf:RDF></x:xmpmeta>";
 
 /// One HEIF item for [`build_heic`]. `data` is placed in the top-level
-/// `mdat` for construction method 0; construction methods 1 and 2 leave it
-/// empty and use `offset`/`length` verbatim.
+/// `mdat` for construction method 0; construction method 1 leaves it empty and
+/// uses `offset`/`length` verbatim.
 pub(super) struct ItemSpec {
     pub(super) item_id: u32,
     pub(super) item_type: [u8; 4],
@@ -292,8 +262,8 @@ pub(super) struct ItemSpec {
 }
 
 /// A hand-built HEIF file covering layout shapes the real `sample.heic`
-/// fixture cannot express: grid/dimg derivation, construction methods 1
-/// and 2, item ids above `u16`, and files with no `iref`.
+/// fixture cannot express: grid/dimg derivation, construction method 1, item
+/// ids above `u16`, and files with no `iref`.
 pub(super) struct HeicSpec {
     pub(super) iloc_version: u8,
     pub(super) offset_size: u8,
@@ -499,7 +469,7 @@ pub(super) fn resolve_item_data(bytes: &[u8], item_id: u32) -> Vec<u8> {
 /// covered too.
 pub(super) fn extract_xmp_raw(bytes: &[u8]) -> Option<Vec<u8>> {
     let (_, iinf, iloc, iref, primary_item_id, _) = find_meta_layout(bytes).ok()?;
-    let (location, _, _, _, _, _, _) =
+    let (location, _, _, _, _, _) =
         locate_xmp(bytes, iinf, iloc, iref, primary_item_id, bytes.len()).ok()?;
     let location = location?;
     Some(bytes[location.extent_start..location.extent_start + location.extent_length].to_vec())
@@ -512,16 +482,6 @@ pub(super) fn meta_child_bytes(bytes: &[u8], kind: &[u8; 4]) -> Option<Vec<u8>> 
         .iter()
         .find(|child| child.kind == *kind)
         .map(|child| bytes[child.start..child.end()].to_vec())
-}
-
-pub(super) fn set_test_primary_item_id(bytes: &mut [u8], item_id: u16) {
-    let (meta, _, _, _, _, prefix) = find_meta_layout(bytes).expect("meta layout");
-    let pitm = scan_raw_boxes(bytes, meta.body_start() + prefix, meta.end())
-        .expect("meta children")
-        .into_iter()
-        .find(|child| child.kind == *b"pitm")
-        .expect("pitm");
-    bytes[pitm.body_start() + 4..pitm.body_start() + 6].copy_from_slice(&item_id.to_be_bytes());
 }
 
 pub(super) fn duplicate_meta_child(bytes: &[u8], kind: [u8; 4]) -> Vec<u8> {
@@ -740,39 +700,6 @@ fn little_tiff_entry(tag: u16, field_type: u16, count: u32, value: u32) -> [u8; 
     entry
 }
 
-pub(super) fn capture_exif_payload(duplicate_datetime: bool) -> Vec<u8> {
-    const IFD0_OFFSET: u32 = 8;
-    const EXIF_IFD_OFFSET: u32 = 26;
-    let exif_count = 2_u16 + u16::from(duplicate_datetime);
-    let data_start = EXIF_IFD_OFFSET + 2 + u32::from(exif_count) * 12 + 4;
-    let second_datetime_offset = data_start + 20;
-    let offset_value = data_start + if duplicate_datetime { 40 } else { 20 };
-
-    let mut tiff = Vec::new();
-    tiff.extend_from_slice(b"II");
-    tiff.extend_from_slice(&42_u16.to_le_bytes());
-    tiff.extend_from_slice(&IFD0_OFFSET.to_le_bytes());
-    tiff.extend_from_slice(&1_u16.to_le_bytes());
-    tiff.extend_from_slice(&little_tiff_entry(0x8769, 4, 1, EXIF_IFD_OFFSET));
-    tiff.extend_from_slice(&0_u32.to_le_bytes());
-    tiff.extend_from_slice(&exif_count.to_le_bytes());
-    tiff.extend_from_slice(&little_tiff_entry(0x9003, 2, 20, data_start));
-    if duplicate_datetime {
-        tiff.extend_from_slice(&little_tiff_entry(0x9003, 2, 20, second_datetime_offset));
-    }
-    tiff.extend_from_slice(&little_tiff_entry(0x9011, 2, 7, offset_value));
-    tiff.extend_from_slice(&0_u32.to_le_bytes());
-    tiff.extend_from_slice(b"2023:09:03 09:28:14\0");
-    if duplicate_datetime {
-        tiff.extend_from_slice(b"2023:09:03 09:28:14\0");
-    }
-    tiff.extend_from_slice(b"+03:00\0");
-
-    let mut payload = vec![0_u8; 4];
-    payload.extend_from_slice(&tiff);
-    payload
-}
-
 /// A HEIC whose primary image's EXIF stores `SceneType` as a SHORT, where
 /// the EXIF standard requires UNDEFINED, next to a camera capture time of
 /// 2019-05-04 03:02:01 at +03:00. little_exif rejects the whole EXIF block;
@@ -820,33 +747,6 @@ pub(crate) fn heic_with_short_scene_type_and(dated: bool, primary_xmp: Option<&[
         (7, packet)
     });
     heic_with_items(&[(6, &payload)], xmp, cdsc)
-}
-
-pub(super) fn capture_exif_payload_with_thumbnail_alias() -> Vec<u8> {
-    const IFD0_OFFSET: u32 = 8;
-    const EXIF_IFD_OFFSET: u32 = 50;
-    const DATETIME_OFFSET: u32 = 80;
-    const OFFSET_TIME_OFFSET: u32 = 100;
-
-    let mut tiff = Vec::new();
-    tiff.extend_from_slice(b"II");
-    tiff.extend_from_slice(&42_u16.to_le_bytes());
-    tiff.extend_from_slice(&IFD0_OFFSET.to_le_bytes());
-    tiff.extend_from_slice(&3_u16.to_le_bytes());
-    tiff.extend_from_slice(&little_tiff_entry(0x0201, 4, 1, DATETIME_OFFSET));
-    tiff.extend_from_slice(&little_tiff_entry(0x0202, 4, 1, 20));
-    tiff.extend_from_slice(&little_tiff_entry(0x8769, 4, 1, EXIF_IFD_OFFSET));
-    tiff.extend_from_slice(&0_u32.to_le_bytes());
-    tiff.extend_from_slice(&2_u16.to_le_bytes());
-    tiff.extend_from_slice(&little_tiff_entry(0x9003, 2, 20, DATETIME_OFFSET));
-    tiff.extend_from_slice(&little_tiff_entry(0x9011, 2, 7, OFFSET_TIME_OFFSET));
-    tiff.extend_from_slice(&0_u32.to_le_bytes());
-    tiff.extend_from_slice(b"2023:09:03 09:28:14\0");
-    tiff.extend_from_slice(b"+03:00\0");
-
-    let mut payload = vec![0_u8; 4];
-    payload.extend_from_slice(&tiff);
-    payload
 }
 
 pub(crate) fn heic_with_exif_items(

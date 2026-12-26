@@ -1,10 +1,6 @@
-#![allow(
-    clippy::print_stdout,
-    reason = "CLI subcommand whose primary purpose is to print a status report to stdout"
-)]
-
 use crate::cli;
 use crate::config;
+use crate::output::println;
 use crate::sync_core::state::{Completeness, FileState};
 
 use super::{LISTING_CAP, print_truncation_tail};
@@ -17,20 +13,66 @@ pub(crate) async fn run_status(
 ) -> anyhow::Result<()> {
     let (location, state) = super::core_state(globals, toml).await?;
     let Some(state) = state else {
-        println!("No state database found at {}", location.current.display());
-        println!("Run `kei sync` first to create it.");
+        println!("No sync yet. Run `kei sync` to start.");
+        // Another data folder than the service's looks the same as no sync.
+        if let Some(folder) = location.current.parent() {
+            println!("kei looked in the data folder {}", folder.display());
+        }
         return Ok(());
     };
+    // Read before the counts, so they are never older than a finished run.
+    let mut last = state.last_run().await?;
+    let mut running = false;
+    // A sync that was killed, lost power or stopped on an error leaves its
+    // run unfinished too, but no longer holds the account lock.
+    if last.as_ref().is_some_and(|run| run.finished_at.is_none()) {
+        let (username, _, domain, cookie_dir) =
+            config::resolve_auth(globals, &cli::PasswordArgs::default(), toml)?;
+        running = crate::auth::session_lock_held(&cookie_dir, &username, domain.as_str()).await?;
+        if !running {
+            // It may have finished since the first read.
+            last = state.last_run().await?;
+        }
+    }
     let completeness = state.completeness().await?;
     let carried_over = state.list_imported().await?;
     // Only a file still there is left over; one the user removed is not.
     let directory = super::state_directory(toml, &state).await?;
-    let leftovers =
-        crate::sync_core::upgrade::leftovers_on_disk(&state, directory.as_deref()).await?;
+    let (temporary, leftovers): (Vec<_>, Vec<_>) =
+        crate::sync_core::upgrade::leftovers_on_disk(&state, directory.as_deref())
+            .await?
+            .into_iter()
+            .partition(|leftover| leftover.temporary);
     let shared_folders = crate::sync_core::plan::shared_album_folders(&state).await?;
     let config = status_config(globals, toml);
+    let zones = state.zones().await?;
 
-    println!("State Database: {}", location.current.display());
+    println!("{}", backup_line(last.as_ref(), running, completeness));
+    println!("  Scope: {}", scope_line(&state, &config, &zones).await?);
+    println!("  {BACKUP_RECORD_BASIS}");
+    if let Some(run) = &last {
+        println!();
+        match run.finished_at {
+            None if running => {
+                println!("Sync in progress:   started {}", local_time(run.started_at))
+            }
+            None => println!(
+                "Last sync:           stopped before it finished (started {}); the next sync \
+                 continues from there",
+                local_time(run.started_at)
+            ),
+            Some(finished) => {
+                println!("Last sync started:   {}", local_time(run.started_at));
+                println!(
+                    "Last sync finished:  {} ({}; {} downloaded, {} failed)",
+                    local_time(finished),
+                    run.outcome.as_deref().unwrap_or("unknown"),
+                    run.downloaded,
+                    run.failed
+                );
+            }
+        }
+    }
     println!();
     println!("Backup:");
     println!("  Saved:            {}", completeness.done);
@@ -71,11 +113,18 @@ pub(crate) async fn run_status(
             leftovers.len()
         );
     }
+    if !temporary.is_empty() {
+        println!(
+            "  Temporary files:  {} (left by a metadata write kei was stopped during; check \
+             them, then delete them, see --leftovers)",
+            temporary.len()
+        );
+    }
     if let Ok(config) = &config
         && config.metadata.writes_anything()
     {
-        let zones = selected_zones(config, &state.zones().await?);
-        let metadata = crate::sync_core::metadata::backlog(&state, zones).await?;
+        let selected = selected_zones(config, &zones);
+        let metadata = crate::sync_core::metadata::backlog(&state, selected).await?;
         println!();
         println!("Metadata:");
         println!(
@@ -100,7 +149,6 @@ pub(crate) async fn run_status(
         }
         print_truncation_tail(shared_folders.len(), shared_folders.len().min(LISTING_CAP));
     }
-    let zones = state.zones().await?;
     if !zones.is_empty() {
         println!();
         println!("Libraries:");
@@ -116,31 +164,7 @@ pub(crate) async fn run_status(
         }
     }
     println!();
-    let last = state.last_run().await?;
-    if let Some(run) = &last {
-        let time = |seconds: i64| {
-            chrono::DateTime::from_timestamp(seconds, 0).map_or_else(
-                || "unknown".to_owned(),
-                |time| time.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
-            )
-        };
-        match run.finished_at {
-            None => println!("Sync in progress:   started {}", time(run.started_at)),
-            Some(finished) => {
-                println!("Last sync started:   {}", time(run.started_at));
-                println!(
-                    "Last sync finished:  {} ({}; {} downloaded, {} failed)",
-                    time(finished),
-                    run.outcome.as_deref().unwrap_or("unknown"),
-                    run.downloaded,
-                    run.failed
-                );
-            }
-        }
-    }
-    println!("{}", backup_line(last.as_ref(), completeness));
-    println!("  Scope: {}", scope_line(&state, &config, &zones).await?);
-    println!("  {BACKUP_RECORD_BASIS}");
+    println!("State Database: {}", location.current.display());
 
     let sections: [(bool, &str, &[FileState]); 3] = [
         (args.failed, "Failed copies:", &[FileState::Failed]),
@@ -194,18 +218,42 @@ pub(crate) async fn run_status(
         }
         print_truncation_tail(leftovers.len(), leftovers.len().min(LISTING_CAP));
     }
+    if args.leftovers && !temporary.is_empty() {
+        println!();
+        println!(
+            "Temporary metadata files (left by a metadata write kei was stopped during. The \
+             photo or the file changed since, so kei keeps them: they may hold an earlier \
+             version of the photo. Check them, then delete them while kei is not running. \
+             `kei reset leftovers` dismisses this list):"
+        );
+        for leftover in temporary.iter().take(LISTING_CAP) {
+            println!("  {} ({} bytes)", leftover.path, leftover.size);
+        }
+        print_truncation_tail(temporary.len(), temporary.len().min(LISTING_CAP));
+    }
     Ok(())
+}
+
+/// A run's time on this computer's clock, with the UTC offset so it can be
+/// matched to the log, which is in UTC.
+fn local_time(seconds: i64) -> String {
+    crate::dates::Timestamp::from_second(seconds)
+        .and_then(|time| {
+            crate::dates::LocalTime::in_host_zone(time).render("%Y-%m-%d %H:%M:%S %:z")
+        })
+        .unwrap_or_else(|_| "unknown".to_owned())
 }
 
 /// One line saying whether the recorded backup is complete.
 fn backup_line(
     last: Option<&crate::sync_core::state::RunRow>,
+    running: bool,
     completeness: Completeness,
 ) -> String {
     let Some(last) = last else {
         return backup_record("no sync has completed yet");
     };
-    if last.finished_at.is_none() {
+    if running {
         return backup_record("sync is currently in progress");
     }
     let mut reasons = Vec::new();
@@ -213,7 +261,7 @@ fn backup_line(
         Some("complete") => {}
         Some("interrupted") => reasons.push("last sync was interrupted".to_owned()),
         Some(other) => reasons.push(format!("last sync status is {other}")),
-        None => reasons.push("last sync did not record completion".to_owned()),
+        None => reasons.push("last sync stopped before it finished".to_owned()),
     }
     if completeness.failed > 0 {
         reasons.push(format!(

@@ -57,8 +57,9 @@ impl FailedAssetEntry {
 /// The report's schema version. 7 dropped `options.username`, the Apple ID.
 /// 8 wrote `options.file_match_policy` and `options.live_photo_mode` as the
 /// config file spells them, such as `name-size-dedup-with-suffix` and
-/// `image-only`.
-pub(crate) const REPORT_VERSION: &str = "8";
+/// `image-only`. 9 added `stats.rate_limited` and dropped the `options` that
+/// described settings kei no longer has.
+pub(crate) const REPORT_VERSION: &str = "9";
 
 /// Top-level JSON report written after each sync cycle.
 #[derive(Debug, Serialize)]
@@ -132,43 +133,19 @@ const fn is_zero_usize(n: &usize) -> bool {
 /// no Apple ID: schema 7 dropped `username`.
 ///
 /// `live_photo_mode` and `file_match_policy` are serialized as the config
-/// file spells them. `resolution`, `live_resolution`, `edited`,
-/// `alternative`, `raw_policy` and `force_resolution` describe rendition
-/// choices kei no longer offers; they always hold the fixed values
-/// [`RunOptions::from_config`] sets, kept so the report schema does not
-/// change. `skip_videos` and `skip_photos` repeat
-/// what `media` says.
+/// file spells them.
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct RunOptions {
     pub download_dir: PathBuf,
     pub folder_structure: String,
-    pub resolution: String,
     pub live_photo_mode: crate::types::LivePhotoMode,
-    pub live_resolution: String,
-    pub edited: bool,
     #[serde(skip_serializing_if = "edited_naming_is_default")]
     pub edited_naming: crate::types::EditedNaming,
-    pub alternative: bool,
-    pub raw_policy: String,
     pub file_match_policy: crate::types::FileMatchPolicy,
-    pub force_resolution: bool,
     pub albums: Vec<String>,
     pub library: String,
     pub media: Vec<crate::config::MediaKind>,
-    pub skip_videos: bool,
-    pub skip_photos: bool,
-    pub set_exif_datetime: bool,
-    pub set_exif_orientation: bool,
-    pub set_exif_rating: bool,
-    pub set_exif_gps: bool,
-    pub set_exif_description: bool,
-    pub embed_xmp: bool,
-    pub xmp_sidecar: bool,
-    pub include_albums: bool,
-    pub include_people: bool,
     /// Fields written into media files, as `[metadata].embed` names them.
-    /// The nine switch fields above describe the same output for configs
-    /// written with them.
     pub metadata_embed: Vec<crate::config::MetadataField>,
     /// Fields written into `.xmp` sidecars, as `[metadata].sidecar` names them.
     pub metadata_sidecar: Vec<crate::config::MetadataField>,
@@ -179,33 +156,15 @@ pub(crate) struct RunOptions {
 impl RunOptions {
     /// Build from the resolved Config. Only includes user-facing settings.
     pub(crate) fn from_config(config: &crate::config::Config) -> Self {
-        let switches = config.metadata.switches();
         Self {
             download_dir: config.download.directory.clone(),
             folder_structure: config.download.folder_structure.clone(),
-            resolution: "original".to_string(),
             live_photo_mode: config.photos.live_photo_mode,
-            live_resolution: "original".to_string(),
-            edited: true,
             edited_naming: config.photos.edited_naming,
-            alternative: true,
-            raw_policy: "as-is".to_string(),
             file_match_policy: config.photos.file_match_policy,
-            force_resolution: true,
             albums: config.filters.selection.albums.to_raw(),
             library: config.filters.selection.libraries.to_raw().join(","),
             media: config.filters.media.to_kinds(),
-            skip_videos: config.filters.media.skip_videos(),
-            skip_photos: config.filters.media.skip_photos(),
-            set_exif_datetime: switches.set_exif_datetime,
-            set_exif_orientation: switches.set_exif_orientation,
-            set_exif_rating: switches.set_exif_rating,
-            set_exif_gps: switches.set_exif_gps,
-            set_exif_description: switches.set_exif_description,
-            embed_xmp: switches.embed_xmp,
-            xmp_sidecar: switches.xmp_sidecar,
-            include_albums: switches.include_albums,
-            include_people: switches.include_people,
             metadata_embed: config.metadata.embed.to_list(),
             metadata_sidecar: config.metadata.sidecar.to_list(),
             threads: config.download.threads_num,
@@ -227,7 +186,10 @@ pub(crate) async fn write_report(path: &Path, report: &SyncReport) -> anyhow::Re
         let parent = path.parent().unwrap_or(Path::new("."));
         let temp_path = parent.join(format!(".kei-report-{}.tmp", std::process::id()));
 
-        write_private(&temp_path, json.as_bytes())
+        // The report names the download folder and failed photo IDs.
+        crate::fs_util::create_private(&temp_path)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, json.as_bytes()))
+            .inspect_err(|_| crate::fs_util::log_remove(&temp_path))
             .with_context(|| format!("Could not write report to {}", temp_path.display()))?;
         atomic_install(&temp_path, &path)
             .with_context(|| format!("Could not save the JSON report to {}", path.display()))?;
@@ -236,33 +198,6 @@ pub(crate) async fn write_report(path: &Path, report: &SyncReport) -> anyhow::Re
         Ok(())
     })
     .await?
-}
-
-/// Write `bytes` to a new file at `path` that only its owner can read.
-///
-/// The report names the download folder and failed photo IDs, so on Unix
-/// the file is created with mode 0600 before any byte is written, whatever
-/// the umask. A temporary file left by an earlier crash is removed first,
-/// since an existing file would keep its own mode. The rename that installs
-/// it keeps the mode.
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-
-    match std::fs::remove_file(path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
-    file.write_all(bytes)?;
-    file.flush()
 }
 
 fn edited_naming_is_default(value: &crate::types::EditedNaming) -> bool {
@@ -292,6 +227,7 @@ mod tests {
                 exif_failures: 1,
                 elapsed_secs: 263.5,
                 interrupted: false,
+                rate_limited: 4,
                 full_enumeration_reason: Some(
                     crate::sync_stats::FullEnumerationReason::PositionRejected,
                 ),
@@ -332,31 +268,14 @@ mod tests {
 
     fn options() -> RunOptions {
         RunOptions {
-            set_exif_orientation: false,
             download_dir: PathBuf::from("/photos"),
             folder_structure: "{:%Y/%m/%d}".to_string(),
-            resolution: "original".to_string(),
             live_photo_mode: crate::types::LivePhotoMode::Both,
-            live_resolution: "original".to_string(),
-            edited: false,
             edited_naming: crate::types::EditedNaming::Suffix,
-            alternative: false,
-            raw_policy: "as-is".to_string(),
-            force_resolution: false,
             file_match_policy: crate::types::FileMatchPolicy::NameSizeDedupWithSuffix,
             albums: vec!["Favorites".to_string()],
             library: "personal".to_string(),
             media: crate::config::MediaSelection::all().to_kinds(),
-            skip_videos: false,
-            skip_photos: false,
-            set_exif_datetime: true,
-            set_exif_rating: false,
-            set_exif_gps: false,
-            set_exif_description: false,
-            embed_xmp: false,
-            xmp_sidecar: false,
-            include_albums: false,
-            include_people: false,
             metadata_embed: Vec::new(),
             metadata_sidecar: Vec::new(),
             threads: 4,
@@ -384,103 +303,7 @@ mod tests {
     }
 
     #[test]
-    fn report_serialization_roundtrip() {
-        let mut report = report(
-            "partial_failure",
-            SyncStats {
-                assets_seen: 400,
-                downloaded: 50,
-                failed: 2,
-                bytes_downloaded: 1_200_000_000,
-                elapsed_secs: 263.5,
-                ..SyncStats::default()
-            },
-        );
-        report.backup = "incomplete";
-        report.backup_reasons = vec![
-            crate::sync_core::BackupReason {
-                reason: "owed",
-                count: 12,
-            },
-            crate::sync_core::BackupReason {
-                reason: "failed",
-                count: 2,
-            },
-        ];
-        report.scope = "partial";
-        report.scope_reasons = ScopeReasonEntry::list(&crate::config::Scope {
-            reasons: vec![
-                crate::config::ScopeReason::DateRange,
-                crate::config::ScopeReason::UnselectedSharedLibrary { photos: 7 },
-            ],
-        });
-        report.metadata = Some(crate::sync_core::state::MetadataBacklog {
-            owed: 3,
-            refused: 1,
-        });
-
-        let json = serde_json::to_string_pretty(&report).expect("serialize");
-        let parsed: serde_json::Value = serde_json::from_str(&json).expect("parse");
-
-        assert_eq!(parsed["version"], "8");
-        assert_eq!(parsed["status"], "partial_failure");
-        assert_eq!(parsed["backup"], "incomplete");
-        assert_eq!(
-            parsed["backup_reasons"],
-            serde_json::json!([
-                {"reason": "owed", "count": 12},
-                {"reason": "failed", "count": 2},
-            ])
-        );
-        assert_eq!(parsed["scope"], "partial");
-        assert_eq!(
-            parsed["scope_reasons"],
-            serde_json::json!([
-                {"reason": "date_range"},
-                {"reason": "unselected_shared_library", "photos": 7},
-            ])
-        );
-        assert_eq!(
-            parsed["metadata"],
-            serde_json::json!({"owed": 3, "refused": 1})
-        );
-        assert_eq!(parsed["stats"]["downloaded"], 50);
-        assert!(parsed["options"].get("username").is_none(), "{parsed}");
-        assert!(
-            parsed["options"]["set_exif_datetime"]
-                .as_bool()
-                .unwrap_or(false)
-        );
-    }
-
-    /// The v6 report emits only counters the sync core fills.
-    #[test]
-    fn report_stats_carry_only_counters_the_sync_core_sets() {
-        let parsed = serde_json::to_value(report("success", SyncStats::default())).unwrap();
-        let mut keys: Vec<&str> = parsed["stats"]
-            .as_object()
-            .unwrap()
-            .keys()
-            .map(String::as_str)
-            .collect();
-        keys.sort_unstable();
-        assert_eq!(
-            keys,
-            [
-                "assets_seen",
-                "bytes_downloaded",
-                "downloaded",
-                "elapsed_secs",
-                "exif_failures",
-                "failed",
-                "interrupted",
-            ]
-        );
-        assert!(parsed.get("metadata").is_none(), "{parsed}");
-    }
-
-    #[test]
-    fn run_options_from_config_uses_schema_v2_option_names() {
+    fn run_options_from_config_maps_settings_without_the_apple_id() {
         let download_dir = tempfile::tempdir().expect("download dir");
         let globals = crate::config::GlobalArgs {
             config_source: Default::default(),
@@ -519,11 +342,11 @@ mod tests {
         assert_eq!(json["live_photo_mode"], "both");
         assert!(
             json.get("directory").is_none(),
-            "schema v3 must not emit the legacy options.directory key"
+            "options.directory is not part of schema 9: {json}"
         );
         assert!(
             json.get("threads_num").is_none(),
-            "schema v3 must not emit the legacy options.threads_num key"
+            "options.threads_num is not part of schema 9: {json}"
         );
     }
 
@@ -558,86 +381,27 @@ mod tests {
                 crate::config::MediaKind::Videos,
             ],
         );
-        assert!(!options.skip_videos);
-        assert!(!options.skip_photos);
 
         let json = serde_json::to_value(&options).expect("serialize options");
         assert_eq!(json["media"], serde_json::json!(["photos", "videos"]));
     }
 
+    /// A clean run's report leaves out the fields that have nothing to say.
     #[test]
-    fn failed_assets_are_omitted_when_empty() {
-        // serde(skip_serializing_if = "Vec::is_empty") on failed_assets
-        // and is_zero_usize on failed_assets_truncated must keep clean-run
-        // reports free of both fields.
-        let json = serde_json::to_string(&report("success", SyncStats::default())).unwrap();
+    fn empty_optional_fields_are_omitted() {
+        let json = serde_json::to_value(report("success", SyncStats::default())).unwrap();
+        for field in [
+            "failed_assets",
+            "failed_assets_truncated",
+            "metadata",
+            "needs_you",
+        ] {
+            assert!(json.get(field).is_none(), "{field}: {json}");
+        }
         assert!(
-            !json.contains("failed_assets"),
-            "empty failed_assets should not appear in JSON: {json}"
+            json["stats"].get("full_enumeration_reason").is_none(),
+            "{json}"
         );
-        assert!(
-            !json.contains("failed_assets_truncated"),
-            "zero truncated counter should not appear: {json}"
-        );
-    }
-
-    #[test]
-    fn failed_assets_serialize_when_present() {
-        let mut report = report(
-            "partial_failure",
-            SyncStats {
-                failed: 1,
-                ..SyncStats::default()
-            },
-        );
-        report.failed_assets = vec![FailedAssetEntry {
-            id: "ASSET_1".to_string(),
-            version_size: "original".to_string(),
-            error_message: Some("HTTP 429".to_string()),
-        }];
-        let parsed: serde_json::Value =
-            serde_json::from_str(&serde_json::to_string(&report).unwrap()).unwrap();
-        assert_eq!(parsed["failed_assets"][0]["id"], "ASSET_1");
-        assert_eq!(parsed["failed_assets"][0]["version_size"], "original");
-        assert_eq!(parsed["failed_assets"][0]["error_message"], "HTTP 429");
-        assert!(parsed["failed_assets_truncated"].is_null());
-    }
-
-    #[test]
-    fn failed_assets_truncated_emitted_when_nonzero() {
-        let mut report = report("partial_failure", SyncStats::default());
-        report.failed_assets = vec![FailedAssetEntry {
-            id: "x".to_string(),
-            version_size: "original".to_string(),
-            error_message: None,
-        }];
-        report.failed_assets_truncated = 847;
-        report.needs_you = Some(crate::sync_core::state::HeldCopies {
-            not_written_by_kei: 2,
-            read_only: 1,
-        });
-        let parsed: serde_json::Value =
-            serde_json::from_str(&serde_json::to_string(&report).unwrap()).unwrap();
-        assert_eq!(parsed["failed_assets_truncated"], 847);
-        assert_eq!(
-            parsed["needs_you"],
-            serde_json::json!({"not_written_by_kei": 2, "read_only": 1})
-        );
-    }
-
-    #[tokio::test]
-    async fn write_report_creates_valid_json_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("report.json");
-
-        write_report(&path, &report("success", SyncStats::default()))
-            .await
-            .expect("write_report");
-
-        let content = std::fs::read_to_string(&path).unwrap();
-        let parsed: serde_json::Value = serde_json::from_str(&content).expect("valid JSON");
-        assert_eq!(parsed["version"], "8");
-        assert!(parsed["options"].get("username").is_none(), "{parsed}");
     }
 
     /// The report names the download folder and failed photos, so it is

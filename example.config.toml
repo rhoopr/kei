@@ -101,7 +101,7 @@ threads = 10
 # verified. Exclude *.kei-tmp in tools that watch the download folder. A failed
 # download is retried 3 times in a row, then again on later syncs. Neither is
 # configurable. If kei is stopped while writing metadata into a photo, a
-# full-size .kei-metadata-<number>-<number>.kei-tmp copy can stay beside it.
+# full-size kei-metadata-<number>-<number>.kei-tmp copy can stay beside it.
 # The next sync removes it once it proves the file is the one it wrote; one it
 # cannot prove, or one an earlier release left, is safe to delete while kei is
 # not running.
@@ -109,7 +109,7 @@ threads = 10
 [filters]
 # Option: filters.libraries
 # Default value: ["primary"]
-# Valid values: array of selectors: primary, shared, all, none, a library name as kei list libraries shows it, !name exclusion, =literal escape
+# Valid values: array of selectors: primary, shared, all, a library name as kei list libraries shows it, !name exclusion, =literal escape
 # Description: Selects which iCloud Photos libraries are synced. Albums, smart folders and unfiled photos come only from these libraries.
 libraries = ["primary"]
 

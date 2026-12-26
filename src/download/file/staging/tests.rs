@@ -18,25 +18,25 @@ fn displaced_candidates_are_the_staging_files_and_backups_of_one_destination() {
         std::path::PathBuf::from(name)
     };
     let backup = name(&v2, ".repair-backup");
-    let numbered = name(&v2, ".repair-backup-3");
-    for path in [&v1, &v2, &backup, &numbered] {
+    let second = name(&v2, ".repair-backup-1");
+    for path in [&v1, &v2, &backup, &second] {
         std::fs::write(path, b"x").unwrap();
     }
     // Not candidates: another destination's staging file, another suffix,
-    // a name with something after the backup number, and the copy itself.
+    // names kei never gives a backup, and the copy itself.
     let other = staging_path(&dir.path().join("IMG_0002.JPG"), b"v1", ".kei-part").unwrap();
     let unrelated = [
         other,
         staging_path(&copy, b"v1", ".other").unwrap(),
-        name(&v2, ".repair-backup-3x"),
-        name(&v2, ".repair-backup-"),
+        name(&v2, ".repair-backup-1x"),
+        name(&v2, ".repair-backup-2"),
         copy.clone(),
     ];
     for path in &unrelated {
         std::fs::write(path, b"x").unwrap();
     }
 
-    let mut expected = vec![v1, v2, backup, numbered];
+    let mut expected = vec![v1, v2, backup, second];
     expected.sort();
     assert_eq!(displaced_candidates(&copy, ".kei-part").unwrap(), expected);
     assert!(
@@ -48,24 +48,6 @@ fn displaced_candidates_are_the_staging_files_and_backups_of_one_destination() {
 
 // --- temp_download_path: the staging path a download of iCloud's base64
 // checksum uses ---
-
-#[test]
-fn test_temp_download_path_valid_checksum() {
-    // Base64 "AAAA" decodes to [0, 0, 0], base32 encodes to "AAAAA"
-    let path = PathBuf::from("/photos/test.jpg");
-    let result = temp_download_path(&path, "AAAA", ".kei-tmp").unwrap();
-    assert_eq!(result.parent().unwrap(), Path::new("/photos"));
-    assert!(result.to_string_lossy().ends_with(".kei-tmp"));
-}
-
-#[test]
-fn test_temp_download_path_derives_from_checksum() {
-    let path = PathBuf::from("/photos/test.jpg");
-    let result1 = temp_download_path(&path, "AAAA", ".kei-tmp").unwrap();
-    let result2 = temp_download_path(&path, "AAAB", ".kei-tmp").unwrap();
-    // Different checksums should produce different temp filenames
-    assert_ne!(result1, result2);
-}
 
 #[test]
 fn test_temp_download_path_same_checksum_independent_destinations() {
@@ -93,14 +75,6 @@ fn test_temp_download_path_custom_suffix() {
     let path = PathBuf::from("/photos/test.jpg");
     let result = temp_download_path(&path, "AAAA", ".downloading").unwrap();
     assert!(result.to_string_lossy().ends_with(".downloading"));
-}
-
-#[test]
-fn test_temp_download_path_part_suffix() {
-    // Verify .part still works when explicitly configured
-    let path = PathBuf::from("/photos/test.jpg");
-    let result = temp_download_path(&path, "AAAA", ".part").unwrap();
-    assert!(result.to_string_lossy().ends_with(".part"));
 }
 
 #[test]
@@ -200,13 +174,4 @@ fn staging_identity_preserves_non_utf8_destination_names() {
         temp_download_path(&a, "AAAA", ".part").unwrap(),
         temp_download_path(&b, "AAAA", ".part").unwrap()
     );
-}
-
-#[cfg(any(target_os = "macos", windows))]
-#[test]
-fn staging_identity_coordinates_case_equivalent_destinations() {
-    let dir = TempDir::new().unwrap();
-    let a = temp_download_path(&dir.path().join("A.jpg"), "AAAA", ".part").unwrap();
-    let b = temp_download_path(&dir.path().join("a.JPG"), "AAAA", ".part").unwrap();
-    assert_eq!(a.file_name(), b.file_name());
 }

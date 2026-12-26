@@ -1,10 +1,16 @@
-# Support diagnostic export
+# Support export
 
-Run this with the same configuration and data directory as your sync process:
+`kei support-export` saves a file for a bug report, with private details left out. Run it with the same config and data folder as your sync:
 
 ```sh
 kei support-export --output kei-support.json
 ```
+
+Read the file before you share it, then attach it to your bug report. Say what went wrong, when, and what you expected. Nothing is uploaded automatically. Use a new filename for each export; kei never replaces an existing file.
+
+The command works offline and writes only the file you ask for. It does not sign in, run a sync, read your photos or change kei's state. You don't need to sync again first.
+
+If the command fails, is missing in your version, or says its evidence is partial, send the report anyway with your kei version or image tag, and keep any partial file. Don't attach your state database, `report.json`, saved session, config or logs without checking them for private details first.
 
 ## First-backup Compose service
 
@@ -14,7 +20,7 @@ Use the same Compose directory, project, image, mounts, and environment as your 
 docker compose stop kei
 ```
 
-Check `docker compose ps -a kei` and the last lines of `docker compose logs kei`. If the process was killed during a cycle, mention the interruption in your report. Do not start another sync to improve the evidence.
+Check `docker compose ps -a kei` and the last lines of `docker compose logs kei`. If the process was killed during a cycle, mention the interruption in your report. Don't start another sync first.
 
 Use the same locally installed image as the stopped container. If you use a moving tag such as `latest`, compare `docker inspect --format '{{.Image}}' "$(docker compose ps -aq kei)"` with `docker image inspect --format '{{.Id}}' ghcr.io/rhoopr/kei:latest` (substitute your configured image). If they differ, pin the service image for the export to the stopped container's exact image before continuing.
 
@@ -37,7 +43,7 @@ After the next cycle, check the recorded backup result with the same `UID:GID` a
 docker compose exec --user UID:GID kei kei --config /config/config.toml status
 ```
 
-Look for a `Last sync finished:` time later than the restart, and check its outcome and failed count. The `Backup record:` line below it says whether any copies are still owed or failed. If `kei status` says `Sync in progress`, check again after it finishes.
+Look for a `Last sync finished:` time later than the restart, and check its outcome and failed count. The `Backup record:` line at the top says whether any copies are still owed or failed. If `kei status` says `Sync in progress`, check again after it finishes. If it says the last sync stopped before it finished, kei was killed, lost power or stopped on an error; the next sync continues from there.
 
 Use `last_success_at` and `consecutive_failures` in `./config/health.json` (or your configured data directory) to check that syncs keep running. A sync that leaves copies owed, or where some downloads failed while others succeeded, still counts as a success there. For the daily service, check both health and the backup record each day unless you have tested alerts for stale syncs and incomplete backups.
 
@@ -49,33 +55,16 @@ For a named running container, use the numeric user that owns its state:
 docker exec --user UID:GID kei kei --config /config/config.toml support-export --output /config/kei-support.json
 ```
 
-Fresh container launches also skip ownership initialization for this command,
-including when PUID/PGID are set. Prepare a writable output directory owned by
-that UID:GID yourself; collection does not fix its permissions. Older images
-may initialize volume ownership on fresh launches, so use the existing-container
-route above or explicitly bypass their wrapper with `--entrypoint /usr/local/bin/kei`
-and `--user UID:GID`.
-
-Copy the JSON file from your configuration mount, review it locally, and attach
-it to your bug report if you choose. Describe the symptoms, when they occurred,
-and what you expected. Nothing is uploaded automatically. Choose a new filename
-for each export; existing files are never replaced.
-
-The command works offline. It does not log in, execute password commands, call
-the provider, run a sync, scan media, calculate checksums, test writes, adopt
-files, repair state, or migrate a database. Collection writes only the requested
-output file. No new sync is needed to collect saved evidence.
-
-Older versions may not have this command or retained history. If it is missing,
-fails, or reports partial evidence, submit your report anyway. Include the
-version or image tag and describe the unavailable section. Keep the partial
-file when one was produced. Do not attach your database, raw cycle report,
-authentication directory, configuration, or logs without reviewing and redacting
-them separately.
+If you start a new container with `PUID` and `PGID` set, it first checks the
+owner of every file in `/config` and `/photos` and changes the ones that differ,
+as it does for every command. To leave them alone, use the running container as
+above, or start kei directly with `--entrypoint /usr/local/bin/kei` and
+`--user UID:GID`. Then the folder for the JSON file must already be writable by
+that user.
 
 ## What the file contains
 
-The version 2 export includes only fields kei allows, in these sections:
+The version 3 export includes only fields kei allows, in these sections:
 
 - The exact build: revision, version, platform, features and how kei was
   installed. A missing Docker image digest is shown as unavailable.
@@ -92,30 +81,28 @@ The version 2 export includes only fields kei allows, in these sections:
   copies downloaded and failed, bytes transferred, metadata write failures,
   elapsed time, whether it was interrupted) and why a library was listed in
   full.
-- Grouped evidence of four kinds: finding your libraries, metadata writes,
-  download and metadata errors, and kei starting and stopping. New kinds of
-  iCloud error are left out until kei has a safe way to record them.
-
-The library records say whether each library was your personal library or
-another one, and whether kei could confirm that the personal library belongs to
-your account. The account field iCloud sent is recorded only as a category,
-such as missing or malformed, and never as its value. Fields older records did
-not have stay unavailable; they are never filled in.
+- Grouped evidence of three kinds: metadata writes, download and metadata
+  errors, and kei starting and stopping. New kinds of iCloud error are left out
+  until kei has a safe way to record them.
 
 Metadata records say, as yes or no, whether the capture time kei planned and
 wrote kept fractions of a second and whether the write was checked afterwards.
 They never contain dates or locations. Error records name the step that failed
 and a fixed error class, with the system error number, HTTP status or database
 error code when there is one. When kei cannot tell whether a metadata write
-replaced the file, the record says so instead of guessing.
+replaced the file, the record says so instead of guessing. Fields older records
+did not have stay unavailable; they are never filled in.
 
 No credentials, cookies, tokens, Apple IDs, iCloud IDs, album names, private
 paths, checksums, iCloud URLs, responses or free-form error text are exported.
 
 Version 2 dropped several kinds of records and counters that earlier releases
-wrote, and the settings that no longer exist. Records an earlier release saved
-are left out of the export and counted in that record's `observations_omitted`,
-so the export reports partial evidence until those records rotate out.
+wrote, and the settings that no longer exist. Records of those kinds that an
+earlier release saved are left out of the export. Version 3 dropped the size
+limits on the history and their fields: `groups_omitted`,
+`max_groups_per_record`, `max_bytes`, `observations_total`,
+`observations_shown` and `observations_omitted`. It also dropped the records
+about finding your libraries.
 
 ## Limits and partial evidence
 
@@ -126,29 +113,15 @@ can create the history file before it checks your settings, so a settings
 error is still recorded. A failed settings check creates no saved session or
 state file. The export command creates only the file you ask for.
 
-The history keeps at most 16 records, 128 groups per record and 512 KiB.
-Metadata details, other than failed checks, are sampled at 64 groups per
-record. Newer failures can replace older details and failures, and start and
-stop records are kept first. Each new record reports `observations_total`,
-`observations_shown` and `observations_omitted`; these count events, not
-photos. Older records without these counts show null. Dropped groups are always
-counted, so a sample never looks complete when it is not.
-
-At most 256 events wait to be saved. Events kei cannot tie to their sync are
-left out rather than added to an earlier one. Repeated identical events are
-grouped, and overflow and rotation are counted. kei saves the history at most
-every 500 ms, and saves what it holds when it stops normally. If the process is
-killed, events not yet saved are lost. A save that is cut off leaves the
-previous history readable. Only one kei process writes the history at a time.
-
-The export reads at most 1 MiB of config, 32 KiB of health and 512 KiB of
-history, and writes at most 2 MiB. The state totals count every row. Counts
-cover the account or sync they belong to, and event counts can overlap.
+The history keeps the last 16 records and counts the older ones it removed in
+`cycles_evicted`. Events that arrive faster than kei can save them are left out
+and counted in `queue_dropped`. If kei is killed, the last events may be missing.
 
 The export reads the state file without changing it. If a sync is running, or
 stopped without closing the file cleanly, the export reports the state as
 unavailable instead of reading half-written data. Stop the sync cleanly and try
-again; no new sync is needed. A state file that is missing, unreadable, from an
+again; no new sync is needed. If a sync starts while the export counts, the
+totals can be slightly off. A state file that is missing, unreadable, from an
 older release or for another Apple ID is reported as such and never upgraded.
 
 A record marked unfinished means kei did not save the end of that run. It does

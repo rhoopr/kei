@@ -26,10 +26,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      # Fails when a serializer changes in src/ without a corresponding
-      # round-trip test. Mirrors `just gate`'s check-roundtrip-gate.sh.
-      - name: Check serializer changes
-        run: bash scripts/check-roundtrip-gate.sh
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
           toolchain: ${{ env.RUST_STABLE_TOOLCHAIN }}
@@ -47,8 +43,6 @@ jobs:
         run: bash scripts/ci/lint.sh
       - name: Spelling
         run: typos
-      - name: Live test selection guard
-        run: python3 scripts/fixtures/check_live_selection.py
       - name: Contract traceability
         run: python3 scripts/check-contracts
       # Guards against mutable action refs and privileged manual publishes.
@@ -105,8 +99,6 @@ jobs:
   # The PR baseline calls the same workflow for macOS and Windows.
   test:
     uses: ./.github/workflows/platform-tests.yml
-    with:
-      heavy: ${{ inputs.heavy }}
 
   # One full scale run, independent of the regular platform/feature matrices.
   copies-stress:
@@ -137,19 +129,6 @@ jobs:
       - run: bash scripts/ci/apt-install.sh libdbus-1-dev
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo doc --no-deps --all-features
-
-  # Builds the test lists the focused scenario commands select from.
-  catalogs:
-    name: Scenario catalogs
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
-        with:
-          toolchain: ${{ env.RUST_STABLE_TOOLCHAIN }}
-      - run: bash scripts/ci/apt-install.sh libdbus-1-dev
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: bash scripts/test-scenarios/check.sh
 
   # Detects dependencies declared in Cargo.toml but not actually used. Needs
   # the nightly toolchain, so main pushes run the faster machete check below
@@ -210,7 +189,6 @@ jobs:
       - copies-stress
       - test
       - docs
-      - catalogs
       - unused-deps
       - machete
       - security

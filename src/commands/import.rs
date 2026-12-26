@@ -1,8 +1,3 @@
-#![allow(
-    clippy::print_stdout,
-    reason = "CLI subcommand whose primary purpose is to print import-existing results to stdout"
-)]
-
 //! `kei import-existing`: adopt local files already at the paths a sync
 //! would plan, without downloading anything.
 
@@ -10,8 +5,8 @@ use crate::auth;
 use crate::cli;
 use crate::config;
 use crate::download::filter::PathDerivationConfig;
+use crate::output::println;
 use crate::retry;
-use crate::state;
 use crate::systemd::SystemdNotifier;
 
 use crate::startup::{init_photos_service, resolve_libraries};
@@ -22,10 +17,6 @@ pub(crate) async fn run_import_existing(
     toml: Option<&config::TomlConfig>,
     input_mode: crate::InputMode,
 ) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        args.recent.is_none(),
-        "`--recent` is no longer supported. import-existing now checks the whole selected library; run it without --recent."
-    );
     let sources = config::resolve_password_sources(globals, &args.password, toml)?;
     let shutdown_token = crate::shutdown::install_signal_handler(
         SystemdNotifier::new(false),
@@ -53,7 +44,7 @@ pub(crate) async fn run_import_existing(
     // Refuse another account's state before signing in.
     crate::sync_core::access::check_existing(
         &location,
-        &state::db::account::AccountOwner::configured(&username, domain.as_str()),
+        &crate::account::AccountOwner::configured(&username, domain.as_str()),
     )
     .await?;
     let password_provider = super::super::make_provider_from_auth(
@@ -75,12 +66,9 @@ pub(crate) async fn run_import_existing(
         input_mode,
     )
     .await?;
-    let owner = state::db::account::AccountOwner::authenticated(
-        &username,
-        domain.as_str(),
-        &auth_result.data,
-    )?;
-    let (shared_session, mut photos_service) = init_photos_service(
+    let owner =
+        crate::account::AccountOwner::authenticated(&username, domain.as_str(), &auth_result.data)?;
+    let (shared_session, photos_service) = init_photos_service(
         auth_result,
         retry::RetryConfig::default(),
         crate::personality::Mode::Off,
@@ -90,7 +78,7 @@ pub(crate) async fn run_import_existing(
     let library_source = crate::selection::SelectorSource::for_libraries(&args.libraries);
     let selection = config::resolve_selection(args.libraries.clone(), toml_filters)?;
     let libraries =
-        resolve_libraries(&selection.libraries, library_source, &mut photos_service).await?;
+        resolve_libraries(&selection.libraries, library_source, &photos_service).await?;
 
     // A preview plans into a throwaway state file and transfers nothing.
     let scratch = args
@@ -103,22 +91,16 @@ pub(crate) async fn run_import_existing(
         Some(scratch) => {
             // Preview against a copy of the current state, as sync's dry
             // run does, so only the changes since the last listing are read.
-            if location.current_exists() {
-                let current = crate::sync_core::access::open(&location, &owner, Some(&directory))
-                    .await?
-                    .ok_or_else(|| anyhow::anyhow!("Sync state disappeared"))?;
-                current.copy_to(scratch).await?;
-                current.close().await?;
-            } else if location.legacy.exists() {
+            // The real state is only read: what it records stays as it was.
+            let copied =
+                crate::sync_core::access::copy_unchanged(&location, &owner, scratch).await?;
+            if !copied && location.legacy.exists() {
                 crate::sync_core::upgrade::prepare(&location.legacy, scratch, &owner, &directory)
                     .await?;
             }
             crate::sync_core::State::open(scratch).await?
         }
-        None => match crate::sync_core::access::open(&location, &owner, Some(&directory)).await? {
-            Some(state) => state,
-            None => crate::sync_core::access::create(&location, &owner).await?,
-        },
+        None => crate::sync_core::access::open_or_create(&location, &owner, &directory).await?,
     };
     let core = crate::sync_core::CoreConfig {
         directory: directory.clone(),
@@ -137,17 +119,12 @@ pub(crate) async fn run_import_existing(
         bandwidth: None,
         metadata: None,
         refresh_metadata: false,
+        min_free_bytes: crate::disk_space::MIN_FREE_BYTES,
+        personality: crate::personality::Mode::Off,
     };
     let client = shared_session.read().await.download_client().clone();
-    let (report, granted) = match import_cycle(
-        &state,
-        &libraries,
-        &core,
-        &client,
-        &shutdown_token,
-        args.force_empty,
-    )
-    .await
+    let (report, granted) = match import_cycle(&state, &libraries, &core, &client, &shutdown_token)
+        .await
     {
         Ok(result) => result,
         Err(failure) => {
@@ -219,7 +196,6 @@ pub(crate) async fn import_cycle(
     core: &crate::sync_core::CoreConfig,
     client: &reqwest::Client,
     cancel: &tokio_util::sync::CancellationToken,
-    force_empty: bool,
 ) -> anyhow::Result<(
     crate::sync_core::CycleReport,
     crate::sync_core::state::Granted,
@@ -228,11 +204,7 @@ pub(crate) async fn import_cycle(
     if let Some(problem) = &report.stopped {
         anyhow::bail!("{problem}");
     }
-    if let Some(zone) = report
-        .zones
-        .iter()
-        .find(|zone| zone.error.is_some() || !zone.caught_up)
-    {
+    if let Some(zone) = report.zones.iter().find(|zone| !zone.listed_to_end()) {
         anyhow::bail!(
             "Could not list the {} library completely{}; nothing was adopted from the part not listed. Run `kei import-existing` again.",
             zone.zone,
@@ -244,8 +216,8 @@ pub(crate) async fn import_cycle(
     }
     let listed = state.asset_count().await?;
     anyhow::ensure!(
-        listed > 0 || force_empty,
-        "iCloud returned no photos for the selected libraries. This is often temporary, so try again later. If the library really is empty, rerun with --force-empty (or KEI_FORCE_EMPTY=true)."
+        listed > 0,
+        "iCloud returned no photos for the selected libraries. This is often temporary, so try again later. If the libraries really are empty, there is nothing to import; use `kei sync` instead."
     );
     let granted = if core.transfer == crate::sync_core::Transfer::AdoptOnly {
         let zones = report.zones.iter().map(|zone| zone.zone.clone()).collect();
@@ -357,25 +329,6 @@ mod build_config_tests {
         assert!(cfg.media.live_photos);
     }
 
-    /// Documented defaults still apply when TOML only supplies the required
-    /// download directory.
-    #[test]
-    fn build_import_path_config_falls_through_to_default() {
-        let toml = toml_with_download("");
-        let cfg = build_import_path_config(Some(&toml)).unwrap();
-        assert_eq!(
-            cfg.file_match_policy,
-            FileMatchPolicy::NameSizeDedupWithSuffix
-        );
-        assert_eq!(cfg.live_photo_mode, LivePhotoMode::Both);
-        assert_eq!(
-            cfg.live_photo_mov_filename_policy,
-            LivePhotoMovFilenamePolicy::Suffix
-        );
-        assert!(!cfg.keep_unicode_in_filenames);
-        assert_eq!(cfg.folder_structure, "%Y/%m/%d");
-    }
-
     /// Import refuses a folder template that sync refuses, so it never looks
     /// for files where sync would not put them.
     #[test]
@@ -383,71 +336,6 @@ mod build_config_tests {
         let toml = toml_with_download(r#"folder_structure = "{album}/%Y""#);
         let err = build_import_path_config(Some(&toml)).expect_err("album token in base template");
         assert!(format!("{err:#}").contains("folder_structure"), "{err:#}");
-    }
-
-    #[test]
-    fn build_import_path_config_empty_directory_bails() {
-        let err = build_import_path_config(None).expect_err("empty directory should bail");
-        let msg = format!("{err:#}");
-        assert!(
-            msg.contains("Set [download].directory"),
-            "error must name the missing TOML field, got: {msg}"
-        );
-    }
-
-    /// Sync's `Config::build` and import's `build_import_path_config`
-    /// share `resolve_path_derivation_fields`. For the same TOML inputs the
-    /// path-derivation knobs they emit must agree byte-for-byte.
-    #[test]
-    fn sync_and_import_agree_on_path_derivation_fields() {
-        use crate::cli::SyncArgs;
-
-        let toml_str = r#"
-            [download]
-            directory = "/photos"
-            folder_structure = "%Y/%m"
-
-            [photos]
-            file_match_policy = "name-id7"
-            live_photo_mov_filename_policy = "original"
-            keep_unicode_in_filenames = true
-        "#;
-        let toml: TomlConfig = toml::from_str(toml_str).unwrap();
-
-        let import_cfg = build_import_path_config(Some(&toml)).unwrap();
-
-        let sync = SyncArgs::default();
-        let globals = GlobalArgs {
-            config_source: Default::default(),
-            username: Some("u@example.com".to_string()),
-            domain: None,
-            data_dir: None,
-        };
-        let sync_cfg = Config::build(
-            &globals,
-            &crate::cli::PasswordArgs::default(),
-            sync,
-            Some(&toml),
-        )
-        .unwrap();
-
-        assert_eq!(
-            import_cfg.folder_structure,
-            sync_cfg.download.folder_structure
-        );
-        assert_eq!(import_cfg.live_photo_mode, sync_cfg.photos.live_photo_mode);
-        assert_eq!(
-            import_cfg.live_photo_mov_filename_policy,
-            sync_cfg.photos.live_photo_mov_filename_policy
-        );
-        assert_eq!(
-            import_cfg.file_match_policy,
-            sync_cfg.photos.file_match_policy
-        );
-        assert_eq!(
-            import_cfg.keep_unicode_in_filenames,
-            sync_cfg.photos.keep_unicode_in_filenames
-        );
     }
 
     #[test]

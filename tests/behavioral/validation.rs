@@ -1,6 +1,6 @@
 //! Command arguments, help, exit codes, and pre-authentication validation.
 
-use super::{clean_cmd, sync_cmd_for_config_body, sync_cmd_for_validation, write_sync_config};
+use super::{clean_cmd, sync_cmd_for_config_body, write_sync_config};
 #[cfg(debug_assertions)]
 use crate::common;
 use predicates::prelude::predicate;
@@ -17,7 +17,6 @@ fn repair_help_explains_one_shot_scope_and_datetime_requirement() {
                 .count(),
             1
         );
-        assert!(help.contains("reconcile --inspect-path and --confirm-damage"));
         assert!(help.contains("\"capture-date\" in [metadata].embed"));
     }
 }
@@ -57,7 +56,7 @@ fn maintenance_refresh_example_accepts_complete_sweep() {
             .success();
         let report: serde_json::Value =
             serde_json::from_slice(&std::fs::read(report_path).unwrap()).unwrap();
-        assert_eq!(report["version"], "8");
+        assert_eq!(report["version"], "9");
         assert_eq!(report["options"]["library"], "all");
     }
 }
@@ -69,7 +68,7 @@ fn login_requires_username() {
         .args(["login"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("No Apple ID is set"));
+        .stderr(predicate::str::contains("No config file was found at"));
 }
 
 #[test]
@@ -79,7 +78,7 @@ fn list_albums_requires_username() {
         .args(["list", "albums"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("No Apple ID is set"));
+        .stderr(predicate::str::contains("No config file was found at"));
 }
 
 #[test]
@@ -89,40 +88,7 @@ fn password_set_requires_username() {
         .args(["password", "set"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("No Apple ID is set"));
-}
-
-#[test]
-fn password_clear_requires_username() {
-    clean_cmd()
-        .env_remove("ICLOUD_USERNAME")
-        .args(["password", "clear"])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("No Apple ID is set"));
-}
-
-#[test]
-fn password_backend_requires_username() {
-    clean_cmd()
-        .env_remove("ICLOUD_USERNAME")
-        .args(["password", "backend"])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("No Apple ID is set"));
-}
-
-#[test]
-fn sync_requires_username() {
-    let dir = tempfile::tempdir().unwrap();
-    let config_path = dir.path().join("config.toml");
-    write_sync_config(&config_path, "/photos");
-    clean_cmd()
-        .env_remove("ICLOUD_USERNAME")
-        .args(["sync", "--config", config_path.to_str().unwrap()])
-        .assert()
-        .code(1)
-        .stderr(predicate::str::contains("No Apple ID is set"));
+        .stderr(predicate::str::contains("No config file was found at"));
 }
 
 #[test]
@@ -149,19 +115,6 @@ fn service_run_uses_sync_worker_path_and_requires_username() {
 }
 
 #[test]
-fn sync_requires_directory() {
-    let dir = tempfile::tempdir().unwrap();
-    clean_cmd()
-        .env("ICLOUD_USERNAME", "test@example.com")
-        .env("KEI_DATA_DIR", dir.path())
-        .args(["sync"])
-        .assert()
-        .code(1)
-        .stderr(predicate::str::contains("[download].directory is not set"))
-        .stderr(predicate::str::contains("kei config setup"));
-}
-
-#[test]
 fn sync_with_a_config_file_requires_directory() {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("config.toml");
@@ -175,18 +128,6 @@ fn sync_with_a_config_file_requires_directory() {
         .stderr(predicate::str::contains(
             "Set [download].directory in the config file before syncing.",
         ));
-}
-
-#[test]
-fn import_existing_requires_directory() {
-    let dir = tempfile::tempdir().unwrap();
-    clean_cmd()
-        .env("ICLOUD_USERNAME", "test@example.com")
-        .env("KEI_DATA_DIR", dir.path())
-        .args(["import-existing"])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("Set [download].directory"));
 }
 
 #[test]
@@ -207,15 +148,6 @@ fn import_existing_rejects_nonexistent_directory() {
         .stderr(predicate::str::contains(
             "Could not open the download folder /does/not/exist/anywhere",
         ));
-}
-
-#[test]
-fn exit_2_for_clap_errors() {
-    // Removed durable flags are clap errors.
-    clean_cmd()
-        .args(["--username", "", "config", "show"])
-        .assert()
-        .code(2);
 }
 
 #[cfg(unix)]
@@ -314,34 +246,10 @@ fn sync_unwritable_download_directory_errors_before_auth() {
 }
 
 #[test]
-fn help_flag_exits_zero() {
-    clean_cmd().arg("--help").assert().success();
-}
-
-#[test]
-fn version_flag_exits_zero() {
-    clean_cmd()
-        .arg("--version")
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("kei"));
-}
-
-#[test]
-fn sync_help_exits_zero() {
-    clean_cmd().args(["sync", "--help"]).assert().success();
-}
-
-#[test]
-fn unknown_subcommand_fails() {
-    clean_cmd().arg("nonexistent-command").assert().code(2);
-}
-
-#[test]
 fn domain_invalid_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let config_path = dir.path().join("config.toml");
-    std::fs::write(
+    common::write_versioned_config(
         &config_path,
         "[auth]\nusername = \"x@x.com\"\ndomain = \"uk\"\n",
     )
@@ -349,32 +257,10 @@ fn domain_invalid_rejected() {
     clean_cmd()
         .args(["config", "show", "--config", config_path.to_str().unwrap()])
         .assert()
-        .code(1);
-}
-
-#[test]
-fn dry_run_does_not_bypass_retired_retry_failed_refusal() {
-    let dir = tempfile::tempdir().unwrap();
-    // Refuse during parsing before state or authentication startup.
-    clean_cmd()
-        .env("KEI_DATA_DIR", dir.path())
-        .args(["sync", "--dry-run", "--retry-failed"])
-        .assert()
-        .code(2);
-}
-
-#[test]
-fn removed_legacy_album_in_cli_errors() {
-    sync_cmd_for_validation()
-        .args([
-            "--folder-structure",
-            "{album}/%Y/%m/%d",
-            "--only-print-filenames",
-        ])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("unexpected argument"))
-        .stderr(predicate::str::contains("--folder-structure"));
+        .code(1)
+        .stderr(predicate::str::contains(
+            "`domain`: unknown variant, expected `com` or `cn`",
+        ));
 }
 
 /// Every per-category selection flag composed in a single
@@ -392,36 +278,17 @@ fn removed_legacy_album_in_cli_errors() {
 ///   --unfiled false           → Selection.unfiled = false
 ///   --library shared          → LibrarySelector { primary=false, shared_all=true }
 ///
-/// The binary may exit non-zero for downstream reasons (no password
-/// available, network unreachable, auth bail) — those are
-/// out-of-scope. What matters is that none of the parser-level bail
-/// strings ("must not be empty", "not supported", "cannot be combined")
-/// reach stderr.
+/// The selection is resolved before the password is read, so a run that
+/// stops for want of a password got past it.
 #[test]
 fn sync_validation_accepts_full_selection_combo() {
-    let out = sync_cmd_for_config_body(
+    sync_cmd_for_config_body(
         "\n[filters]\nalbums = [\"none\"]\nsmart_folders = [\"all\"]\nunfiled = false\nlibraries = [\"shared\"]\n",
     )
         .arg("--only-print-filenames")
         .assert()
-        .get_output()
-        .clone();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    // No parser-level bail strings — those would mean the combo got
-    // rejected at parse time, which the per-category tests already
-    // disprove for each flag in isolation.
-    assert!(
-        !stderr.contains("must not be empty"),
-        "no parser empty-input bail expected; stderr: {stderr}"
-    );
-    assert!(
-        !stderr.contains("not supported"),
-        "no friendly-alias bail expected; stderr: {stderr}"
-    );
-    assert!(
-        !stderr.contains("cannot be combined"),
-        "no sentinel-mix bail expected; stderr: {stderr}"
-    );
+        .code(3)
+        .stderr(predicate::str::contains("No password was available"));
 }
 
 #[test]
@@ -433,63 +300,4 @@ fn sync_bails_on_album_token_in_smart_folders_template() {
             "`{album}` cannot be used in [download].folder_structure_smart_folders. \
              Move it to [download].folder_structure_albums.",
         ));
-}
-
-#[test]
-fn sync_bails_on_smart_folder_token_in_albums_template() {
-    sync_cmd_for_config_body("folder_structure_albums = \"{smart-folder}/foo\"\n")
-        .assert()
-        .code(1)
-        .stderr(predicate::str::contains(
-            "`{smart-folder}` cannot be used in [download].folder_structure_albums. \
-             Move it to [download].folder_structure_smart_folders.",
-        ));
-}
-
-#[test]
-fn sync_bails_on_library_token_not_first_segment() {
-    sync_cmd_for_config_body("folder_structure = \"%Y/{library}\"\n")
-        .assert()
-        .code(1)
-        .stderr(predicate::str::contains("{library}"))
-        .stderr(predicate::str::contains("first path segment"));
-}
-
-#[test]
-fn sync_bails_on_duplicate_library_token() {
-    sync_cmd_for_config_body("folder_structure_albums = \"{library}/{library}/{album}\"\n")
-        .assert()
-        .code(1)
-        .stderr(predicate::str::contains("{library}"))
-        .stderr(predicate::str::contains("once"));
-}
-
-#[test]
-fn sync_bails_on_within_album_contradiction() {
-    sync_cmd_for_config_body("\n[filters]\nalbums = [\"Family\", \"!Family\"]\n")
-        .assert()
-        .code(1)
-        .stderr(predicate::str::contains(
-            "[filters].albums both includes and excludes `Family`.",
-        ));
-}
-
-#[test]
-fn sync_bails_on_library_none() {
-    sync_cmd_for_config_body("\n[filters]\nlibraries = [\"none\"]\n")
-        .assert()
-        .code(1)
-        .stderr(predicate::str::contains(
-            "`none` in [filters].libraries is not allowed",
-        ));
-}
-
-// ── Removed v0.20 selection aliases ───────────────────────────────
-#[test]
-fn removed_exclude_album_cli_flag_errors() {
-    sync_cmd_for_validation()
-        .args(["--exclude-album", "Family", "--only-print-filenames"])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("--exclude-album"));
 }

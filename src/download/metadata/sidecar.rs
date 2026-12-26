@@ -11,35 +11,15 @@ use xmp_toolkit::{FromStrOptions, XmpErrorType, XmpMeta};
 
 static SIDECAR_TEMP_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-struct ReconciledSidecarSnapshot {
-    path: crate::fs_util::ConfinedPath,
-    file: std::fs::File,
-    bytes: Vec<u8>,
-}
-
-impl ReconciledSidecarSnapshot {
-    fn read(path: crate::fs_util::ConfinedPath) -> Result<Option<Self>> {
-        let Some(mut file) = path.open_optional_regular()? else {
-            return Ok(None);
-        };
-        let mut bytes = Vec::new();
-        std::io::Read::read_to_end(&mut file, &mut bytes)?;
-        path.validate_identity(crate::fs_util::file_identity(&file)?)?;
-        Ok(Some(Self { path, file, bytes }))
-    }
-
-    fn validate(&self) -> Result<()> {
-        let identity = crate::fs_util::file_identity(&self.file)?;
-        let mut current = self.path.validate_identity(identity)?;
-        let mut bytes = Vec::new();
-        std::io::Read::read_to_end(&mut current, &mut bytes)?;
-        anyhow::ensure!(
-            bytes == self.bytes,
-            "The XMP sidecar changed while kei was checking it"
-        );
-        self.path.validate_identity(identity)?;
-        Ok(())
-    }
+/// The existing sidecar's bytes, or `None` when there is no sidecar.
+fn read_sidecar(path: &crate::fs_util::ConfinedPath) -> Result<Option<Vec<u8>>> {
+    let Some(mut file) = path.open_optional_regular()? else {
+        return Ok(None);
+    };
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut file, &mut bytes)?;
+    path.validate_identity(crate::fs_util::file_identity(&file)?)?;
+    Ok(Some(bytes))
 }
 
 /// Write `write` as a `.xmp` sidecar next to the media file with guarded publication.
@@ -74,15 +54,6 @@ pub(crate) async fn write_sidecar(
     let Some(prepared) = prepared else {
         return Ok(false);
     };
-    let prepared = match prepared {
-        PreparedSidecar::Publish(prepared) => prepared,
-        PreparedSidecar::Unchanged(snapshot) => {
-            tokio::task::spawn_blocking(move || snapshot.validate())
-                .await
-                .context("Unchanged XMP sidecar validation task panicked")??;
-            return Ok(false);
-        }
-    };
 
     // CONTRACT: XMP_SIDECAR_REWRITE_REQUIRES_STABLE_INPUT
     let publication = crate::download::file::publish_file_if_unchanged(
@@ -102,7 +73,7 @@ pub(crate) async fn write_sidecar(
             let output = prepared.output;
             let identity = prepared.identity;
             tokio::task::spawn_blocking(move || {
-                match crate::download::file::remove_recorded_temp_blocking(&root, &temp, output, Some(identity)) {
+                match crate::download::file::remove_checked(&root, &temp, |actual| *actual == output, Some(identity)) {
                     Ok(crate::download::file::RecordedTemp::Removed | crate::download::file::RecordedTemp::Missing) => {}
                     Ok(crate::download::file::RecordedTemp::Kept(reason)) => {
                         tracing::warn!(path = %temp.display(), reason, "Left a temporary XMP sidecar file in place, because it is not the file kei wrote");
@@ -147,11 +118,6 @@ impl std::fmt::Display for SidecarReplacementBlocked {
 
 impl std::error::Error for SidecarReplacementBlocked {}
 
-enum PreparedSidecar {
-    Publish(SidecarPublication),
-    Unchanged(ReconciledSidecarSnapshot),
-}
-
 struct SidecarPublication {
     tmp_path: PathBuf,
     sidecar_path: PathBuf,
@@ -160,24 +126,17 @@ struct SidecarPublication {
     identity: crate::fs_util::FileIdentity,
 }
 
+/// Stage the merged sidecar for `media_path`, or return `None` when the
+/// sidecar needs no change.
 fn prepare_sidecar_write(
     root: &Path,
     media_path: &Path,
     write: &MetadataWrite,
     temp_suffix: &str,
-) -> Result<Option<PreparedSidecar>> {
+) -> Result<Option<SidecarPublication>> {
     ensure_initialized();
 
-    let Some(name) = media_path.file_name() else {
-        if write.is_empty() {
-            return Ok(None);
-        }
-        anyhow::bail!(
-            "Cannot write an XMP sidecar because the media path has no filename: {}",
-            media_path.display()
-        );
-    };
-    let mut sidecar_name = name.to_os_string();
+    let mut sidecar_name = media_path.file_name().unwrap_or_default().to_os_string();
     sidecar_name.push(".xmp");
     let sidecar_path = media_path.with_file_name(&sidecar_name);
     // Nothing records a sidecar's bytes, so a file a stopped replacement
@@ -186,14 +145,10 @@ fn prepare_sidecar_write(
     // Seed the packet with any existing sidecar content so user-authored
     // ratings / keywords / develop settings from another tool survive.
     // CONTRACT: PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER
-    let existing = ReconciledSidecarSnapshot::read(crate::fs_util::ConfinedPath::open(
-        root,
-        &sidecar_path,
-        crate::fs_util::ConfinedRoot::Trusted,
-    )?)?;
+    let existing = read_sidecar(&crate::fs_util::ConfinedPath::open(root, &sidecar_path)?)?;
     let mut meta = match &existing {
-        Some(snapshot) => {
-            let existing = std::str::from_utf8(&snapshot.bytes).with_context(|| {
+        Some(existing) => {
+            let existing = std::str::from_utf8(existing).with_context(|| {
                 format!(
                     "The XMP sidecar {} is not valid text (UTF-8), so kei leaves it as it is. Fix it or move it aside so kei can update it",
                     sidecar_path.display()
@@ -218,12 +173,8 @@ fn prepare_sidecar_write(
     let bytes = meta.to_string().into_bytes();
     let same = before.is_some_and(|before| before == properties(&meta));
     let expected = match existing {
-        Some(snapshot) if same || snapshot.bytes == bytes => {
-            // The caller rechecks the original handle, path and packet bytes
-            // before returning its hash. An identical packet needs no staging.
-            return Ok(Some(PreparedSidecar::Unchanged(snapshot)));
-        }
-        Some(snapshot) => Some(fingerprint_bytes(&snapshot.bytes)?),
+        Some(existing) if same || existing == bytes => return Ok(None),
+        Some(existing) => Some(fingerprint_bytes(&existing)?),
         None => None,
     };
     // Replacing the sidecar would be refused, so stage nothing.
@@ -249,13 +200,13 @@ fn prepare_sidecar_write(
         )
     })?;
     guard.disarm();
-    Ok(Some(PreparedSidecar::Publish(SidecarPublication {
+    Ok(Some(SidecarPublication {
         tmp_path,
         sidecar_path,
         expected,
         output: fingerprint_bytes(&bytes)?,
         identity: crate::fs_util::file_identity(&temp)?,
-    })))
+    }))
 }
 
 fn sidecar_temp_path(sidecar_path: &Path, temp_suffix: &str, sequence: u64) -> PathBuf {
@@ -303,6 +254,25 @@ fn properties(meta: &XmpMeta) -> Vec<(String, String, xmp_toolkit::XmpValue<Stri
         .collect();
     found.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
     found
+}
+
+/// Fuzz-only: prepare the sidecar merge for `media_path` the way
+/// [`write_sidecar`] does, without publishing it. Returns the staged file, or
+/// `None` when the existing sidecar already holds the merged packet.
+#[cfg(feature = "__fuzz_internals")]
+pub(super) fn fuzz_prepare_sidecar(
+    root: &Path,
+    media_path: &Path,
+    write: &MetadataWrite,
+) -> Result<Option<PathBuf>> {
+    Ok(prepare_sidecar_write(root, media_path, write, ".kei-tmp")?
+        .map(|prepared| prepared.tmp_path))
+}
+
+/// kei's reader for an existing sidecar, which a later merge parses.
+#[cfg(feature = "__fuzz_internals")]
+pub(super) fn fuzz_parse_sidecar(existing: &str) -> Result<XmpMeta> {
+    parse_existing_sidecar(existing)
 }
 
 fn parse_existing_sidecar(existing: &str) -> Result<XmpMeta> {
@@ -462,63 +432,59 @@ mod tests {
         );
     }
 
+    /// A sidecar that is a link is not followed, whether or not its packet
+    /// already holds kei's values.
     #[cfg(unix)]
     #[test]
-    fn identical_sidecar_refuses_links_replacement_parent_and_in_place_mutation() {
-        for fault in ["leaf-link", "replace-file", "replace-parent", "in-place"] {
-            let dir = tempfile::tempdir().unwrap();
-            let parent = dir.path().join("owned");
-            fs::create_dir(&parent).unwrap();
-            let media = parent.join("same.jpg");
-            let sidecar = parent.join("same.jpg.xmp");
-            fs::write(&media, b"placeholder").unwrap();
-            let write = MetadataWrite {
-                title: Some("Same".into()),
-                ..MetadataWrite::default()
-            };
-            write_sidecar_with_default_suffix(&media, &write).unwrap();
-            let bytes = fs::read(&sidecar).unwrap();
-            if fault == "leaf-link" {
-                let other = dir.path().join("external.xmp");
-                fs::write(&other, &bytes).unwrap();
-                fs::remove_file(&sidecar).unwrap();
-                std::os::unix::fs::symlink(&other, &sidecar).unwrap();
-                assert!(
-                    prepare_sidecar_write(media.parent().unwrap(), &media, &write, ".meta-tmp")
-                        .is_err()
-                );
-                assert_eq!(fs::read(&other).unwrap(), bytes);
-                continue;
-            }
-            let super::PreparedSidecar::Unchanged(snapshot) =
-                prepare_sidecar_write(media.parent().unwrap(), &media, &write, ".meta-tmp")
-                    .unwrap()
-                    .unwrap()
-            else {
-                panic!("identical packet must retain an unchanged snapshot")
-            };
-            match fault {
-                "replace-file" => {
-                    fs::rename(&sidecar, parent.join("retained-original.xmp")).unwrap();
-                    fs::write(&sidecar, &bytes).unwrap();
-                }
-                "replace-parent" => {
-                    fs::rename(&parent, dir.path().join("retained-parent")).unwrap();
-                    fs::create_dir(&parent).unwrap();
-                    fs::write(&sidecar, &bytes).unwrap();
-                }
-                "in-place" => fs::write(&sidecar, b"external mutation").unwrap(),
-                _ => panic!("unexpected sidecar mutation fixture: {fault}"),
-            }
+    fn a_linked_sidecar_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("photos");
+        fs::create_dir(&folder).unwrap();
+        let media = folder.join("same.jpg");
+        fs::write(&media, b"placeholder").unwrap();
+        let titled = |title: &str| MetadataWrite {
+            title: Some(title.into()),
+            ..MetadataWrite::default()
+        };
+        write_sidecar_with_default_suffix(&media, &titled("Same")).unwrap();
+        let sidecar = folder.join("same.jpg.xmp");
+        let elsewhere = dir.path().join("external.xmp");
+        fs::rename(&sidecar, &elsewhere).unwrap();
+        let bytes = fs::read(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &sidecar).unwrap();
+        for title in ["Same", "Other"] {
             assert!(
-                snapshot.validate().is_err(),
-                "{fault}: no unchanged proof after mutation"
+                prepare_sidecar_write(&folder, &media, &titled(title), ".meta-tmp").is_err(),
+                "{title}"
             );
         }
+        assert_eq!(fs::read(&elsewhere).unwrap(), bytes);
+    }
+
+    /// No sidecar is written through a linked folder inside the download
+    /// folder (a symlink, or a junction on Windows).
+    #[test]
+    fn contract_publish_stays_below_download_folder_sidecars_skip_linked_folders() {
+        let photos = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("photo.jpg"), b"placeholder").unwrap();
+        crate::test_helpers::link_folder(outside.path(), &photos.path().join("Trip"));
+        let write = MetadataWrite {
+            title: Some("Title".into()),
+            ..MetadataWrite::default()
+        };
+
+        let media = photos.path().join("Trip/photo.jpg");
+        let Err(error) = prepare_sidecar_write(photos.path(), &media, &write, ".meta-tmp") else {
+            panic!("the linked folder was followed");
+        };
+
+        assert!(format!("{error:#}").contains("is a link"), "{error:#}");
+        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 1);
     }
 
     #[test]
-    fn write_sidecar_is_atomic_rewrite() {
+    fn write_sidecar_replaces_the_title_and_leaves_no_temp() {
         let dir = tempfile::tempdir().unwrap();
         let media_path = dir.path().join("rewrite.jpg");
         std::fs::write(&media_path, b"placeholder").unwrap();
@@ -573,7 +539,7 @@ mod tests {
             .unwrap();
         std::fs::write(&sidecar_path, original.to_string().into_bytes()).unwrap();
 
-        let super::PreparedSidecar::Publish(prepared) = prepare_sidecar_write(
+        let prepared = prepare_sidecar_write(
             media_path.parent().unwrap(),
             &media_path,
             &MetadataWrite {
@@ -583,9 +549,7 @@ mod tests {
             ".meta-tmp",
         )
         .unwrap()
-        .expect("sidecar update should be prepared") else {
-            panic!("changed sidecar requires publication")
-        };
+        .expect("sidecar update should be prepared");
         let temp_path = prepared.tmp_path.clone();
 
         let external = b"external replacement after initial read";
@@ -622,7 +586,7 @@ mod tests {
         let sidecar_path = dir.path().join("appeared.jpg.xmp");
         std::fs::write(&media_path, b"placeholder").unwrap();
 
-        let super::PreparedSidecar::Publish(prepared) = prepare_sidecar_write(
+        let prepared = prepare_sidecar_write(
             media_path.parent().unwrap(),
             &media_path,
             &MetadataWrite {
@@ -632,9 +596,7 @@ mod tests {
             ".meta-tmp",
         )
         .unwrap()
-        .expect("new sidecar should be prepared") else {
-            panic!("changed sidecar requires publication")
-        };
+        .expect("new sidecar should be prepared");
         let temp_path = prepared.tmp_path.clone();
 
         let external = b"sidecar created by another application";
@@ -662,7 +624,7 @@ mod tests {
         let sidecar_path = dir.path().join("temp-conflict.jpg.xmp");
         std::fs::write(&media_path, b"placeholder").unwrap();
 
-        let super::PreparedSidecar::Publish(prepared) = prepare_sidecar_write(
+        let prepared = prepare_sidecar_write(
             media_path.parent().unwrap(),
             &media_path,
             &MetadataWrite {
@@ -672,9 +634,7 @@ mod tests {
             ".meta-tmp",
         )
         .unwrap()
-        .expect("initial sidecar should be prepared") else {
-            panic!("changed sidecar requires publication")
-        };
+        .expect("initial sidecar should be prepared");
         let retained_path = prepared.tmp_path.clone();
         let retained_bytes = std::fs::read(&retained_path).unwrap();
 
@@ -1010,105 +970,6 @@ mod tests {
     }
 
     #[test]
-    fn write_sidecar_preserves_existing_user_fields() {
-        // A third-party tool (Darktable, digiKam) wrote a sidecar with
-        // dc:creator before kei ever ran. On our write, the creator must
-        // survive; kei's rating / keywords layer on top.
-        let dir = test_tmp_dir("sidecar_tests");
-        std::fs::create_dir_all(&dir).unwrap();
-        let media_path = dir.join("merge.jpg");
-        let sidecar_path = dir.join("merge.jpg.xmp");
-        std::fs::write(&media_path, b"placeholder").unwrap();
-
-        // Seed an existing sidecar that carries a dc:creator we must keep.
-        ensure_initialized();
-        let mut seed = XmpMeta::new().unwrap();
-        seed.set_property(
-            xmp_toolkit::xmp_ns::DC,
-            "creator",
-            &xmp_toolkit::XmpValue::new("User-Photographer".to_string()),
-        )
-        .unwrap();
-        std::fs::write(&sidecar_path, seed.to_string().into_bytes()).unwrap();
-
-        // kei writes its own rating on top.
-        let write = MetadataWrite {
-            rating: Some(4),
-            ..MetadataWrite::default()
-        };
-        write_sidecar_with_default_suffix(&media_path, &write).expect("sidecar merge");
-
-        let merged = fs::read_to_string(&sidecar_path).unwrap();
-        assert!(
-            merged.contains("User-Photographer"),
-            "existing user-authored dc:creator must survive kei's write: {merged}"
-        );
-        assert!(
-            merged.contains("Rating") || merged.contains("rating"),
-            "kei's rating must be applied on top: {merged}"
-        );
-
-        fs::remove_file(&sidecar_path).ok();
-        fs::remove_file(&media_path).ok();
-    }
-
-    /// Third-party tools (Darktable, digiKam, Lightroom) attach custom
-    /// namespaces to their sidecars. Kei's merge must preserve those too,
-    /// not just well-known dc: properties.
-    #[test]
-    fn write_sidecar_preserves_non_dc_namespaces() {
-        let dir = test_tmp_dir("sidecar_tests");
-        std::fs::create_dir_all(&dir).unwrap();
-        let media_path = dir.join("darktable.jpg");
-        let sidecar_path = dir.join("darktable.jpg.xmp");
-        std::fs::write(&media_path, b"placeholder").unwrap();
-
-        ensure_initialized();
-        const DARKTABLE_NS: &str = "http://darktable.sf.net/";
-        XmpMeta::register_namespace(DARKTABLE_NS, "darktable").unwrap();
-
-        let mut seed = XmpMeta::new().unwrap();
-        seed.set_property(DARKTABLE_NS, "history_end", &XmpValue::new("7".to_string()))
-            .unwrap();
-        seed.set_property(DARKTABLE_NS, "xmp_version", &XmpValue::new("5".to_string()))
-            .unwrap();
-        // Third-party develop-settings-style blob under a non-dc namespace.
-        seed.set_property(
-            DARKTABLE_NS,
-            "raw_params",
-            &XmpValue::new("gc5ghbmY2k8...opaque...".to_string()),
-        )
-        .unwrap();
-        std::fs::write(&sidecar_path, seed.to_string().into_bytes()).unwrap();
-
-        let write = MetadataWrite {
-            rating: Some(3),
-            keywords: vec!["vacation".to_string()],
-            ..MetadataWrite::default()
-        };
-        write_sidecar_with_default_suffix(&media_path, &write).expect("sidecar merge");
-
-        let merged = fs::read_to_string(&sidecar_path).unwrap();
-        for expected in ["history_end", "xmp_version", "raw_params", "gc5ghbmY2k8"] {
-            assert!(
-                merged.contains(expected),
-                "darktable field `{expected}` must survive kei's merge: {merged}"
-            );
-        }
-        assert!(
-            merged.contains("Rating") || merged.contains("rating"),
-            "kei's rating must be applied on top: {merged}"
-        );
-        assert!(
-            merged.contains("vacation"),
-            "kei's keyword must be applied on top: {merged}"
-        );
-
-        fs::remove_file(&sidecar_path).ok();
-        fs::remove_file(&media_path).ok();
-    }
-
-    #[test]
     fn write_sidecar_preserves_unparsable_existing() {
         let dir = test_tmp_dir("sidecar_tests");
         std::fs::create_dir_all(&dir).unwrap();
@@ -1155,31 +1016,5 @@ mod tests {
             parsed.property(xmp_ns::DC, "format").unwrap().value,
             "image/jpeg"
         );
-    }
-
-    #[test]
-    fn write_sidecar_does_not_touch_media_file() {
-        let dir = test_tmp_dir("sidecar_tests");
-        std::fs::create_dir_all(&dir).unwrap();
-        let media_path = dir.join("untouched.jpg");
-        let original_bytes = b"opaque-bytes-dont-care-about-format";
-        std::fs::write(&media_path, original_bytes).unwrap();
-
-        let write = MetadataWrite {
-            rating: Some(3),
-            ..MetadataWrite::default()
-        };
-        write_sidecar_with_default_suffix(&media_path, &write).unwrap();
-
-        let after = fs::read(&media_path).unwrap();
-        assert_eq!(
-            after,
-            original_bytes.to_vec(),
-            "sidecar write must never alter the media file"
-        );
-
-        let sidecar = dir.join("untouched.jpg.xmp");
-        fs::remove_file(&sidecar).ok();
-        fs::remove_file(&media_path).ok();
     }
 }

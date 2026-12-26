@@ -5,9 +5,7 @@ use crate::password::{ExposeSecret, SecretString};
 use crate::startup::watch::{refresh_metadata_forces_one_shot, validate_capture_timestamp_repair};
 use crate::startup::{SyncArgs, service_mode_default_interval};
 use crate::systemd::SystemdNotifier;
-use crate::{
-    config, credential, download, make_password_provider, password, retry, shutdown, state,
-};
+use crate::{config, credential, download, make_password_provider, password, retry, shutdown};
 
 /// Run the sync command: authenticate, enumerate photos, download, and
 /// optionally loop in watch mode.
@@ -43,30 +41,18 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
     })
     .await??;
     config.runtime.dry_run |= config.runtime.only_print_filenames;
-    let capture_timestamp_repair = if config.runtime.repair_capture_timestamps {
-        download::CaptureTimestampRepair::ReplaceWithCaptureLocal
-    } else {
-        download::CaptureTimestampRepair::Preserve
-    };
-
-    // One-shot operations — never inherit watch mode from TOML config,
-    // which would cause the process to loop forever instead of exiting.
-    // retry-failed: one-shot by definition.
-    // setup → "sync now": initial test sync, not a daemon.
-    if is_one_shot || config.runtime.dry_run {
-        config.watch.interval = None;
-    }
-
-    // --refresh-metadata is a one-shot recovery pass; reject watch/service and incomplete library sweeps, then force a single cycle.
-    if refresh_metadata_forces_one_shot(
+    validate_capture_timestamp_repair(config.runtime.repair_capture_timestamps, &config.metadata)?;
+    // `--refresh-metadata` refuses the service and a narrowed selection.
+    let refresh_once = refresh_metadata_forces_one_shot(
         config.runtime.refresh_metadata,
         service_mode,
         config.narrows_enumeration(),
-    )? {
+    )?;
+    // These run once, whatever [watch].interval says: retrying failures, the
+    // wizard's first sync, a dry run and a metadata refresh.
+    if is_one_shot || config.runtime.dry_run || refresh_once {
         config.watch.interval = None;
     }
-    let _capture_timestamp_repair =
-        validate_capture_timestamp_repair(capture_timestamp_repair, &config.metadata)?;
 
     // Service-mode contract: the daemon must poll. If neither CLI nor TOML
     // supplied an interval, fall through to the canonical 24h default so a
@@ -93,11 +79,13 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
     crate::harden_process();
 
     let sd_notifier = SystemdNotifier::new(config.watch.notify_systemd && !config.runtime.dry_run);
-    let notifier = Notifier::new(if config.runtime.dry_run {
-        None
+    // A dry run runs no script and writes no health.
+    let notifier = if config.runtime.dry_run {
+        Notifier::new(None)
     } else {
-        config.notifications.script.clone()
-    });
+        Notifier::new(config.notifications.script.clone())
+            .with_health(crate::health::Health::load(&config.auth.cookie_directory).await)
+    };
 
     tracing::info!(concurrency = config.download.threads_num, "Starting kei");
 
@@ -111,11 +99,12 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
         } else {
             "No config file was found, so [download].directory is not set. Run `kei config setup` to create one, then run kei again."
         }));
-        anyhow::bail!(message);
+        anyhow::bail!(crate::NeedsUserError(message));
     }
 
     let data_dir = config.auth.cookie_directory.clone();
-    // A check the runtime cancelled at shutdown only skips a warning.
+    // A check the runtime cancelled at shutdown only skips a warning the next
+    // start repeats.
     if let Err(error) =
         crate::fs_util::run_blocking(move || warn_if_network_data_directory(&data_dir)).await
     {
@@ -123,8 +112,10 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
     }
 
     // An existing backup's folder that looks unmounted is not created,
-    // probed or measured here. Each cycle checks it again and stops until it
-    // is back. A new backup's folder is created and checked as before.
+    // probed or measured here, nor is a folder the setting changed to that
+    // is missing, empty or unreadable while copies are saved in the old one.
+    // Each cycle checks it again and stops until it is fixed. A new backup's
+    // folder is created and checked as before.
     // State that exists but cannot be read yet is no proof of a new backup:
     // the folder is left alone and the cycle checks it once the state opens.
     let at_start = if config.runtime.dry_run {
@@ -140,7 +131,7 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
             Ok(location) => {
                 crate::sync_core::unmounted_folder_before_start(
                     location,
-                    state::db::account::AccountOwner::configured(
+                    crate::account::AccountOwner::configured(
                         &config.auth.username,
                         config.auth.domain.as_str(),
                     ),
@@ -151,7 +142,7 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
             Err(_) => crate::sync_core::FolderAtStart::Unknown,
         }
     };
-    if let crate::sync_core::FolderAtStart::Unmounted(problem) = &at_start {
+    if let crate::sync_core::FolderAtStart::Stop(problem) = &at_start {
         // A one-time sync would only stop in its cycle: stop before signing
         // in, which may ask for a 2FA code. Watch mode waits for the folder.
         if !is_watch_mode {
@@ -167,16 +158,15 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
     // state cannot be read yet. Watch mode warns, and each cycle tests again
     // and stops the same way until the test passes.
     // CONTRACT: DOWNLOAD_FOLDER_MUST_PUBLISH_WITHOUT_REPLACING
-    let unpublishable = if config.runtime.dry_run
-        || matches!(at_start, crate::sync_core::FolderAtStart::Unmounted(_))
-    {
-        None
-    } else {
-        match download::file::folder_publication(&config.download.directory).await {
-            Some(download::file::FolderPublication::Unsupported(problem)) => Some(problem),
-            _ => None,
-        }
-    };
+    let unpublishable =
+        if config.runtime.dry_run || matches!(at_start, crate::sync_core::FolderAtStart::Stop(_)) {
+            None
+        } else {
+            match download::file::folder_publication(&config.download.directory).await {
+                Some(download::file::FolderPublication::Unsupported(problem)) => Some(problem),
+                _ => None,
+            }
+        };
     if let Some(problem) = &unpublishable {
         if !is_watch_mode {
             anyhow::bail!(problem.clone());
@@ -185,8 +175,7 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
     }
 
     // Validate download directory is writable before spending time on
-    // authentication. After a failed publication test, the first cycle
-    // whose test passes runs this instead.
+    // authentication.
     if !config.runtime.dry_run
         && at_start == crate::sync_core::FolderAtStart::Ready
         && unpublishable.is_none()
@@ -200,7 +189,7 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
     }
 
     if !config.runtime.dry_run {
-        state::db::account::state_path(
+        crate::sync_core::legacy::state_path(
             &config.auth.cookie_directory,
             &config.auth.username,
             config.auth.domain.as_str(),
@@ -225,14 +214,62 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
         .then(|| password::decide_save_password_action(&source));
     let password_provider = make_password_provider(source, input_mode);
 
-    let auth_result = super::session::authenticate_initial_session(
-        &config,
-        &password_provider,
-        &notifier,
-        input_mode,
-    )
-    .await?;
-    let account_owner = state::db::account::AccountOwner::authenticated(
+    // Without a terminal, watch mode can wait as long as it takes for a
+    // two-factor code before it is signed in. So the stop handler, the HTTP
+    // server and the service manager's ready signal come first: a stop ends
+    // the wait (#1300), `/healthz` reports it, and systemd does not time kei
+    // out. With a terminal, signing in may wait on a prompt a stop cannot
+    // interrupt, so the handler waits until signing in ends there.
+    let unattended_watch = is_watch_mode && input_mode == crate::InputMode::NoInput;
+    let early_shutdown = if unattended_watch {
+        Some(shutdown::install_signal_handler(
+            sd_notifier,
+            config.ui.personality_mode,
+        )?)
+    } else {
+        None
+    };
+    // The server stops when this function returns, by a stop or otherwise.
+    let metrics_shutdown = tokio_util::sync::CancellationToken::new();
+    let _metrics_guard = metrics_shutdown.clone().drop_guard();
+    let (metrics_handle, _metrics_task) = if let Some(interval) = config.watch.interval {
+        let (handle, task, _addr) = crate::metrics::spawn_server(
+            config.server.bind,
+            config.server.port,
+            metrics_shutdown,
+            Some(jiff::SignedDuration::from_secs((interval * 2) as i64)),
+        )?;
+        notifier.health().attach_metrics(handle.clone()).await;
+        (Some(handle), Some(task))
+    } else {
+        (None, None)
+    };
+    let mut watch_start = early_shutdown
+        .as_ref()
+        .map(|token| sd_notifier.start_worker(token.clone()));
+
+    let auth_result = match &early_shutdown {
+        Some(token) => tokio::select! {
+            biased;
+            () = token.cancelled() => return shutdown::stop_result(true),
+            result = super::session::authenticate_initial_session(
+                &config,
+                &password_provider,
+                &notifier,
+                input_mode,
+            ) => result?,
+        },
+        None => {
+            super::session::authenticate_initial_session(
+                &config,
+                &password_provider,
+                &notifier,
+                input_mode,
+            )
+            .await?
+        }
+    };
+    let account_owner = crate::account::AccountOwner::authenticated(
         &config.auth.username,
         config.auth.domain.as_str(),
         &auth_result.data,
@@ -275,26 +312,17 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
     // Fixed policy: 3 retries from a 5-second base delay, capped at 60.
     let api_retry_config = retry::RetryConfig::default();
 
-    let shutdown_token = shutdown::install_signal_handler(sd_notifier, config.ui.personality_mode)?;
-    // Watch health must answer while authenticated discovery waits to retry.
-    // Bind before signaling readiness; cancel the listener on any startup exit.
-    let metrics_shutdown = shutdown_token.child_token();
-    let _metrics_guard = metrics_shutdown.clone().drop_guard();
-    let (metrics_handle, _metrics_task) = if let Some(interval) = config.watch.interval {
-        let (handle, task, _addr) = crate::metrics::spawn_server(
-            config.server.bind,
-            config.server.port,
-            metrics_shutdown,
-            Some(chrono::Duration::seconds((interval * 2) as i64)),
-        )?;
-        (Some(handle), Some(task))
-    } else {
-        (None, None)
+    let shutdown_token = match early_shutdown {
+        Some(token) => token,
+        None => shutdown::install_signal_handler(sd_notifier, config.ui.personality_mode)?,
     };
     // Library discovery can take a watch interval to recover. Release the
     // service manager's start job without exposing a partial sync plan.
-    let _watch_start = is_watch_mode.then(|| sd_notifier.start_worker(shutdown_token.clone()));
-    let (shared_session, _photos_service, libraries) = tokio::select! {
+    if watch_start.is_none() && is_watch_mode {
+        watch_start = Some(sd_notifier.start_worker(shutdown_token.clone()));
+    }
+    let _watch_start = watch_start;
+    let (shared_session, libraries) = tokio::select! {
         biased;
         () = shutdown_token.cancelled() => return shutdown::stop_result(is_watch_mode || service_mode),
         result = super::session::initialize_libraries(

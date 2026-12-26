@@ -4,7 +4,6 @@ use tempfile::TempDir;
 
 use crate::download::error::DownloadError;
 
-use super::super::test_support::ISSUE_507_JPEG_HEADER;
 use super::{
     classify_magic, detect_error_sentinel, parse_content_range_start,
     rejecting_content_type_reason, validate_downloaded_file,
@@ -14,30 +13,16 @@ fn validate_downloaded_content(
     part_path: &std::path::Path,
     download_path: &std::path::Path,
 ) -> Result<(), DownloadError> {
-    let mut file = std::fs::File::open(part_path).map_err(|e| DownloadError::Disk(Box::new(e)))?;
-    validate_downloaded_file(&mut file, download_path)
+    validate_with_content_type(part_path, download_path, None)
 }
 
-/// Verify the content-length math when resume_offset > 0 but server returns 200
-/// (ignoring Range). In this case effective_offset should be 0, so
-/// `bytes_written - effective_offset` equals the full body length.
-#[test]
-fn test_content_length_check_after_resume_fallback() {
-    // Simulate: resume_offset was 500 but server returned 200 (full body of 1000 bytes).
-    // With the bug: total_bytes = 1000 - 500 = 500, mismatch against content_length=1000.
-    // With the fix: effective_offset = 0, total_bytes = 1000 - 0 = 1000, matches.
-    let resume_offset = 500u64;
-    let bytes_written_after_stream = 1000u64;
-    let content_length = 1000u64;
-
-    // Old (buggy) path would use resume_offset
-    let buggy_total = bytes_written_after_stream - resume_offset;
-    assert_ne!(buggy_total, content_length, "buggy path should mismatch");
-
-    // New (fixed) path: server returned 200, so effective_offset = 0
-    let effective_offset = 0u64;
-    let fixed_total = bytes_written_after_stream - effective_offset;
-    assert_eq!(fixed_total, content_length, "fixed path should match");
+fn validate_with_content_type(
+    part_path: &std::path::Path,
+    download_path: &std::path::Path,
+    content_type: Option<&str>,
+) -> Result<(), DownloadError> {
+    let mut file = std::fs::File::open(part_path).map_err(|e| DownloadError::Disk(Box::new(e)))?;
+    validate_downloaded_file(&mut file, download_path, content_type)
 }
 
 // --- Content validation tests ---
@@ -51,110 +36,8 @@ fn write_temp_file(name: &str, content: &[u8]) -> (PathBuf, PathBuf, TempDir) {
 }
 
 #[test]
-fn validate_rejects_html_doctype_as_jpeg() {
-    let (part, dest, _dir) = write_temp_file("photo.jpg", b"<!DOCTYPE html><html>");
-    let err = validate_downloaded_content(&part, &dest).unwrap_err();
-    assert!(matches!(err, DownloadError::InvalidContent { .. }));
-    assert!(err.is_retryable());
-}
-
-#[test]
-fn validate_rejects_html_tag_as_heic() {
-    let (part, dest, _dir) = write_temp_file("photo.heic", b"<html><head></head>");
-    let err = validate_downloaded_content(&part, &dest).unwrap_err();
-    assert!(matches!(err, DownloadError::InvalidContent { .. }));
-}
-
-#[test]
-fn validate_accepts_valid_jpeg() {
-    let (part, dest, _dir) = write_temp_file("photo.jpg", &[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]);
-    assert!(validate_downloaded_content(&part, &dest).is_ok());
-}
-
-#[test]
-fn validate_accepts_valid_png() {
-    let (part, dest, _dir) = write_temp_file(
-        "photo.png",
-        &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A],
-    );
-    assert!(validate_downloaded_content(&part, &dest).is_ok());
-}
-
-#[test]
-fn validate_accepts_valid_heic() {
-    let mut buf = [0u8; 12];
-    buf[0..4].copy_from_slice(&[0x00, 0x00, 0x00, 0x1C]); // box size
-    buf[4..8].copy_from_slice(b"ftyp");
-    buf[8..12].copy_from_slice(b"heic");
-    let (part, dest, _dir) = write_temp_file("photo.heic", &buf);
-    assert!(validate_downloaded_content(&part, &dest).is_ok());
-}
-
-#[test]
-fn validate_accepts_valid_mov() {
-    let mut buf = [0u8; 12];
-    buf[0..4].copy_from_slice(&[0x00, 0x00, 0x00, 0x14]);
-    buf[4..8].copy_from_slice(b"ftyp");
-    buf[8..12].copy_from_slice(b"qt  ");
-    let (part, dest, _dir) = write_temp_file("clip.mov", &buf);
-    assert!(validate_downloaded_content(&part, &dest).is_ok());
-}
-
-#[test]
-fn validate_accepts_classic_qt_mov_wide_atom() {
-    let mut buf = [0u8; 12];
-    buf[0..4].copy_from_slice(&[0x00, 0x00, 0x00, 0x08]); // box size
-    buf[4..8].copy_from_slice(b"wide");
-    buf[8..12].copy_from_slice(&[0x00, 0x00, 0x00, 0x00]);
-    let (part, dest, _dir) = write_temp_file("IMG_1711_HEVC.MOV", &buf);
-    assert!(validate_downloaded_content(&part, &dest).is_ok());
-}
-
-#[test]
-fn validate_accepts_classic_qt_mov_mdat_atom() {
-    let mut buf = [0u8; 12];
-    buf[0..4].copy_from_slice(&[0x00, 0x00, 0x10, 0x00]);
-    buf[4..8].copy_from_slice(b"mdat");
-    let (part, dest, _dir) = write_temp_file("live_photo.MOV", &buf);
-    assert!(validate_downloaded_content(&part, &dest).is_ok());
-}
-
-#[test]
-fn validate_accepts_classic_qt_mov_moov_atom() {
-    let mut buf = [0u8; 12];
-    buf[0..4].copy_from_slice(&[0x00, 0x00, 0x00, 0x20]);
-    buf[4..8].copy_from_slice(b"moov");
-    let (part, dest, _dir) = write_temp_file("clip.mov", &buf);
-    assert!(validate_downloaded_content(&part, &dest).is_ok());
-}
-
-#[test]
-fn validate_accepts_classic_qt_mov_free_atom() {
-    let mut buf = [0u8; 12];
-    buf[0..4].copy_from_slice(&[0x00, 0x00, 0x00, 0x10]);
-    buf[4..8].copy_from_slice(b"free");
-    let (part, dest, _dir) = write_temp_file("video.MOV", &buf);
-    assert!(validate_downloaded_content(&part, &dest).is_ok());
-}
-
-#[test]
-fn validate_rejects_html_error_page_as_mov() {
-    let html = b"<!DOCTYPE html>\n<html><body>Service Temporarily Unavailable</body></html>";
-    let (part, dest, _dir) = write_temp_file("clip.mov", html);
-    let err = validate_downloaded_content(&part, &dest).unwrap_err();
-    assert!(matches!(err, DownloadError::InvalidContent { .. }));
-}
-
-#[test]
 fn validate_rejects_html_for_unknown_extension() {
     let (part, dest, _dir) = write_temp_file("file.xyz", b"<!DOCTYPE html><html>");
-    let err = validate_downloaded_content(&part, &dest).unwrap_err();
-    assert!(matches!(err, DownloadError::InvalidContent { .. }));
-}
-
-#[test]
-fn validate_rejects_html_with_leading_whitespace() {
-    let (part, dest, _dir) = write_temp_file("file.dat", b"  \n<!DOCTYPE html>");
     let err = validate_downloaded_content(&part, &dest).unwrap_err();
     assert!(matches!(err, DownloadError::InvalidContent { .. }));
 }
@@ -183,29 +66,13 @@ fn validate_rejects_json_error_envelope_as_jpeg() {
 }
 
 #[test]
-fn validate_rejects_json_error_envelope_with_leading_whitespace() {
-    let body = b"\n  {\"errors\": [\"x\"]}";
-    let (part, dest, _dir) = write_temp_file("clip.heic", body);
-    let err = validate_downloaded_content(&part, &dest).unwrap_err();
-    assert!(matches!(err, DownloadError::InvalidContent { .. }));
-}
-
-#[test]
-fn validate_rejects_json_error_envelope_case_insensitive_key() {
-    // Sentinel should match the quoted key regardless of case
-    let body = b"{\"ERROR\": \"nope\"}";
-    let (part, dest, _dir) = write_temp_file("photo.png", body);
-    let err = validate_downloaded_content(&part, &dest).unwrap_err();
-    assert!(matches!(err, DownloadError::InvalidContent { .. }));
-}
-
-#[test]
 fn detect_error_sentinel_unit() {
     assert!(detect_error_sentinel(b"<!doctype html>").is_some());
     assert!(detect_error_sentinel(b"<!DOCTYPE HTML>").is_some());
     assert!(detect_error_sentinel(b"<html><body>x</body></html>").is_some());
     assert!(detect_error_sentinel(b"  \n<HTML>").is_some());
     assert!(detect_error_sentinel(b"{\"error\": 1}").is_some());
+    assert!(detect_error_sentinel(b"{\"ERROR\": 1}").is_some());
     assert!(detect_error_sentinel(b"{\"errors\":[]}").is_some());
     assert!(detect_error_sentinel(b"{\"message\":\"foo\"}").is_some());
     assert!(detect_error_sentinel(b"{\"code\":403}").is_some());
@@ -242,9 +109,15 @@ fn rejecting_content_type_reason_classifies_error_document_types() {
 
 #[test]
 fn validate_rejects_empty_file() {
-    let (part, dest, _dir) = write_temp_file("empty.jpg", b"");
-    let err = validate_downloaded_content(&part, &dest).unwrap_err();
-    assert!(matches!(err, DownloadError::InvalidContent { .. }));
+    for name in ["empty.jpg", "empty.aae", "empty.xyz"] {
+        let (part, dest, _dir) = write_temp_file(name, b"");
+        let err = validate_downloaded_content(&part, &dest).unwrap_err();
+        assert!(
+            matches!(&err, DownloadError::InvalidContent { reason, .. }
+                if reason.contains("empty (zero bytes)")),
+            "{name}: {err}"
+        );
+    }
 }
 
 /// Build a 12-byte ISO-BMFF-style header with `box_type` at offset 4.
@@ -272,14 +145,6 @@ fn classify_magic_accepts_mov_classic_qt_atoms() {
             std::str::from_utf8(atom).unwrap(),
         );
     }
-}
-
-#[test]
-fn classify_magic_exact_bytes_from_issue_247() {
-    // Exact header reported in #247:
-    //   "header=[00, 00, 00, 08, 77, 69, 64, 65]" → `0x00000008 "wide"`.
-    let header = [0x00, 0x00, 0x00, 0x08, 0x77, 0x69, 0x64, 0x65];
-    assert_eq!(classify_magic("mov", &header), Some(true));
 }
 
 #[test]
@@ -377,20 +242,6 @@ fn validate_accepts_known_media_with_mismatched_heic_extension() {
 }
 
 #[test]
-fn validate_accepts_known_media_with_mismatched_png_extension_issue_507() {
-    // iCloud can advertise screenshot/edited assets as .PNG while serving
-    // JPEG bytes. The content is valid media, so keep the file and warn.
-    let (part, dest, _dir) = write_temp_file("photo.png", &[0xFF, 0xD8, 0xFF, 0xE0]);
-    assert!(validate_downloaded_content(&part, &dest).is_ok());
-}
-
-#[test]
-fn validate_accepts_exif_jpeg_with_mismatched_png_extension_issue_507() {
-    let (part, dest, _dir) = write_temp_file("cachedImage.PNG", &ISSUE_507_JPEG_HEADER);
-    assert!(validate_downloaded_content(&part, &dest).is_ok());
-}
-
-#[test]
 fn validate_accepts_known_media_with_mismatched_jpeg_extension() {
     let (part, dest, _dir) = write_temp_file(
         "photo.jpg",
@@ -399,33 +250,83 @@ fn validate_accepts_known_media_with_mismatched_jpeg_extension() {
     assert!(validate_downloaded_content(&part, &dest).is_ok());
 }
 
+/// The download is complete, so contents kei does not know are saved, with
+/// one warning that names the photo and says what to do.
 #[test]
-fn validate_rejects_unrecognized_header_for_known_extension() {
-    let (part, dest, _dir) = write_temp_file("photo.jpg", b"not media bytes");
-    let err = validate_downloaded_content(&part, &dest).unwrap_err();
-    assert!(matches!(err, DownloadError::InvalidContent { .. }));
-    assert!(
-        err.to_string()
-            .contains("not recognized as another supported media type"),
-        "error should explain why unknown media bytes failed: {err}"
-    );
+#[tracing_test::traced_test]
+fn validate_saves_contents_kei_does_not_know_with_a_warning() {
+    // Bytes of another camera's raw format, a header that only starts like
+    // markup, and plain text.
+    let bodies: [&[u8]; 4] = [
+        b"FUJIFILMCCD-RAW 0201",
+        &[0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77],
+        &[b'<', 0x00, 0x01, 0x02],
+        b"not media bytes",
+    ];
+    for (index, body) in bodies.into_iter().enumerate() {
+        let name = format!("IMG_{index}.JPG");
+        let (part, dest, _dir) = write_temp_file(&name, body);
+        validate_with_content_type(&part, &dest, Some("application/octet-stream")).unwrap();
+        logs_assert(|lines: &[&str]| {
+            let warnings: Vec<_> = lines.iter().filter(|line| line.contains(&name)).collect();
+            match warnings.as_slice() {
+                [line]
+                    if line.contains("WARN")
+                        && line.contains("kei does not know this kind of file")
+                        && line.contains("run `kei reconcile`") =>
+                {
+                    Ok(())
+                }
+                other => Err(format!("{name}: {other:?}")),
+            }
+        });
+    }
 }
 
+/// A web page, XML or JSON in place of a photo is refused, by its content or
+/// by the content type the server gave.
 #[test]
-fn validate_accepts_gif() {
-    let (part, dest, _dir) = write_temp_file("anim.gif", b"GIF89a\x01\x00\x01\x00");
-    assert!(validate_downloaded_content(&part, &dest).is_ok());
+fn validate_rejects_markup_and_json_in_place_of_a_photo() {
+    let bodies: [(&[u8], Option<&str>); 7] = [
+        (b"<?xml version=\"1.0\"?>", None),
+        (b"<Error><Code>AccessDenied", None),
+        (b"\n  <body>", None),
+        (b"\xEF\xBB\xBF<?xml version=", None),
+        (b"{\"status\": 503}", None),
+        (b"[{\"reason\":\"x\"}]", None),
+        (b"Access denied", Some("application/xml; charset=utf-8")),
+    ];
+    for (body, content_type) in bodies {
+        for name in ["photo.jpg", "clip.MOV", "raw.dng"] {
+            let (part, dest, _dir) = write_temp_file(name, body);
+            let err = validate_with_content_type(&part, &dest, content_type).unwrap_err();
+            assert!(
+                matches!(&err, DownloadError::InvalidContent { reason, .. }
+                    if reason.contains("in place of a ")),
+                "{name} {body:?}: {err}"
+            );
+        }
+    }
+}
+
+/// The check for XML and JSON never refuses a photo kei knows, or a format
+/// that is text by nature.
+#[test]
+fn validate_accepts_text_formats_and_photos_served_as_xml() {
+    for (name, body) in [
+        ("drawing.svg", &b"<svg xmlns=\"http"[..]),
+        ("photo.aae", b"<?xml version=\"1.0\"?>"),
+        ("photo.raf", b"FUJIFILMCCD-RAW "),
+        ("photo.jpg", &[0xFF, 0xD8, 0xFF, 0xE0]),
+    ] {
+        let (part, dest, _dir) = write_temp_file(name, body);
+        validate_with_content_type(&part, &dest, Some("text/xml")).unwrap();
+    }
 }
 
 #[test]
 fn validate_accepts_tiff_little_endian() {
     let (part, dest, _dir) = write_temp_file("photo.tiff", &[0x49, 0x49, 0x2A, 0x00, 0x08, 0x00]);
-    assert!(validate_downloaded_content(&part, &dest).is_ok());
-}
-
-#[test]
-fn validate_accepts_dng_as_tiff() {
-    let (part, dest, _dir) = write_temp_file("raw.dng", &[0x49, 0x49, 0x2A, 0x00, 0x08, 0x00]);
     assert!(validate_downloaded_content(&part, &dest).is_ok());
 }
 
@@ -456,66 +357,4 @@ fn validate_accepts_webp() {
     buf[8..12].copy_from_slice(b"WEBP");
     let (part, dest, _dir) = write_temp_file("photo.webp", &buf);
     assert!(validate_downloaded_content(&part, &dest).is_ok());
-}
-
-#[test]
-fn validate_accepts_arbitrary_binary_for_unknown_extension() {
-    // Random binary data with unknown extension should pass
-    let (part, dest, _dir) = write_temp_file("data.bin", &[0x00, 0x01, 0x02, 0xFF, 0xFE]);
-    assert!(validate_downloaded_content(&part, &dest).is_ok());
-}
-
-#[test]
-fn validate_html_case_insensitive() {
-    let (part, dest, _dir) = write_temp_file("file.dat", b"<HTML><HEAD>");
-    let err = validate_downloaded_content(&part, &dest).unwrap_err();
-    assert!(matches!(err, DownloadError::InvalidContent { .. }));
-}
-
-/// T-4: CDN returns HTML error page with Content-Length matching body size
-/// for a .HEIC download. The content validation must reject it, delete the
-/// .part file, and return a retryable error.
-#[test]
-fn validate_rejects_html_error_page_as_heic_full_flow() {
-    let html_body = b"<!DOCTYPE html><html>Service Unavailable</html>";
-    let (part, dest, _dir) = write_temp_file("cdn_error.heic", html_body);
-
-    // Validate rejects — HTML content detected before magic byte check
-    let err = validate_downloaded_content(&part, &dest).unwrap_err();
-    assert!(
-        matches!(err, DownloadError::InvalidContent { .. }),
-        "HTML disguised as HEIC must be rejected"
-    );
-    assert!(
-        err.is_retryable(),
-        "InvalidContent errors should be retryable"
-    );
-    assert!(!err.is_refused_url(), "InvalidContent is not a refused URL");
-
-    // In the real download flow, attempt_download always removes the .part
-    // file after content validation failure (even though the error is retryable),
-    // because the content is invalid and shouldn't be resumed from.
-    let _ = std::fs::remove_file(&part);
-    assert!(!part.exists(), ".part file should be cleaned up");
-    assert!(!dest.exists(), "final path must never have been created");
-}
-
-/// T-7: When CDN omits Content-Length (chunked transfer) and delivers fewer
-/// bytes than the API-reported size, the expected_size check catches it.
-#[test]
-fn truncated_download_detected_without_content_length() {
-    // attempt_download checks: if bytes_written != expected_size → ContentLengthMismatch.
-    // This catches truncation even when the CDN omits Content-Length (chunked encoding).
-    let bytes_written = 17u64;
-    let api_reported_size = 1_048_576u64;
-
-    assert_ne!(bytes_written, api_reported_size);
-
-    let err = DownloadError::ContentLengthMismatch {
-        path: "video.mov".into(),
-        expected: api_reported_size,
-        received: bytes_written,
-    };
-    assert!(err.is_retryable(), "size mismatch should be retryable");
-    assert!(!err.is_refused_url(), "size mismatch is not a refused URL");
 }

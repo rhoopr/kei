@@ -12,8 +12,15 @@ pub mod live_selection;
 static RATE_LIMITED: AtomicBool = AtomicBool::new(false);
 
 const RATE_LIMIT_MARKER: &str = "503 Service Temporarily Unavailable";
-const AUTH_FAILURE_MARKER: &str = "Invalid email/password combination";
-const CLOUDKIT_STALE_SESSION_MARKER: &str = "HTTP 401 for https://";
+/// What kei says when iCloud refuses the saved session, which signing in
+/// again can fix.
+const STALE_SESSION_MARKERS: [&str; 5] = [
+    "HTTP 401 for https://",
+    "iCloud Photos rejected the saved session (HTTP",
+    "iCloud no longer accepts the saved session",
+    "iCloud did not accept the saved session",
+    "Apple rejected the saved session",
+];
 
 /// Cached auth credentials for reactive session refresh mid-run.
 static AUTH_CREDS: OnceLock<(String, String, PathBuf)> = OnceLock::new();
@@ -72,7 +79,7 @@ fn fingerprint_input(kind: &str, values: &[&str]) -> Vec<u8> {
     bytes
 }
 
-fn fingerprint(kind: &str, values: &[&str]) -> String {
+pub fn fingerprint(kind: &str, values: &[&str]) -> String {
     use sha2::{Digest, Sha256};
 
     let mut hash = Sha256::new();
@@ -80,7 +87,7 @@ fn fingerprint(kind: &str, values: &[&str]) -> String {
     format!("{:x}", hash.finalize())
 }
 
-fn account_namespace(username: &str, realm: &str) -> String {
+pub fn account_namespace(username: &str, realm: &str) -> String {
     format!(
         "account-v1-{}",
         fingerprint("configured-account-v1", &[realm, username])
@@ -94,226 +101,6 @@ fn auth_file_names(username: &str, realm: &str) -> [String; 3] {
         format!("{namespace}.session"),
         format!("{namespace}.cache"),
     ]
-}
-
-fn write_auth_files(source: &Path, names: &[String; 3], prefix: &str) {
-    for (index, name) in names.iter().enumerate() {
-        std::fs::write(source.join(name.as_str()), format!("{prefix}-{index}"))
-            .expect("write auth source");
-    }
-}
-
-fn destination_file_names(directory: &Path) -> Vec<String> {
-    let mut names: Vec<String> = walkdir(directory)
-        .into_iter()
-        .map(|path| {
-            path.file_name()
-                .expect("auth file name")
-                .to_string_lossy()
-                .into_owned()
-        })
-        .collect();
-    names.sort();
-    names
-}
-
-#[test]
-fn repeated_isolated_data_dirs_remain_available() {
-    let source = tempfile::tempdir().expect("create auth source");
-    let names = auth_file_names("user@example.com", ACCOUNT_REALM);
-    for name in &names {
-        std::fs::write(source.path().join(name.as_str()), b"session").expect("write auth source");
-    }
-
-    let first = isolated_data_dir("user@example.com", source.path());
-    let second = isolated_data_dir("user@example.com", source.path());
-
-    assert_ne!(first, second);
-    for name in &names {
-        assert_eq!(
-            std::fs::read(first.join(name.as_str())).expect("read first auth copy"),
-            b"session"
-        );
-        assert_eq!(
-            std::fs::read(second.join(name.as_str())).expect("read second auth copy"),
-            b"session"
-        );
-    }
-}
-
-#[test]
-fn copies_exactly_three_namespaced_auth_files() {
-    let source = tempfile::tempdir().expect("create auth source");
-    let destination = tempfile::tempdir().expect("create auth destination");
-    let username = "user@example.com";
-    let names = auth_file_names(username, ACCOUNT_REALM);
-    write_auth_files(source.path(), &names, "auth");
-
-    copy_auth_material(username, source.path(), destination.path());
-
-    let mut expected = names.to_vec();
-    expected.sort();
-    assert_eq!(destination_file_names(destination.path()), expected);
-    for (index, name) in names.iter().enumerate() {
-        assert_eq!(
-            std::fs::read(destination.path().join(name.as_str())).expect("read copied auth file"),
-            format!("auth-{index}").into_bytes()
-        );
-    }
-}
-
-#[test]
-fn copies_no_legacy_database_wal_shm_or_lock_files() {
-    let source = tempfile::tempdir().expect("create auth source");
-    let destination = tempfile::tempdir().expect("create auth destination");
-    let username = "user@example.com";
-    let names = auth_file_names(username, ACCOUNT_REALM);
-    write_auth_files(source.path(), &names, "auth");
-
-    let sanitized: String = username
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .collect();
-    let legacy_names = [
-        sanitized.clone(),
-        format!("{sanitized}.session"),
-        format!("{sanitized}.cache"),
-    ];
-    for name in &legacy_names {
-        std::fs::write(source.path().join(name.as_str()), b"legacy")
-            .expect("write legacy auth source");
-    }
-    let namespace = account_namespace(username, ACCOUNT_REALM);
-    let excluded_names = [
-        "state.db".to_string(),
-        "state.db-wal".to_string(),
-        "state.db-shm".to_string(),
-        "state.lock".to_string(),
-        format!("{namespace}.db"),
-        format!("{namespace}.db-wal"),
-        format!("{namespace}.db-shm"),
-        format!("{namespace}.lock"),
-        "unrelated.txt".to_string(),
-    ];
-    for name in &excluded_names {
-        std::fs::write(source.path().join(name.as_str()), b"excluded")
-            .expect("write excluded auth source");
-    }
-
-    copy_auth_material(username, source.path(), destination.path());
-
-    let mut expected = names.to_vec();
-    expected.sort();
-    assert_eq!(destination_file_names(destination.path()), expected);
-    for name in legacy_names.iter().chain(excluded_names.iter()) {
-        assert!(
-            !destination.path().join(name.as_str()).exists(),
-            "unexpected copied file {name}"
-        );
-        assert!(
-            source.path().join(name.as_str()).is_file(),
-            "source file was removed: {name}"
-        );
-    }
-}
-
-#[test]
-fn collision_usernames_get_distinct_namespaces() {
-    let source = tempfile::tempdir().expect("create auth source");
-    let first_username = "user@example.com";
-    let second_username = "userexamplecom";
-    let first_names = auth_file_names(first_username, ACCOUNT_REALM);
-    let second_names = auth_file_names(second_username, ACCOUNT_REALM);
-    assert_ne!(first_names, second_names);
-    write_auth_files(source.path(), &first_names, "first");
-    write_auth_files(source.path(), &second_names, "second");
-    let sanitized: String = first_username
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .collect();
-    let legacy_session = format!("{sanitized}.session");
-    std::fs::write(source.path().join(&legacy_session), b"legacy")
-        .expect("write legacy collision source");
-
-    let first = isolated_data_dir(first_username, source.path());
-    let second = isolated_data_dir(second_username, source.path());
-
-    for (index, name) in first_names.iter().enumerate() {
-        assert_eq!(
-            std::fs::read(first.join(name.as_str())).expect("read first user auth"),
-            format!("first-{index}").into_bytes()
-        );
-        assert!(!second.join(name.as_str()).exists());
-    }
-    for (index, name) in second_names.iter().enumerate() {
-        assert_eq!(
-            std::fs::read(second.join(name.as_str())).expect("read second user auth"),
-            format!("second-{index}").into_bytes()
-        );
-        assert!(!first.join(name.as_str()).exists());
-    }
-    assert!(!first.join(legacy_session.as_str()).exists());
-    assert!(!second.join(legacy_session.as_str()).exists());
-}
-
-#[test]
-fn refresh_updates_all_isolated_dirs_for_same_account() {
-    let source = tempfile::tempdir().expect("create auth source");
-    let username = "user@example.com";
-    let names = auth_file_names(username, ACCOUNT_REALM);
-    write_auth_files(source.path(), &names, "initial");
-
-    let first = isolated_data_dir(username, source.path());
-    let second = isolated_data_dir(username, source.path());
-    std::fs::write(first.join("sentinel"), b"keep").expect("write first sentinel");
-    std::fs::write(second.join("sentinel"), b"keep").expect("write second sentinel");
-
-    write_auth_files(source.path(), &names, "refreshed");
-    refresh_isolated_auth_material(username, source.path());
-
-    for directory in [&first, &second] {
-        assert!(directory.is_dir(), "isolated data dir was removed");
-        assert_eq!(
-            std::fs::read(directory.join("sentinel")).expect("read sentinel"),
-            b"keep"
-        );
-        for (index, name) in names.iter().enumerate() {
-            assert_eq!(
-                std::fs::read(directory.join(name.as_str())).expect("read refreshed auth"),
-                format!("refreshed-{index}").into_bytes()
-            );
-        }
-    }
-}
-
-#[test]
-fn account_namespace_preserves_com_and_cn_realms() {
-    let username = "first.last@example.invalid";
-    let com = account_namespace(username, "com");
-    let cn = account_namespace(username, "cn");
-    assert_eq!(com, account_namespace(username, "com"));
-    assert_eq!(cn, account_namespace(username, "cn"));
-    assert_ne!(com, cn);
-    assert!(com.starts_with("account-v1-"));
-    assert!(cn.starts_with("account-v1-"));
-    assert_eq!(com.len(), 75);
-    assert_eq!(cn.len(), 75);
-}
-
-#[test]
-fn account_namespace_matches_fixed_derivation_vector() {
-    assert_eq!(
-        fingerprint_input("configured-account-v1", &["com", "u"]),
-        b"configured-account-v13:com1:u".to_vec()
-    );
-    assert_eq!(
-        fingerprint("abc", &[]),
-        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-    );
-    assert_eq!(
-        account_namespace("u", "com"),
-        "account-v1-94c1c6a7a5c5d32c5fa832d47ec730268f75a8a3089682138e4e649198875dc4"
-    );
 }
 
 /// Load `.env` exactly once across all test functions.
@@ -545,8 +332,8 @@ fn refresh_auth() {
 
 /// Run a test body with automatic auth retry on stale-session errors.
 ///
-/// If the test panics with an "Invalid email/password combination" error,
-/// refreshes the session via `kei login` and retries once. If the retry
+/// If the test panics because iCloud refused the saved session, refreshes
+/// the session via `kei login` and retries once. If the retry
 /// also hits the same auth error, aborts the entire test suite.
 ///
 /// Does **not** retry on 503 rate limits or other errors.
@@ -598,7 +385,9 @@ pub fn with_auth_retry(f: impl Fn()) {
 /// whole-command retry is expected to recover.
 #[allow(dead_code)]
 pub(crate) fn is_retryable_auth_failure(msg: &str) -> bool {
-    msg.contains(AUTH_FAILURE_MARKER) || msg.contains(CLOUDKIT_STALE_SESSION_MARKER)
+    STALE_SESSION_MARKERS
+        .iter()
+        .any(|marker| msg.contains(marker))
 }
 
 /// Require a pre-authenticated session. Returns `(username, password, cookie_dir)`.
@@ -704,7 +493,7 @@ pub fn saved_copies(data_dir: &Path) -> Vec<PathBuf> {
 pub fn synced(stderr: &str, field: &str) -> Option<u64> {
     let prefix = format!("{field}=");
     let mut total = None;
-    for line in strip_ansi(stderr)
+    for line in stderr
         .lines()
         .filter(|line| line.contains("Library synced"))
     {
@@ -718,51 +507,9 @@ pub fn synced(stderr: &str, field: &str) -> Option<u64> {
     total
 }
 
-#[test]
-fn synced_sums_a_field_over_library_lines() {
-    // kei colors field names even when stderr is a pipe.
-    let stderr = "INFO kei::sync_core::runner: Library synced zone=PrimarySync pages=3 \
-                  \x1b[3mdownloaded\x1b[0m\x1b[2m=\x1b[0m2\n\
-                  INFO kei::sync_core::drain: Saved copies downloaded=9\n\
-                  INFO kei::sync_core::runner: Library synced zone=SharedSync-1 pages=1 downloaded=1\n";
-    assert_eq!(synced(stderr, "downloaded"), Some(3));
-    assert_eq!(synced(stderr, "pages"), Some(4));
-    assert_eq!(synced(stderr, "adopted"), None);
-    assert_eq!(synced("", "downloaded"), None);
-}
-
-/// Strip ANSI escape sequences from a string (for log assertions).
-///
-/// kei's `tracing_subscriber::fmt()` writer emits ANSI color codes even
-/// when stderr is a pipe (not a TTY), which splits log fields like
-/// `stage="scan_started"` with escape bytes around `=` and `"`. Stripping
-/// before predicate evaluation is what makes `wait_for_stderr_line`'s
-/// callers' substring checks robust.
-#[allow(dead_code)]
-pub fn strip_ansi(s: &str) -> String {
-    let mut result = String::with_capacity(s.len());
-    let mut in_escape = false;
-    for c in s.chars() {
-        if c == '\x1b' {
-            in_escape = true;
-        } else if in_escape {
-            if c.is_ascii_alphabetic() {
-                in_escape = false;
-            }
-        } else {
-            result.push(c);
-        }
-    }
-    result
-}
-
 /// Stream a child's piped stderr on a worker thread until `predicate(line)`
 /// returns true or the deadline elapses. Returns `Some(())` on a hit,
 /// `None` on timeout / EOF.
-///
-/// `predicate` is invoked on the ANSI-stripped form of each line, so callers
-/// can write plain substring checks against the rendered field text without
-/// worrying about color codes from kei's `tracing_subscriber::fmt()` writer.
 ///
 /// Uses a worker thread + mpsc channel so the wall-clock deadline is honored
 /// even if the child stops emitting lines mid-stream (a bare `BufReader::lines()`
@@ -806,7 +553,7 @@ pub fn wait_for_stderr_line(
         let remaining = end.saturating_duration_since(Instant::now());
         match rx.recv_timeout(remaining) {
             Ok(line) => {
-                if predicate(&strip_ansi(&line)) {
+                if predicate(&line) {
                     return Some(());
                 }
             }

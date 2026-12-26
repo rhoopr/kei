@@ -1,13 +1,20 @@
 use super::{
     CaptureTimestampRepair, MetadataFlags, plan_metadata_write, plan_metadata_write_with_repair,
 };
+use crate::dates::{LocalTime, Offset};
 use crate::download::filter::MetadataPayload;
-use chrono::{DateTime, FixedOffset, TimeZone};
+use jiff::SignedDuration;
 
-fn now_local() -> DateTime<FixedOffset> {
-    FixedOffset::east_opt(39_600)
-        .unwrap()
-        .with_ymd_and_hms(2024, 6, 15, 10, 0, 0)
+/// 2024-06-15 10:00:00 at +11:00.
+fn now_local() -> LocalTime {
+    LocalTime::new(
+        "2024-06-14T23:00:00Z".parse().unwrap(),
+        Offset::from_seconds(39_600).unwrap(),
+    )
+}
+
+fn plus_millis(time: LocalTime, millis: i64) -> LocalTime {
+    time.checked_add(SignedDuration::from_millis(millis))
         .unwrap()
 }
 
@@ -21,7 +28,7 @@ fn plan_metadata_write_respects_probe_skip_for_datetime_and_gps() {
     };
     let flags = MetadataFlags::CAPTURE_DATE | MetadataFlags::LOCATION;
     let created_local = now_local();
-    let capture_local = created_local.format("%Y:%m:%d %H:%M:%S").to_string();
+    let capture_local = created_local.exif_date_time();
 
     let matching_clock = crate::download::metadata::ExifProbe {
         datetime_original: Some(capture_local),
@@ -104,10 +111,11 @@ fn plan_metadata_write_withholds_offset_from_an_unverified_timestamp() {
         ..MetadataPayload::default()
     };
     let flags = MetadataFlags::CAPTURE_DATE;
-    let created_local = now_local() + chrono::Duration::milliseconds(629);
-    let host_local = (created_local - chrono::Duration::hours(11))
-        .format("%Y:%m:%d %H:%M:%S")
-        .to_string();
+    let created_local = plus_millis(now_local(), 629);
+    let host_local = created_local
+        .checked_add(SignedDuration::from_hours(-11))
+        .unwrap()
+        .exif_date_time();
 
     for existing in [
         host_local,
@@ -119,16 +127,10 @@ fn plan_metadata_write_withholds_offset_from_an_unverified_timestamp() {
         "2024-06-15T10:00:01+11:00".to_string(),
         // Capture-local wall clock, but claiming a different zone.
         "2024-06-15T10:00:00.629+10:00".to_string(),
-        created_local.format("%Y-%m-%dT%H:%M:%S+05:00").to_string(),
+        created_local.render("%Y-%m-%dT%H:%M:%S+05:00").unwrap(),
     ] {
         let probe = crate::download::metadata::ExifProbe {
             datetime_original: Some(existing.clone()),
-            #[cfg(feature = "xmp")]
-            native_heif_capture_time: crate::download::metadata::HeifNativeCaptureTime::Present {
-                datetime_original: Some(existing.clone()),
-                subseconds_original: Some("629".into()),
-                offset_time_original: Some("+11:00".into()),
-            },
             ..crate::download::metadata::ExifProbe::default()
         };
         let write = plan_metadata_write(flags, &payload, Some(&created_local), &probe);
@@ -137,18 +139,12 @@ fn plan_metadata_write_withholds_offset_from_an_unverified_timestamp() {
             write.offset_time_original.is_none(),
             "offset must not join the unverified timestamp {existing:?}"
         );
-        #[cfg(feature = "xmp")]
-        assert_eq!(
-            probe.native_heif_capture_time_repair_required(&created_local, "+11:00"),
-            Ok(Some(true)),
-            "{existing}"
-        );
     }
 }
 
 #[test]
 fn capture_timestamp_repair_requires_an_offset_and_replaces_the_pair() {
-    let created_local = now_local() + chrono::Duration::milliseconds(629);
+    let created_local = plus_millis(now_local(), 629);
     let probe = crate::download::metadata::ExifProbe {
         datetime_original: Some("2024:06:14 23:00:00".into()),
         offset_time_original: Some("+05:00".into()),
@@ -211,25 +207,19 @@ fn plan_metadata_write_accepts_iso_timestamps_from_the_xmp_probe() {
         timezone_offset: Some(39_600),
         ..MetadataPayload::default()
     };
-    let created_local = now_local() + chrono::Duration::milliseconds(629);
+    let created_local = plus_millis(now_local(), 629);
 
     for existing in [
-        created_local.format("%Y-%m-%dT%H:%M:%S").to_string(),
-        created_local.format("%Y-%m-%dT%H:%M:%S+11:00").to_string(),
+        created_local.render("%Y-%m-%dT%H:%M:%S").unwrap(),
+        created_local.render("%Y-%m-%dT%H:%M:%S+11:00").unwrap(),
         "2024-06-15T10:00:00.629+11:00".to_string(),
         "2024-06-15T10:00:00.000+11:00".to_string(),
         "2024-06-15T10:00:00.629".to_string(),
         "2024-06-15T10:00:00.000".to_string(),
-        format!("  {}\0", created_local.format("%Y:%m:%d %H:%M:%S")),
+        format!("  {}\0", created_local.exif_date_time()),
     ] {
         let probe = crate::download::metadata::ExifProbe {
             datetime_original: Some(existing.clone()),
-            #[cfg(feature = "xmp")]
-            native_heif_capture_time: crate::download::metadata::HeifNativeCaptureTime::Present {
-                datetime_original: Some(existing.clone()),
-                subseconds_original: Some("629".into()),
-                offset_time_original: Some("+11:00".into()),
-            },
             ..crate::download::metadata::ExifProbe::default()
         };
         let write = plan_metadata_write(
@@ -244,20 +234,6 @@ fn plan_metadata_write_accepts_iso_timestamps_from_the_xmp_probe() {
             Some("+11:00"),
             "capture-local timestamp {existing:?} must accept its offset"
         );
-        #[cfg(feature = "xmp")]
-        assert_eq!(
-            probe.native_heif_capture_time_repair_required(&created_local, "+11:00"),
-            Ok(Some(false)),
-            "{existing}"
-        );
-        #[cfg(feature = "xmp")]
-        if existing == "2024-06-15T10:00:00.629+11:00" {
-            assert_eq!(
-                probe.native_heif_capture_time_repair_required(&created_local, "+10:00"),
-                Ok(Some(true)),
-                "the native offset must still match"
-            );
-        }
     }
 }
 
@@ -302,13 +278,13 @@ fn an_undated_photo_gets_no_capture_date_even_with_repair() {
     }
 }
 
-/// #1352: a HEIC whose EXIF little_exif rejects gets no capture repair,
-/// since kei could not read the repaired time back. Its capture time stays
-/// and the other fields are still written. EXIF kei's own reader cannot read
-/// still plans the repair, which the visit then reports as failed.
+/// #1352: a HEIC whose EXIF little_exif rejects gets a capture repair only
+/// when kei's own reader finds a capture time and time zone to replace.
+/// Otherwise the other fields are still written. EXIF kei's own reader cannot
+/// read still plans the repair, which the visit then reports as failed.
 #[cfg(feature = "xmp")]
 #[test]
-fn heif_exif_little_exif_rejects_gets_no_capture_repair() {
+fn heif_exif_little_exif_rejects_is_repaired_when_it_has_a_time_and_zone() {
     use crate::download::metadata::{HeifNativeCaptureTime, RejectedHeifExif};
     let payload = MetadataPayload {
         timezone_offset: Some(39_600),
@@ -333,12 +309,39 @@ fn heif_exif_little_exif_rejects_gets_no_capture_repair() {
         )
     };
 
-    let write = plan(probe(HeifNativeCaptureTime::LittleExifRejected(
-        RejectedHeifExif {
+    let rejected = |zone: Option<&str>| crate::download::metadata::ExifProbe {
+        heif_exif_rejected: Some(RejectedHeifExif {
             has_capture_date: true,
             has_location: false,
-        },
-    )));
+        }),
+        ..probe(HeifNativeCaptureTime::Present {
+            datetime_original: Some("2019:05:04 03:02:01".into()),
+            subseconds_original: None,
+            offset_time_original: zone.map(Into::into),
+        })
+    };
+    let write = plan(rejected(Some("+03:00")));
+    assert!(write.require_native_heif_capture_time);
+    assert!(write.datetime.is_some());
+    assert_eq!(write.rating, Some(5));
+
+    // The EXIF has no room for the milliseconds iCloud gives.
+    let millis = crate::dates::LocalTime::new(
+        "2019-05-04T10:02:01.250+11:00".parse().unwrap(),
+        crate::dates::capture_offset(39_600).unwrap(),
+    );
+    let write = plan_metadata_write_with_repair(
+        flags,
+        &payload,
+        Some(&millis),
+        CaptureTimestampRepair::ReplaceWithCaptureLocal,
+        &rejected(Some("+03:00")),
+    );
+    assert!(!write.require_native_heif_capture_time);
+    assert!(write.datetime.is_none());
+    assert_eq!(write.rating, Some(5), "other fields are still written");
+
+    let write = plan(rejected(None));
     assert!(!write.require_native_heif_capture_time);
     assert!(write.datetime.is_none());
     assert!(write.datetime_subseconds.is_none());

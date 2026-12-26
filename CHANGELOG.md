@@ -7,6 +7,150 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.31.0] - 2026-12-26
+
+kei v0.31 fixes many problems in v0.30, and stops more safely when a drive is missing or full. If you run v0.26 or earlier, or a v0.30 beta before beta.5, read the [upgrade checklist](docs/upgrade.md) before you update.
+
+### Highlights
+
+- **v0.31 is the last release that can upgrade from v0.26 or earlier.** If you still run one of those, or v0.30.0-beta.1 to beta.3, update to v0.31 and let one sync finish before you update to v0.32 or later. In Docker, use the `0.31` tag for that sync. See [Upgrade from v0.26 or earlier before v0.32](docs/upgrade.md#upgrade-from-v026-or-earlier-before-v032) ([#1373](https://github.com/rhoopr/kei/issues/1373)).
+- kei now stops when the download folder is the wrong one or its drive is unmounted, also after an upgrade, instead of downloading the whole library again.
+- In Docker and other unattended setups, kei waits for a two-factor code until it arrives, and reports itself unhealthy while it waits.
+- kei no longer saves burst frames nobody picked, or merged duplicates, while iCloud is indexing your library.
+
+### Added
+
+- `kei manifest` has these v0.26 fields again: `created_at`, `added_at`, `filename`, `download_checksum`, `media_type` and `albums`. With a new `album_name`, they are the last CSV columns; see [changes from v0.26](docs/manifest.md#changes-from-v026) ([#1314](https://github.com/rhoopr/kei/issues/1314), [#1318](https://github.com/rhoopr/kei/issues/1318)).
+- `kei login submit-code` can read the two-factor code from standard input or `KEI_TWO_FACTOR_CODE`, so other programs cannot see it in the process list. For example, `echo 123456 | kei login submit-code` ([#891](https://github.com/rhoopr/kei/issues/891)).
+- If kei is stopped while it writes metadata into a photo, the next sync removes the temporary file it left. When you changed the photo in between, kei keeps the file, and `kei status --leftovers` lists it. See [Temporary metadata files](docs/backup-maintenance.md#temporary-metadata-files) ([#1296](https://github.com/rhoopr/kei/issues/1296)).
+- `kei sync` in a terminal now shows how many files it has saved so far, and how the sync ended. `kei sync --dry-run` shows how much a sync would download. Before, both showed nothing after listing your libraries.
+- In Docker, `TZ` accepts a time zone name, such as `TZ=Europe/Paris`. Before, kei ignored it and used UTC for photos that iCloud sends without a time zone. Files already saved stay where they are.
+- The sync report has a new count, `stats.rate_limited`: how often iCloud refused kei as busy. The report's schema version is now 9.
+
+### Changed
+
+#### Exit codes and health
+
+- kei exits with the new status 6 when it stopped only because iCloud was busy, so a scheduler can run it again later. Before, it exited with 1, 3 or 5; see [Exit codes](docs/backup-maintenance.md#exit-codes).
+- kei exits with status 1 instead of 3 when another run for the same Apple ID is still going. Status 3 means a sign-in problem.
+- `kei service run`, and `kei sync` with `[watch].interval` set, wait for a two-factor code until it arrives, instead of exiting after 10 minutes. Without a terminal, as in Docker, a stop ends the wait at once ([#1300](https://github.com/rhoopr/kei/issues/1300)).
+- `health.json` and `/healthz` report a problem while kei waits for a two-factor code, so a Docker container shows as unhealthy. See [Health](docs/monitoring.md#health).
+- `consecutive_failures` and the last healthy sync in `health.json` and the metrics carry over when kei restarts.
+
+#### Download folder
+
+- kei stops downloading while the disk has less than 1 GiB free, and says so. The rest is saved by a later sync once there is space. Before, every file left was tried and marked failed.
+- After you change `[download].directory`, kei checks that the new folder holds your saved photos, and stops if it does not. To use the new folder anyway, run `kei reconcile`, then sync ([#1260](https://github.com/rhoopr/kei/issues/1260), [#1325](https://github.com/rhoopr/kei/issues/1325)).
+- In a moved backup, files that differ from what kei saved are kept and counted as locally modified ([#1325](https://github.com/rhoopr/kei/issues/1325)).
+- On macOS and Windows, a download that was only partly done when you upgrade starts over, and its old partial file (`kei-v1-….kei-tmp`) stays in the folder. You can delete it while kei is not running.
+
+#### Dates
+
+- kei checks the date codes in folder templates before it starts, and refuses codes that would name folders differently from earlier versions, such as `%x`. See [Date codes](docs/configuration.md#date-codes) ([#1066](https://github.com/rhoopr/kei/issues/1066)).
+- Times in `health.json`, the sync report, `kei manifest` and support bundles end in `Z` without trailing zeros, such as `2024-01-02T09:31:12.5Z`. Scripts that match the text need updating; tools that read it as a time do not ([#1066](https://github.com/rhoopr/kei/issues/1066)).
+- `--skip-created-before` and `--skip-created-after` accept a time in the hour daylight saving skips or repeats. The limit can then be an hour off ([#1066](https://github.com/rhoopr/kei/issues/1066)).
+
+#### Start of a sync
+
+- kei asks iCloud for less when it starts: it lists your libraries only when you select more than the personal one, and opens only the ones you select.
+- The first sync of a large library is faster, most of all when it finds files already in the download folder, as after moving from icloudpd.
+
+#### Metadata
+
+- Writing metadata into photos and videos is faster: kei reads each file fewer times, and works on several HEIC photos at once ([#1232](https://github.com/rhoopr/kei/issues/1232)).
+
+#### Support files
+
+- `kei support-export` writes schema version 3. It no longer samples or limits the evidence it saves, so `groups_omitted`, `max_groups_per_record`, `max_bytes` and the `observations_total`, `observations_shown` and `observations_omitted` counts are gone. So are the records about finding your libraries. A history file kei cannot read always has the status `unreadable`.
+
+#### Commands
+
+- `kei status` now starts with whether the backup is complete, and shows times in your time zone instead of UTC. Before the first sync, it says so instead of showing a database path.
+
+### Removed
+
+- The sync report no longer lists settings kei does not have. These fields are gone from `options`: `resolution`, `live_resolution`, `edited`, `alternative`, `raw_policy`, `force_resolution`, `skip_videos`, `skip_photos`, `set_exif_datetime`, `set_exif_orientation`, `set_exif_rating`, `set_exif_gps`, `set_exif_description`, `embed_xmp`, `xmp_sidecar`, `include_albums` and `include_people`. Scripts can read `media`, `metadata_embed` and `metadata_sidecar` instead.
+- `kei import-existing --force-empty`, `KEI_FORCE_EMPTY` and three flags kei already refused: `--repair-truncated`, `kei import-existing --recent` and `kei doctor --missing-reference-inventory`. Remove them from scripts: kei stops with an error that says what to use instead. See [Removed settings](docs/removed-settings.md#v031).
+- The metric `kei_db_summary_read_failures_total`. kei logs a warning when it cannot read its record.
+
+### Fixed
+
+#### Upgrades and saved state
+
+- Upgrading from v0.26 or earlier, or running `kei reset state`, while your photo drive was unmounted made kei download the whole library again. Both now stop until the drive is back; if you deleted the backup on purpose, run `kei reconcile`, then sync.
+- Upgrading could download some photos again under a new name, such as photos v0.26 had written metadata into. If you already upgraded, `kei status --leftovers` lists the older copies ([#1307](https://github.com/rhoopr/kei/issues/1307)).
+- Upgrading could lose track of saved photos whose details iCloud had not sent yet. If you already upgraded and `kei status` shows files "not written by kei", run `kei import-existing`.
+- Finishing an upgrade while the download folder was unmounted lost the list `kei status --leftovers` shows. kei now waits for a sync that completes with the folder in place.
+- `kei reset state` could replace the state database under a running sync. It now stops with "Another kei instance is running".
+- `kei sync --dry-run`, `kei import-existing --dry-run` and a cancelled `kei reset state` no longer change anything in the state database ([#1334](https://github.com/rhoopr/kei/issues/1334)).
+- `kei sync --dry-run` and `kei import-existing` no longer stop with `database is locked` while a kei service waits for its next sync ([#1301](https://github.com/rhoopr/kei/issues/1301)).
+- When the drive with kei's data folder is full, kei says so and names the folder, instead of showing `disk I/O error` ([#1302](https://github.com/rhoopr/kei/issues/1302)).
+
+#### Which photos are saved
+
+- `[filters].exclude = ["videos"]` also left out GIF, TIFF and some other photos, because kei took them for videos. They now count as photos everywhere, so `exclude = ["photos"]` leaves them out, and their edited versions are saved too. The next sync plans every photo again to find them, which can take minutes in a large library ([#1406](https://github.com/rhoopr/kei/issues/1406)).
+- Burst frames nobody picked and merged duplicates were saved whenever iCloud reported it was indexing. They now wait, and `kei verify` lists the ones saved earlier as files you can remove ([#1372](https://github.com/rhoopr/kei/issues/1372)).
+- A two-digit year in `--skip-created-before` or `--skip-created-after`, such as `25-01-02`, was read as the year 0025. kei now asks for the full year.
+- The backup is no longer reported as complete while photos wait for details from iCloud, or after kei skipped items it could not read. `backup_reasons` in the report can now be `waiting` or `skipped_records`.
+- One item iCloud sends in a form kei cannot read no longer stops every sync of its library. kei skips it and saves the rest.
+- Listing the same album, smart folder, library or kind of media twice in `[filters]` is no longer an error.
+- A problem with a Shared Library you did not select no longer stops the sync.
+- Photos that Apple serves from a new download address are saved. Before, kei skipped them until it knew the address.
+
+#### Saving files
+
+- One saved photo kei could not check no longer stops every later download in its library. That photo is marked failed and retried.
+- A file where kei needs a folder, such as a file named `2023`, or a folder kei cannot read, no longer stops every sync. Only the photos that go there wait.
+- Photos and videos saved to an NFS share get the time they were taken as their file date. Files saved earlier keep the download time ([#1348](https://github.com/rhoopr/kei/issues/1348)).
+- With `[metadata].embed` set, photos saved to a Samba share could be marked hidden. New ones no longer are; to show photos already hidden, see [Photos hidden on a Samba share](docs/backup-maintenance.md#photos-hidden-on-a-samba-share) ([#1403](https://github.com/rhoopr/kei/issues/1403)).
+- On macOS, a new iCloud version of a photo on some network shares failed on every sync. It is now saved.
+- On Windows, kei stops if the drive holding the download folder goes away during a sync, instead of saving photos to the drive underneath.
+- kei stops before syncing to a filesystem that does not reliably refuse to replace files, such as an rclone mount or some FUSE and SMB servers. For an rclone remote, sync to a local folder and copy that folder with rclone.
+- A file kei found in your download folder no longer fails on every sync when iCloud has a newer version. kei keeps the file; run `kei import-existing` to let kei update it.
+- kei no longer says the disk is full on a network share that does not report its size.
+- If kei stops right after saving a new version of a photo, a power cut during the next sync can no longer undo it.
+- After a power cut or an unplugged drive, a resumed download could save a video or photo with a damaged part. kei now downloads the last part of the unfinished file again.
+- A photo or video of a kind kei does not know, such as a camera's own format under a `.JPG` name, is saved with a warning. Before, kei refused it on every sync.
+- Two copies of kei saving to the same folder could mix their downloads of one photo into a damaged file. They no longer do.
+
+#### Metadata written into photos
+
+These apply when `[metadata].embed` is set.
+
+- When kei wrote larger metadata into a HEIC photo, the old metadata stayed in the file, including a location kei had been told to remove. Photos written before keep it until their metadata is written again ([#1320](https://github.com/rhoopr/kei/issues/1320)).
+- `--repair-capture-timestamps` skipped HDR photos taken on an iPhone, and HEIC photos with a malformed EXIF field even when it had a time zone to replace. To fix them, run `kei sync --refresh-metadata --repair-capture-timestamps` again.
+- kei now keeps a photo as it was if writing metadata would change anything else in the file, or if it cannot read the result back. The sidecar is still written.
+- Writing metadata into a HEIC motion photo from a Samsung or Pixel phone could stop apps from finding its video, which is still in the file. To repair a photo that is still in iCloud, move the file to another folder, run `kei reconcile`, then sync.
+- HEIC photos from Samsung phones can now get metadata. Before, kei refused many of them.
+- When kei cannot add metadata to a HEIC photo, the log now says so in one plain sentence. Use `--log-level debug` to see the exact reason.
+- A photo with damaged EXIF data could make kei run out of memory or stop responding.
+- Photos keep their permission bits when kei writes metadata into them. Their owner is not kept when kei runs as root, so in Docker set `PUID` and `PGID`.
+- kei no longer writes metadata into photos through a symlinked folder. They wait until the link is replaced with a real folder; see [linked folders](docs/storage.md#linked-folders).
+- A crash while kei saved metadata could leave the photo's previous version beside it as a hidden file. The next sync now removes it.
+
+#### Sidecars
+
+- With `[metadata].embed` also set, sidecars left out the GPS accuracy the camera recorded. New and updated sidecars now have it.
+
+#### Passwords
+
+- When iCloud no longer accepts the saved session, kei now says so before it signs in with your password. Before, it asked for the password or used the stored one without a reason ([#1303](https://github.com/rhoopr/kei/issues/1303)).
+- When kei could not read the config file, its error and `kei doctor` showed the line with the mistake, including a password on it, as in `pass = "..."`. If you shared such output, change your password.
+- On Linux and macOS, other users of the computer could read the saved password file, its key and the saved session for a moment while kei wrote them, if they could open kei's data folder ([#1408](https://github.com/rhoopr/kei/issues/1408)).
+
+#### Commands
+
+- On a computer that sleeps, a daily sync could run days late, because time asleep did not count. An overdue sync now starts within about a minute of waking.
+- After a sync was killed or lost power, `kei status` said it was still in progress until the next sync started. It now says that the sync stopped before it finished ([#1391](https://github.com/rhoopr/kei/issues/1391)).
+- `kei status | head` and other commands whose output is cut short, such as `kei config show` and `kei --help`, could crash with exit status 101. They now finish normally; only `kei manifest` still reports an error, because its export is incomplete.
+- Log lines contain color codes only when they go to a terminal, and no longer in log files, the systemd journal or `docker logs` of a container without `tty: true`. Alerts or filters that match the codes need updating ([#1298](https://github.com/rhoopr/kei/issues/1298)).
+- The friendly progress display was off in some desktop terminals, because kei took them for a systemd service. It now shows there; `--no-friendly` turns it off.
+- When kei was told to stop during a sync in watch mode, its log ended with `Waiting before next cycle`, as if it were still running. It now ends with a line saying that kei stopped ([#1297](https://github.com/rhoopr/kei/issues/1297)).
+- `kei service run` stopped at startup if kei could not find the path of its own program. It now starts.
+- When there is no config file, or `--config` names one that does not exist, kei now names the missing file and points to `kei config setup`. Before, it only said that no Apple ID is set.
+- `kei list libraries` suggested `none` for `[filters].libraries`, which kei refuses. It no longer does ([#1407](https://github.com/rhoopr/kei/issues/1407)).
+- `kei support-export` showed the version of past syncs as unavailable for beta and release-candidate builds.
+
 ## [0.30.2] - 2026-12-13
 
 kei v0.30.2 fixes metadata for photos with a malformed EXIF field. From v0.30.0 or v0.30.1, update with no other step. From v0.26 or earlier, read the [upgrade checklist](docs/upgrade.md) first.

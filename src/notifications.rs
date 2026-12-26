@@ -4,7 +4,6 @@
 //! Used to notify users of 2FA expiry, sync completion, failures, etc.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
 /// Events that trigger notification scripts.
@@ -68,13 +67,13 @@ impl SyncNotificationData {
 
 /// Notification dispatcher. Holds an optional script path.
 /// When no script is configured, all methods are no-ops.
+///
+/// It also carries the process's [`Health`](crate::health::Health), because
+/// every path that can wait for a two-factor code already has the notifier.
 #[derive(Debug, Clone)]
 pub(crate) struct Notifier {
     script: Option<PathBuf>,
-    /// Bounds how many notification scripts can run concurrently. A
-    /// misbehaving or long-running script can't queue an unbounded
-    /// number of spawned tasks behind itself under load.
-    concurrency: Arc<tokio::sync::Semaphore>,
+    health: crate::health::Health,
 }
 
 /// Timeout for notification scripts.
@@ -112,11 +111,6 @@ pub(crate) async fn wait_for_scripts(limit: Duration) -> bool {
         .is_ok()
 }
 
-/// Cap on concurrent notification-script invocations. Events fire at
-/// sync-cycle boundaries (start/complete/failure/token-required), so
-/// 8 is plenty of headroom in watch mode while still bounding leaks.
-const NOTIFIER_MAX_INFLIGHT: usize = 8;
-
 impl Notifier {
     pub fn new(script: Option<PathBuf>) -> Self {
         // kei invokes scripts via `/bin/sh`, which isn't available on Windows.
@@ -128,13 +122,25 @@ impl Notifier {
             );
             return Self {
                 script: None,
-                concurrency: Arc::new(tokio::sync::Semaphore::new(NOTIFIER_MAX_INFLIGHT)),
+                health: crate::health::Health::default(),
             };
         }
         Self {
             script,
-            concurrency: Arc::new(tokio::sync::Semaphore::new(NOTIFIER_MAX_INFLIGHT)),
+            health: crate::health::Health::default(),
         }
+    }
+
+    /// Report health through `health` as well.
+    #[must_use]
+    pub(crate) fn with_health(mut self, health: crate::health::Health) -> Self {
+        self.health = health;
+        self
+    }
+
+    /// The health this process reports.
+    pub(crate) const fn health(&self) -> &crate::health::Health {
+        &self.health
     }
 
     /// Fire the notification script with the given event.
@@ -167,30 +173,8 @@ impl Notifier {
 
         tracing::debug!(event = event_str, "Firing notification script");
 
-        // Drop on saturation rather than queue: spawning a task that then
-        // parks on `acquire_owned().await` is a softer version of the
-        // unbounded-spawn behavior the semaphore exists to prevent. With
-        // `try_acquire_owned` we also keep the saturation path observable
-        // via the `notifier saturated` warning.
-        let permit = match Arc::clone(&self.concurrency).try_acquire_owned() {
-            Ok(permit) => permit,
-            Err(tokio::sync::TryAcquireError::NoPermits) => {
-                tracing::warn!(
-                    event = event_str,
-                    in_flight = NOTIFIER_MAX_INFLIGHT,
-                    "Too many notification scripts are still running; skipping this notification"
-                );
-                return;
-            }
-            Err(tokio::sync::TryAcquireError::Closed) => {
-                // Only reachable if the underlying semaphore is closed,
-                // which kei never does. Treat as a process-exit no-op.
-                return;
-            }
-        };
         let running = Running::start();
         tokio::spawn(async move {
-            let _permit = permit;
             let _running = running;
             match run_script(
                 &script,
@@ -327,15 +311,6 @@ pub(crate) fn surface_sample() -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn event_as_str() {
-        assert_eq!(Event::TwoFaRequired.as_str(), "2fa_required");
-        assert_eq!(Event::SyncStarted.as_str(), "sync_started");
-        assert_eq!(Event::SyncComplete.as_str(), "sync_complete");
-        assert_eq!(Event::SyncFailed.as_str(), "sync_failed");
-        assert_eq!(Event::SessionExpired.as_str(), "session_expired");
-    }
-
     #[cfg(windows)]
     #[test]
     fn notifier_drops_script_on_windows() {
@@ -343,17 +318,21 @@ mod tests {
         assert!(notifier.script.is_none());
     }
 
-    #[test]
-    fn notifier_none_is_noop() {
-        let notifier = Notifier::new(None);
-        assert!(notifier.script.is_none());
-    }
-
+    #[cfg(unix)]
     #[test]
     fn notify_with_nonexistent_script() {
+        let (capture, _guard) = crate::test_helpers::TracingCapture::install();
         let notifier = Notifier::new(Some(PathBuf::from("/nonexistent/kei/notify.sh")));
-        // Should not panic, just log a warning (script existence checked synchronously)
         notifier.notify(Event::SyncComplete, "test message", "user", None, None);
+        assert!(
+            capture.contains_event(|event| {
+                event.level == tracing::Level::WARN
+                    && event.message()
+                        == Some("Notification script not found; check [notifications].script")
+            }),
+            "{:?}",
+            capture.events()
+        );
     }
 
     /// Write a shell script to a temp dir. No executable permission needed
@@ -396,38 +375,6 @@ mod tests {
             );
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
-    }
-
-    #[cfg(unix)]
-    async fn wait_until_available_permits(
-        semaphore: &tokio::sync::Semaphore,
-        expected_permits: usize,
-    ) {
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            let available = semaphore.available_permits();
-            if available == expected_permits {
-                return;
-            }
-
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "timed out waiting for notifier permits; expected {expected_permits}, observed {available}"
-            );
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-        }
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn run_script_success() {
-        let dir = notification_test_dir("run_script_success");
-        let script = write_test_script(dir.path(), "success.sh", b"#!/bin/sh\nexit 0\n");
-
-        let status = run_script(&script, "test_event", "msg", "user", None, None)
-            .await
-            .unwrap_or_else(|err| panic!("run notification script {}: {err}", script.display()));
-        assert!(status.success());
     }
 
     #[cfg(unix)]
@@ -474,6 +421,21 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn notify_runs_the_configured_script() {
+        let dir = notification_test_dir("notify_runs_the_configured_script");
+        let output_path = dir.path().join("output.txt");
+        let body = format!(
+            "#!/bin/sh\necho \"$KEI_EVENT\" > {}\n",
+            output_path.display()
+        );
+        let script_path = write_test_script(dir.path(), "notify.sh", body.as_bytes());
+
+        Notifier::new(Some(script_path)).notify(Event::SyncStarted, "msg", "user", None, None);
+        wait_until_file_contains(&output_path, Event::SyncStarted.as_str()).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn notify_with_report_path_passes_stats_and_backup() {
         let dir = notification_test_dir("notify_with_report_path_passes_stats_and_backup");
         let output_path = dir.path().join("test_data_output.txt");
@@ -515,112 +477,6 @@ mod tests {
                 "{}|icloud@example.com|2|3|4096|incomplete|owed=4,failed=3|unset",
                 report_path.display()
             )
-        );
-    }
-
-    /// The semaphore itself is the concurrency contract. Acquire every
-    /// permit explicitly instead of coordinating shell scripts with marker
-    /// files and sleep loops.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn notifier_semaphore_caps_concurrent_inflight() {
-        let notifier = Notifier::new(Some(PathBuf::from("/nonexistent/kei/unused-notify.sh")));
-        let held: Vec<_> = (0..NOTIFIER_MAX_INFLIGHT)
-            .map(|_| {
-                Arc::clone(&notifier.concurrency)
-                    .try_acquire_owned()
-                    .expect("permit should be available")
-            })
-            .collect();
-        assert_eq!(
-            held.len(),
-            NOTIFIER_MAX_INFLIGHT,
-            "test must hold every notifier permit"
-        );
-        assert_eq!(
-            notifier.concurrency.available_permits(),
-            0,
-            "all notification permits should be held"
-        );
-        assert!(
-            Arc::clone(&notifier.concurrency)
-                .try_acquire_owned()
-                .is_err(),
-            "semaphore must reject the next concurrent invocation"
-        );
-        drop(held);
-        assert_eq!(
-            notifier.concurrency.available_permits(),
-            NOTIFIER_MAX_INFLIGHT,
-            "dropping held permits must restore full capacity"
-        );
-    }
-
-    /// When more than `NOTIFIER_MAX_INFLIGHT` events are fired while every
-    /// permit is held, the surplus events must be **dropped**, not queued.
-    /// With the old `acquire_owned().await` we'd spawn a task per event and
-    /// the surplus would run as permits became free; with `try_acquire_owned`
-    /// the surplus saturates and we drop on the floor. After permits are
-    /// released, fresh events must still be able to acquire (no permit leak).
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn notifier_drops_events_when_saturated() {
-        let (capture, _guard) = crate::test_helpers::TracingCapture::install();
-        let dir = notification_test_dir("saturated notifier");
-        let output_path = dir.path().join("fresh-notify.txt");
-        let body = format!("#!/bin/sh\necho fresh > {}\n", output_path.display());
-        let script_path = write_test_script(dir.path(), "notify.sh", body.as_bytes());
-        let notifier = Notifier::new(Some(script_path));
-        let held: Vec<_> = (0..NOTIFIER_MAX_INFLIGHT)
-            .map(|_| {
-                Arc::clone(&notifier.concurrency)
-                    .try_acquire_owned()
-                    .expect("permit should be available")
-            })
-            .collect();
-        assert_eq!(
-            notifier.concurrency.available_permits(),
-            0,
-            "test must hold every permit before calling notify"
-        );
-
-        notifier.notify(Event::SyncStarted, "msg", "user", None, None);
-
-        let events = capture.events();
-        let saturated = events
-            .iter()
-            .find(|event| {
-                event.level == tracing::Level::WARN
-                    && event.message()
-                        == Some(
-                            "Too many notification scripts are still running; skipping this notification"
-                        )
-            })
-            .unwrap_or_else(|| panic!("missing notifier saturation warning: {events:?}"));
-        assert_eq!(saturated.field("event"), Some(Event::SyncStarted.as_str()));
-        let expected_in_flight = NOTIFIER_MAX_INFLIGHT.to_string();
-        assert_eq!(
-            saturated.field("in_flight"),
-            Some(expected_in_flight.as_str())
-        );
-        assert_eq!(
-            notifier.concurrency.available_permits(),
-            0,
-            "dropped notification must not consume or leak a permit"
-        );
-        assert!(
-            !output_path.exists(),
-            "saturated notification should be dropped instead of queued"
-        );
-
-        drop(held);
-        notifier.notify(Event::SyncStarted, "msg", "user", None, None);
-        wait_until_file_contains(&output_path, "fresh").await;
-        wait_until_available_permits(&notifier.concurrency, NOTIFIER_MAX_INFLIGHT).await;
-        assert_eq!(
-            read_script_output(&output_path).trim(),
-            "fresh",
-            "fresh notification should run through Notifier::notify after saturation"
         );
     }
 

@@ -6,6 +6,13 @@ pub(crate) const V020_MIGRATION_URL: &str =
 pub(crate) const BACKGROUND_SYNC_URL: &str =
     "https://github.com/rhoopr/kei/blob/main/docs/background-sync.md";
 
+/// How to replace one damaged file with a fresh download.
+pub(crate) const DAMAGED_COPY_URL: &str = "https://github.com/rhoopr/kei/blob/main/docs/backup-maintenance.md#repair-a-confirmed-damaged-copy";
+
+/// Everything kei no longer accepts, and what to use now.
+pub(crate) const REMOVED_SETTINGS_URL: &str =
+    "https://github.com/rhoopr/kei/blob/main/docs/removed-settings.md";
+
 pub(crate) const REMOVED_DURABLE_ENV_VARS: &[&str] = &[
     "KEI_DOWNLOAD_DIR",
     "KEI_DIRECTORY",

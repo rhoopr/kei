@@ -2,7 +2,7 @@ use super::privacy;
 use serde_json::json;
 
 #[test]
-fn malicious_reports_configurations_and_errors_are_allowlisted() {
+fn malicious_reports_and_errors_are_allowlisted() {
     let malicious = json!({
         "username": "private-apple-id", "password": "private-password", "token": "private-token", "cookie": "private-cookie",
         "download_dir": "/private/path", "albums": ["private-album"], "library": "private-zone", "checksum": "private-checksum",
@@ -13,9 +13,7 @@ fn malicious_reports_configurations_and_errors_are_allowlisted() {
         "primary_layout": {"bound_families": 4, "private": "private-id"},
     });
     let stats = privacy::stats(&malicious);
-    let configuration = super::configuration::revalidate(&malicious);
     assert_eq!(stats, json!({"bytes_downloaded": 123}));
-    assert_eq!(configuration, json!({"threads": 2}));
     let error = anyhow::anyhow!(
         "https://private-url /private-path password=private-token AppleID=private-apple-id"
     );
@@ -24,19 +22,23 @@ fn malicious_reports_configurations_and_errors_are_allowlisted() {
     assert!(!fields.to_string().contains("private"));
 }
 
+/// The debug line an event leaves holds only what the history records.
+#[tracing_test::traced_test]
+#[test]
+fn the_debug_line_shows_only_allowlisted_fields() {
+    super::observe(
+        "support_task_error_v1",
+        json!({"operation": "download", "class": "io", "stage": "PRIVATE", "path": "/PRIVATE/path"}),
+    );
+    super::observe("exact_lookup_rejection_v1", json!({"reason": "PRIVATE"}));
+    assert!(logs_contain(r#"{"class":"io","operation":"download"}"#));
+    assert!(!logs_contain("PRIVATE"));
+    assert!(!logs_contain("exact_lookup_rejection_v1"));
+}
+
 /// One observation shaped like each current producer's, with every field it writes.
 fn producer_observations() -> Vec<(&'static str, serde_json::Value)> {
     vec![
-        (
-            "support_discovery_v1",
-            json!({"phase":"primary_discovery","database":"private","zone_class":"primary","listing_validated":true,
-                "primary_eligibility":"owner_unqualified","owner":"other_string","owner_type":"string","qualification_published":false}),
-        ),
-        (
-            "support_discovery_v1",
-            json!({"phase":"selected_qualified_indexing","database":"shared","zone_class":"other","owner":"malformed",
-                "owner_type":"number","selected_indexing":true,"qualification_published":true}),
-        ),
         (
             "support_metadata_v1",
             json!({"operation":"prepare","backend":"native_exif","planned_fractional":true}),
@@ -99,30 +101,13 @@ fn label_fields_reject_values_outside_their_closed_sets() {
         let clean = privacy::diagnostic(kind, &extra).unwrap();
         assert!(!clean.contains_key("path") && !clean.contains_key("count"));
     }
-    // A numeric owner cannot escape through a numeric allowance.
-    let fields = json!({"owner": 123_456_789, "owner_type": "PRIVATE_TYPE"});
+    // A number cannot stand in for a label.
+    let fields = json!({"class": 123_456_789, "operation": "PRIVATE"});
     assert!(
-        privacy::diagnostic("support_discovery_v1", fields.as_object().unwrap())
+        privacy::diagnostic("support_task_error_v1", fields.as_object().unwrap())
             .unwrap()
             .is_empty()
     );
-}
-
-#[test]
-fn retired_kinds_have_no_contract() {
-    for kind in [
-        "exact_lookup_rejection_v1",
-        "support_missing_reference_v1",
-        "legacy_inventory_failure_v2",
-        "support_import_v1",
-        "support_publication_v1",
-        "support_checkpoint_v1",
-        "support_token_equivalence_v1",
-        "recovery_decision_v1",
-        "sparse_identity_state_failed",
-    ] {
-        assert!(privacy::diagnostic(kind, &serde_json::Map::new()).is_none());
-    }
 }
 
 #[test]
@@ -135,6 +120,7 @@ fn every_sync_stats_field_is_retained() {
         exif_failures: 1,
         elapsed_secs: 0.5,
         interrupted: true,
+        rate_limited: 3,
         full_enumeration_reason: Some(crate::sync_stats::FullEnumerationReason::PositionRejected),
         failed_this_cycle: 1,
         metadata_failed: 1,
@@ -250,6 +236,7 @@ fn a_refused_download_url_is_classified_by_the_rule_the_sync_acts_on() {
     use crate::download::error::DownloadError;
     for status in [401u16, 403, 404, 410] {
         let refused = || DownloadError::HttpStatus {
+            retry_after: None,
             status,
             path: "x".into(),
         };
@@ -304,27 +291,4 @@ fn a_refused_download_url_is_classified_by_the_rule_the_sync_acts_on() {
         super::classify_support_error("startup", &session)["class"],
         "authentication"
     );
-}
-
-#[test]
-fn producer_observations_cross_the_production_tracing_bridge() {
-    use tracing_subscriber::layer::SubscriberExt;
-    let (layer, drain) = super::history::test_layer();
-    tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
-        for (kind, fields) in producer_observations() {
-            let mut fields = fields;
-            fields["path"] = json!("/PRIVATE/path");
-            super::observe(kind, fields);
-        }
-        super::observe(
-            "exact_lookup_rejection_v1",
-            json!({"reason": "owner_unqualified"}),
-        );
-    });
-    let evidence = drain();
-    let expected: Vec<_> = producer_observations()
-        .into_iter()
-        .map(|(kind, fields)| json!({"kind": kind, "fields": fields}))
-        .collect();
-    assert_eq!(evidence, expected);
 }

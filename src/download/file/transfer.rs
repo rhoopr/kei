@@ -15,15 +15,15 @@ use tokio_util::sync::CancellationToken;
 
 use crate::download::error::DownloadError;
 use crate::download::limiter::BandwidthLimiter;
-use crate::fs_util::{ConfinedPath, ConfinedRoot, file_identity};
+use crate::fs_util::{ConfinedPath, file_identity};
 use crate::retry::RetryConfig;
 
 use super::fingerprint::{ExistingFileFingerprint, fingerprint_open_file_snapshot_blocking};
 use super::publication::publish_part_to_final;
-use super::replacement::FinalPublication;
+use super::replacement::{Entries, FinalPublication};
 use super::validation::{
     rejecting_content_type_reason, validate_download_lengths, validate_downloaded_file,
-    validate_resume_content_range, validate_resume_size,
+    validate_resume_content_range,
 };
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -34,6 +34,9 @@ pub(crate) struct DownloadResponse {
     pub content_length: Option<u64>,
     pub content_range: Option<String>,
     pub content_type: Option<String>,
+    /// How long the server asked kei to wait before trying again, from a
+    /// `Retry-After` header, capped at [`crate::retry::RETRY_AFTER_LIMIT`].
+    pub retry_after: Option<std::time::Duration>,
     pub stream: Pin<Box<dyn Stream<Item = Result<Bytes, BoxError>> + Send>>,
 }
 
@@ -76,6 +79,10 @@ impl DownloadClient for Client {
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .map(std::string::ToString::to_string);
+        let retry_after = crate::retry::parse_retry_after_header(
+            response.headers(),
+            crate::retry::RETRY_AFTER_LIMIT,
+        );
         let stream = response
             .bytes_stream()
             .map(|r| r.map_err(|e| Box::new(e.without_url()) as BoxError));
@@ -84,6 +91,7 @@ impl DownloadClient for Client {
             content_length,
             content_range,
             content_type,
+            retry_after,
             stream: Box::pin(stream),
         })
     }
@@ -112,11 +120,11 @@ pub(in crate::download) struct DownloadOpts<'a> {
     /// The download folder the file is saved below. Every folder between it
     /// and the file must be a real folder, not a link, when the `.part`
     /// file is opened and again before it is published; the download folder
-    /// itself may be a link. `None` checks only the file's own folder.
-    pub root: Option<&'a Path>,
-    /// API-reported file size. When set, verifies total bytes written match,
-    /// catching truncation even when the CDN omits `Content-Length`.
-    pub expected_size: Option<u64>,
+    /// itself may be a link.
+    pub root: &'a Path,
+    /// API-reported file size. The total bytes written must match it, which
+    /// catches truncation even when the CDN omits `Content-Length`.
+    pub expected_size: u64,
 }
 
 /// Throttles that ride along with a download call without bloating the
@@ -127,6 +135,21 @@ pub(in crate::download) struct DownloadOpts<'a> {
 pub(in crate::download) struct DownloadLimits<'a> {
     pub bandwidth_limiter: Option<&'a BandwidthLimiter>,
     pub shutdown_token: Option<&'a CancellationToken>,
+}
+
+/// How long to wait after `error` before attempt `attempt + 1` is retried.
+///
+/// A busy server that says how long to wait gets at least that wait. A
+/// shorter one does not cut kei's own pause: every download would spend its
+/// attempts within seconds and its copy would be marked failed.
+pub(super) fn retry_delay(
+    error: &DownloadError,
+    config: &RetryConfig,
+    attempt: u32,
+) -> std::time::Duration {
+    config
+        .delay_for_retry(attempt)
+        .max(error.retry_after().unwrap_or_default())
 }
 
 /// Download a file from URL into its verified `.part` staging file.
@@ -153,6 +176,7 @@ pub(in crate::download) async fn download_file<C: DownloadClient>(
     // completion must be observed before retaining or publishing the part.
     let total_attempts = retry_config.max_retries.saturating_add(1);
     let mut attempt = 0;
+    let mut synced = 0;
     loop {
         let result = Box::pin(attempt_download(
             client,
@@ -161,8 +185,8 @@ pub(in crate::download) async fn download_file<C: DownloadClient>(
             &part_path,
             opts.root,
             opts.expected_size,
-            limits.bandwidth_limiter,
-            limits.shutdown_token,
+            limits,
+            &mut synced,
         ))
         .await;
         let error = match result {
@@ -173,13 +197,16 @@ pub(in crate::download) async fn download_file<C: DownloadClient>(
             "support_task_error_v1",
             crate::support::download_error_fields("download", &error),
         );
+        if error.is_rate_limited() {
+            crate::busy::refused();
+        }
         if !error.is_retryable() {
             return Err(error);
         }
         if attempt + 1 >= total_attempts {
             return Err(error);
         }
-        let delay = retry_config.delay_for_retry(attempt);
+        let delay = retry_delay(&error, retry_config, attempt);
         tracing::warn!(
             attempt = attempt + 1,
             total_attempts,
@@ -218,70 +245,66 @@ pub(in crate::download) async fn download_file<C: DownloadClient>(
 /// patterns (which complete within minutes) without the long exposure.
 const STALE_PART_FILE_SECS: u64 = 3600;
 
-/// Name the linked folder when opening the `.part` file failed because a
-/// folder between `root` and it is a link; the error from the open alone
-/// (`ENOTDIR` or `ELOOP`, or a reparse point on Windows) does not say so.
-fn linked_folder_context(error: std::io::Error, root: &Path, part: &Path) -> std::io::Error {
-    let linked = part
-        .ancestors()
-        .skip(1)
-        .take_while(|folder| *folder != root && folder.starts_with(root))
-        .find(|folder| {
-            std::fs::symlink_metadata(folder).is_ok_and(|meta| meta.file_type().is_symlink())
-        });
-    match linked {
-        Some(folder) => std::io::Error::new(
-            error.kind(),
-            format!(
-                "{} is a link; kei does not create folders or save copies through links inside the download folder: {error}",
-                folder.display()
-            ),
-        ),
-        None => error,
-    }
-}
+/// How much a download may write before kei syncs its .part file. Unit tests
+/// use a tiny value so their files stay small; `tests/kill_recovery.rs` runs
+/// the real one.
+const SYNC_EVERY: u64 = if cfg!(test) { 2 } else { 8 * 1024 * 1024 };
+
+/// How much of the end of a .part file kei downloads again. After a power
+/// cut or an unplugged drive a file can keep its length while the bytes that
+/// had not reached the disk read as zeros, and iCloud gives no checksum to
+/// find them. Everything before this was synced: at most [`SYNC_EVERY`] plus
+/// one chunk was not.
+const UNSYNCED_TAIL: u64 = 2 * SYNC_EVERY;
 
 /// Single download attempt with resume support.
 ///
-/// If a .part file already exists, sends a Range request to resume from where
-/// it left off. Falls back to a fresh download if the server doesn't support
-/// Range or returns an unexpected status.
+/// If a .part file already exists, sends a Range request to resume from the
+/// last byte known to be on disk: [`UNSYNCED_TAIL`] before its end, or
+/// `synced`, the length an earlier attempt of this download synced. Falls
+/// back to a fresh download if the server doesn't support Range or returns
+/// an unexpected status.
 async fn attempt_download<C: DownloadClient>(
     client: &C,
     url: &str,
     download_path: &Path,
     part_path: &Path,
-    root: Option<&Path>,
-    expected_size: Option<u64>,
-    bandwidth_limiter: Option<&BandwidthLimiter>,
-    shutdown_token: Option<&CancellationToken>,
+    root: &Path,
+    expected_size: u64,
+    limits: DownloadLimits<'_>,
+    synced: &mut u64,
 ) -> Result<DownloadedFile, DownloadError> {
+    let DownloadLimits {
+        bandwidth_limiter,
+        shutdown_token,
+    } = limits;
     let path_str = download_path.display().to_string();
 
     let part_owned = part_path.to_path_buf();
-    let root = root.map(Path::to_path_buf);
+    let root = root.to_path_buf();
     let (confined, resume_file) = tokio::task::spawn_blocking(move || {
         // CONTRACT: PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER
-        // Rooted at the download folder, every folder below it is opened
-        // without following links, here and again before publication.
-        let confined = match &root {
-            Some(root) => ConfinedPath::open(root, &part_owned, ConfinedRoot::Trusted)
-                .map_err(|error| linked_folder_context(error, root, &part_owned))?,
-            None => {
-                let parent = part_owned.parent().unwrap_or_else(|| Path::new("."));
-                ConfinedPath::open(parent, &part_owned, ConfinedRoot::Exact)?
-            }
-        };
-        let file = confined.open_optional_append()?;
-        Ok::<_, std::io::Error>((confined, file))
+        // No folder below the download folder may be a link, here and again
+        // before publication.
+        let confined = ConfinedPath::open(&root, &part_owned)?;
+        let file = confined.open_optional_writable()?;
+        let identity = file.as_ref().map(file_identity).transpose()?;
+        Ok::<_, std::io::Error>((confined, file.zip(identity)))
     })
     .await
     .map_err(|e| DownloadError::Other(e.into()))??;
-    let resume_file = resume_file.map(tokio::fs::File::from_std);
+    let resume_identity = resume_file.as_ref().map(|(_, identity)| *identity);
+    let resume_file = resume_file.map(|(file, _)| tokio::fs::File::from_std(file));
     let mut retained_bytes = 0;
     let resume_offset = if let Some(file) = &resume_file {
         let meta = file.metadata().await?;
-        retained_bytes = meta.len();
+        // A file longer than the photo holds something kei did not write.
+        if meta.len() <= expected_size {
+            retained_bytes = meta
+                .len()
+                .saturating_sub(UNSYNCED_TAIL)
+                .max((*synced).min(meta.len()));
+        }
         let stale = match meta.modified() {
             Ok(mtime) => {
                 mtime.elapsed().unwrap_or(std::time::Duration::ZERO)
@@ -300,7 +323,7 @@ async fn attempt_download<C: DownloadClient>(
                 "The partial download is more than an hour old; downloading it again from the start");
             0
         } else {
-            meta.len()
+            retained_bytes
         }
     } else {
         0
@@ -392,6 +415,7 @@ async fn attempt_download<C: DownloadClient>(
             return Err(DownloadError::HttpStatus {
                 status,
                 path: path_str.into(),
+                retry_after: response.retry_after,
             });
         }
     };
@@ -403,7 +427,7 @@ async fn attempt_download<C: DownloadClient>(
         && let Some(reason) = rejecting_content_type_reason(ct)
     {
         if !retry_without_range {
-            crate::fs_util::log_remove_async(part_path).await;
+            remove_part(&confined, resume_identity).await;
         }
         return Err(DownloadError::InvalidContent {
             path: path_str.into(),
@@ -413,35 +437,27 @@ async fn attempt_download<C: DownloadClient>(
 
     let content_length = response.content_length;
     let content_range = response.content_range;
+    let content_type = response.content_type;
 
     if status == 206 && resume_offset > 0 {
         validate_resume_content_range(content_range.as_deref(), resume_offset, &path_str)?;
     }
 
-    if status == 206
-        && resume_offset > 0
-        && let Err(error) =
-            validate_resume_size(resume_offset, content_length, expected_size, &path_str)
-    {
-        crate::fs_util::log_remove_async(part_path).await;
-        return Err(error);
-    }
-
     // The offset and writes use the same no-follow regular-file handle.
     // Never reopen a resumed pathname after the request has been sent.
-    let file = if truncate {
+    let (confined, file) = if truncate {
         check_shutdown()?;
         drop(resume_file);
-        crate::fs_util::log_remove_async(part_path).await;
-        // Preserve fresh-download permissions and exclusive creation. create_new
-        // rejects any existing leaf, including a symlink.
-        fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(part_path)
-            .await
-            .map_err(|e| match e.kind() {
+        remove_part(&confined, resume_identity).await;
+        // Preserve fresh-download permissions and exclusive creation: any
+        // existing leaf, including a symlink, is refused and never opened.
+        tokio::task::spawn_blocking(move || {
+            let file = confined.create_new_regular()?;
+            Ok::<_, std::io::Error>((confined, file))
+        })
+        .await
+        .map_err(|e| DownloadError::Other(e.into()))?
+        .map_err(|e| match e.kind() {
                 std::io::ErrorKind::AlreadyExists => DownloadError::Other(anyhow::anyhow!(
                     "Could not create the temporary download file {}: another file appeared at that name",
                     part_path.display()
@@ -452,20 +468,26 @@ async fn attempt_download<C: DownloadClient>(
                 )),
             })?
     } else {
-        resume_file.ok_or_else(|| {
+        let file = resume_file.ok_or_else(|| {
             DownloadError::Other(anyhow::anyhow!(
                 "Resumed download lost its retained temporary file"
             ))
-        })?
-    }
-    .into_std()
-    .await;
+        })?;
+        (confined, file.into_std().await)
+    };
     let (confined, file) = tokio::task::spawn_blocking(move || {
+        let mut file = file;
         confined.validate_identity(file_identity(&file)?)?;
+        // The end of a resumed file is written over, never cut off. Another
+        // kei, such as one with its own data folder, can be writing the same
+        // bytes at its own place in this file, and a cut would leave a gap
+        // before that place.
+        std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(effective_offset))?;
         Ok::<_, std::io::Error>((confined, file))
     })
     .await
     .map_err(|e| DownloadError::Other(e.into()))??;
+    *synced = effective_offset;
     let retained = Arc::new(RetainedDownload {
         path: confined,
         file,
@@ -515,6 +537,14 @@ async fn attempt_download<C: DownloadClient>(
             file.write_all(&chunk).await?;
             bytes_written += chunk.len() as u64;
             crate::kill_point::reached("download-body-partly-written");
+            // The next run trusts at most the photo's size less the tail, so
+            // past that only the last sync matters.
+            if bytes_written - *synced >= SYNC_EVERY
+                && expected_size > synced.saturating_add(UNSYNCED_TAIL)
+            {
+                file.sync_data().await?;
+                *synced = bytes_written;
+            }
         }
         Ok(())
     }
@@ -523,17 +553,26 @@ async fn attempt_download<C: DownloadClient>(
     // Settle that work on errors and interruption too, before retry can read
     // the retained length or the caller can retire temporary-file ownership.
     // A disk failure takes precedence over a retryable transport error.
-    let stream_result = match file.flush().await {
-        Ok(()) => match stream_result {
-            Ok(()) => file.sync_data().await.map_err(DownloadError::from),
-            Err(error) => Err(error),
-        },
-        Err(error) => Err(error.into()),
-    };
+    let settled: std::io::Result<()> = async {
+        file.flush().await?;
+        if stream_result
+            .as_ref()
+            .err()
+            .is_none_or(DownloadError::is_retryable)
+        {
+            file.sync_data().await?;
+            // The next attempt resumes from here.
+            *synced = bytes_written;
+        }
+        Ok(())
+    }
+    .await;
+    let stream_result = settled.map_err(DownloadError::from).and(stream_result);
     drop(file);
+    let written_identity = file_identity(&retained.file).ok();
     if let Err(e) = stream_result {
         if !e.is_retryable() && !e.is_interrupted() {
-            crate::fs_util::log_remove_async(part_path).await;
+            remove_part(&retained.path, written_identity).await;
         }
         return Err(e);
     }
@@ -552,7 +591,7 @@ async fn attempt_download<C: DownloadClient>(
         expected_size,
         &path_str,
     ) {
-        crate::fs_util::log_remove_async(part_path).await;
+        remove_part(&retained.path, written_identity).await;
         return Err(error);
     }
 
@@ -561,14 +600,14 @@ async fn attempt_download<C: DownloadClient>(
     let download_owned = download_path.to_path_buf();
     let validation = tokio::task::spawn_blocking(move || {
         let mut file = check.path.validate_identity(file_identity(&check.file)?)?;
-        validate_downloaded_file(&mut file, &download_owned)
+        validate_downloaded_file(&mut file, &download_owned, content_type.as_deref())
     })
     .await
     .map_err(|e| DownloadError::Other(e.into()))?;
     if let Err(e) = validation {
         // A changed leaf is not ours to remove.
         if matches!(e, DownloadError::InvalidContent { .. }) {
-            crate::fs_util::log_remove_async(part_path).await;
+            remove_part(&retained.path, written_identity).await;
         }
         return Err(e);
     }
@@ -577,6 +616,28 @@ async fn attempt_download<C: DownloadClient>(
         bytes_fetched: bytes_written - effective_offset,
         retained,
     })
+}
+
+/// Remove the `.part` file at `entry` while it is still the file `identity`
+/// names, the one this attempt opened. Anything else at the name is left
+/// alone. A failure is logged, not returned.
+async fn remove_part(entry: &ConfinedPath, identity: Option<crate::fs_util::FileIdentity>) {
+    let Some(identity) = identity else {
+        return;
+    };
+    let owned = entry.clone();
+    let removed = crate::fs_util::run_blocking(move || owned.remove_regular(identity))
+        .await
+        .and_then(|removed| removed);
+    if let Err(error) = removed
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(target: "kei::download::file",
+            path = %entry.path().display(),
+            %error,
+            "Could not remove a file kei no longer needs; it is safe to delete while kei is not running"
+        );
+    }
 }
 
 /// Retains the transferred inode across validation, metadata, and publication.
@@ -600,17 +661,7 @@ impl DownloadedFile {
     /// names the file kei wrote. Any other file there is left alone.
     pub(in crate::download) async fn discard(self) {
         let retained = self.retained;
-        let path = retained.path.path().to_path_buf();
-        let ours = tokio::task::spawn_blocking(move || {
-            retained
-                .path
-                .validate_identity(file_identity(&retained.file)?)
-                .map(drop)
-        })
-        .await;
-        if matches!(ours, Ok(Ok(()))) {
-            crate::fs_util::log_remove_async(&path).await;
-        }
+        remove_part(&retained.path, file_identity(&retained.file).ok()).await;
     }
 
     pub(in crate::download) async fn fingerprint(&self) -> anyhow::Result<ExistingFileFingerprint> {
@@ -654,56 +705,36 @@ impl DownloadedFile {
         // Keep an attribute-only identity handle before releasing the reader or
         // writer, so Windows repair publication never has an unpinned interval.
         #[cfg(windows)]
-        let expected_replacement =
-            if let FinalPublication::ReplaceLocal { replacement, .. } = publication {
-                let retained = Arc::clone(&self.retained);
-                self.retained = tokio::task::spawn_blocking(move || {
-                    let file = retained.path.pin_identity(file_identity(&retained.file)?)?;
-                    let path = retained.path.sibling(retained.path.path())?;
-                    Ok::<_, anyhow::Error>(Arc::new(RetainedDownload { path, file }))
-                })
-                .await??;
-                Some(replacement)
-            } else {
-                None
-            };
-        #[cfg(not(windows))]
-        let expected_replacement: Option<ExistingFileFingerprint> = None;
+        if matches!(publication, FinalPublication::ReplaceLocal { .. }) {
+            let retained = Arc::clone(&self.retained);
+            self.retained = tokio::task::spawn_blocking(move || {
+                let file = retained.path.pin_identity(file_identity(&retained.file)?)?;
+                let path = retained.path.clone();
+                Ok::<_, anyhow::Error>(Arc::new(RetainedDownload { path, file }))
+            })
+            .await??;
+        }
 
         let retained = Arc::clone(&self.retained);
         let destination = final_path.to_path_buf();
-        let final_confined = tokio::task::spawn_blocking(move || {
+        let (final_confined, entries) = tokio::task::spawn_blocking(move || {
             retained
                 .path
                 .validate_identity(file_identity(&retained.file)?)?;
-            retained.path.sibling(&destination)
+            let final_confined = retained.path.sibling(&destination)?;
+            let entries = Entries {
+                part: retained.path.clone(),
+                target: final_confined.clone(),
+            };
+            Ok::<_, std::io::Error>((final_confined, entries))
         })
         .await??;
-        let outcome =
-            publish_part_to_final(self.retained.path.path(), final_path, publication).await?;
-        let retained = Arc::clone(&self.retained);
+        let outcome = publish_part_to_final(entries, publication).await?;
+        // Open the saved file again and let go of the handle its bytes were
+        // written through: on NFS closing that one resets the file's date, so
+        // the caller sets the date after this, through the new handle.
         self.retained = tokio::task::spawn_blocking(move || {
-            let mut file = final_confined.open_regular()?;
-            if file_identity(&file)? != file_identity(&retained.file)? {
-                // An existing identical destination is a valid deduplicated publication.
-                use std::io::Seek;
-                let expected = if let Some(expected) = expected_replacement {
-                    expected
-                } else {
-                    let mut original = retained.file.try_clone()?;
-                    original.rewind()?;
-                    fingerprint_open_file_snapshot_blocking(&mut original, retained.path.path())?
-                        .fingerprint
-                };
-                let actual =
-                    fingerprint_open_file_snapshot_blocking(&mut file, final_confined.path())?
-                        .fingerprint;
-                anyhow::ensure!(
-                    actual == expected,
-                    "The file changed right after kei saved it"
-                );
-            }
-            final_confined.validate_identity(file_identity(&file)?)?;
+            let file = final_confined.open_regular()?;
             Ok::<_, anyhow::Error>(Arc::new(RetainedDownload {
                 path: final_confined,
                 file,

@@ -17,7 +17,7 @@ That syncs, waits for `[watch].interval`, and syncs again until the container st
 | Tag | Example | What it is |
 |---|---|---|
 | `latest` | `latest` | The newest stable release |
-| `X.Y` | `0.30` | The newest stable release in that minor version |
+| `X.Y` | `0.31` | The newest stable release in that minor version |
 | `X.Y.Z` | `0.30.0` | One release, including release candidates such as `0.30.0-rc.1` |
 | `X.Y.Z-amd64`, `X.Y.Z-arm64` | `0.30.0-arm64` | One release for one processor type |
 | `main` | `main` | The current `main` branch, not released |
@@ -25,7 +25,7 @@ That syncs, waits for `[watch].interval`, and syncs again until the container st
 
 Release candidates and betas only get their exact tag. `latest` and `X.Y` don't move to them. `main` and commit images are built from unreleased code without the release checks.
 
-Use an `X.Y` tag such as `0.30` in your Compose file. It gets the fixes for that minor version and moves to the next one only when you change it. Minor versions can contain breaking changes; see [Upgrade the image](#upgrade-the-image). Pin an exact `X.Y.Z` tag if no update should happen until you change it. Avoid `latest` for a backup that runs unattended: the next pull after a new minor version can stop the backup until you update the config.
+Use an `X.Y` tag such as `0.31` in your Compose file. It gets the fixes for that minor version and moves to the next one only when you change it. Minor versions can contain breaking changes; see [Upgrade the image](#upgrade-the-image). Pin an exact `X.Y.Z` tag if no update should happen until you change it. Avoid `latest` for a backup that runs unattended: the next pull after a new minor version can stop the backup until you update the config.
 
 To build an image from a source checkout instead, run `docker build -t kei:local .` in the checkout and use `image: kei:local`.
 
@@ -40,7 +40,7 @@ Mount both from folders on the Docker host's own disks, and keep them when you r
 
 The image sets `KEI_DATA_DIR=/config`, so the saved session, password and state go to `/config` and not into a `cookies/` folder. Treat `/config` as private: the saved session gives access to your iCloud account, and the saved password can be decrypted by anyone who can read the folder.
 
-kei finds `/config/config.toml` on its own when no other config exists, so `--config /config/config.toml` is optional in the examples on this page.
+kei finds `/config/config.toml` on its own, so the examples on this page leave out `--config`.
 
 ## Run as your user (PUID and PGID)
 
@@ -59,7 +59,7 @@ With both set, the container does this each time it starts a kei command:
 1. Changes the owner of every file and folder under `/config` and `/photos` that isn't already owned by `PUID:PGID`. It doesn't follow links out of these folders. On a large library this scan takes a while, because it checks every file. If a folder is read-only, it logs a warning and carries on.
 2. Runs kei as `PUID:PGID`.
 
-To leave `/photos` ownership alone, set `KEI_CHOWN_PHOTOS: "0"` and make sure the `PUID` user can write there yourself. `/config` is still changed. `kei support-export` skips both folders.
+To leave `/photos` ownership alone, set `KEI_CHOWN_PHOTOS: "0"` and make sure the `PUID` user can write there yourself. `/config` is still changed.
 
 The container stops with an error if only one of `PUID` and `PGID` is set, if either isn't a number, or if `KEI_CHOWN_PHOTOS` is not `0` or `1`.
 
@@ -69,12 +69,13 @@ Review these effects before you mount an existing archive: the first start can c
 
 Put settings in `/config/config.toml`. Use environment variables for the container itself and for secrets.
 
-kei uses the container's time zone to date photos that iCloud sends without one, and for date filters that include a time. The image has no time zone database, so a zone name such as `TZ=Europe/Paris` is ignored and kei uses UTC. To use local time, set `TZ` to a rule instead, such as `TZ=CET-1CEST,M3.5.0,M10.5.0/3` for Central European time.
+kei uses the container's time zone to date photos that iCloud sends without one, and for date filters that include a time. That is UTC unless you set `TZ` to a zone name, such as `TZ=Europe/Paris`.
 
 | Variable | Read by | What it does |
 |---|---|---|
 | `PUID`, `PGID` | Container startup | Run kei as this user and group; see [above](#run-as-your-user-puid-and-pgid) |
 | `KEI_CHOWN_PHOTOS` | Container startup | `0` leaves `/photos` ownership alone. Default `1` |
+| `TZ` | kei | Time zone name, such as `Europe/Paris`. Default UTC |
 | `KEI_HEALTHCHECK_PORT` | Health check | Port the health check calls. Default `9090`. Set it when you change `[server].port` |
 | `KEI_DATA_DIR` | kei | Set to `/config` by the image. Leave it |
 | `MALLOC_ARENA_MAX` | kei | Set to `2` by the image to keep memory use down in long runs. Leave it |
@@ -86,7 +87,7 @@ kei uses the container's time zone to date photos that iCloud sends without one,
 
 Don't put your password in `ICLOUD_PASSWORD`. kei still reads it, but anyone who can run `docker inspect` on the host can read it; see [Passwords](#passwords).
 
-Settings from before v0.20, such as `KEI_DOWNLOAD_DIR` or `KEI_WATCH_WITH_INTERVAL`, are no longer read. If one of them is set and `/config/config.toml` doesn't exist, the container stops before syncing and says to move the settings into the config file. See [Removed settings](removed-settings.md).
+Settings from before v0.20, such as `KEI_DOWNLOAD_DIR` or `KEI_WATCH_WITH_INTERVAL`, are no longer read. If one of them is set and `/config/config.toml` doesn't exist, kei stops before syncing and names it, so you can move the setting into the config file. See [Removed settings](removed-settings.md).
 
 ## Run kei commands
 
@@ -94,7 +95,7 @@ Use `docker compose run` for one-off commands such as `sync`, `import-existing` 
 
 ```sh
 docker compose stop kei
-docker compose run --rm -it kei sync --config /config/config.toml
+docker compose run --rm -it kei sync
 docker compose up -d
 ```
 
@@ -103,7 +104,7 @@ Stop the service first. kei allows one process per Apple ID at a time. `login` a
 To run a quick command in the running container, use `docker compose exec` with `--user` set to the `PUID:PGID` numbers, or `0:0` if you didn't set them:
 
 ```sh
-docker compose exec --user 1000:1000 kei kei status --config /config/config.toml
+docker compose exec --user 1000:1000 kei kei status
 ```
 
 `exec` skips the container's startup steps, so without `--user` it runs as root. Files kei writes then belong to root, and a kei running as `PUID` can't read them. Use the numbers from your Compose file, not the IDs of your SSH user.
@@ -111,7 +112,7 @@ docker compose exec --user 1000:1000 kei kei status --config /config/config.toml
 For `docker run`, pass the command after the image name:
 
 ```sh
-docker run --rm -it -v "$PWD/config:/config" -v /path/to/photos:/photos ghcr.io/rhoopr/kei:0.30 status
+docker run --rm -it -v "$PWD/config:/config" -v /path/to/photos:/photos ghcr.io/rhoopr/kei:0.31 status
 ```
 
 ## Passwords
@@ -121,7 +122,7 @@ Choose one of these. [Sign in: passwords](sign-in.md#passwords) explains each.
 **Saved password.** Run once, before starting the service:
 
 ```sh
-docker compose run --rm -it kei password set --config /config/config.toml
+docker compose run --rm -it kei password set
 ```
 
 There is no keyring in the container, so kei saves the password in an encrypted file under `/config`. The key is in the same folder. That's fine for a container on a host only you control. On shared infrastructure, use a Docker secret instead.
@@ -150,21 +151,21 @@ Put only the password in `icloud_password.txt`. The `PUID` user must be able to 
 Sign in once before you start the service:
 
 ```sh
-docker compose run --rm -it kei login --config /config/config.toml
+docker compose run --rm -it kei login
 ```
 
 Enter the two-factor code from your Apple device. The session is saved in `/config`. [Sign in](sign-in.md) covers account requirements and what to do when sign-in fails.
 
 ## Two-factor codes
 
-When Apple asks for a new code later, the running service logs the steps, runs your notification script with `KEI_EVENT=2fa_required` and waits up to 10 minutes. From the Compose folder on the host:
+When Apple asks for a new code later, the running service logs the steps, runs your notification script with `KEI_EVENT=2fa_required` and waits for the code. Until it arrives, the container's health check fails, so `docker compose ps` shows it as unhealthy after the health check's start period. From the Compose folder on the host:
 
 ```sh
-docker compose exec --user 1000:1000 kei kei login get-code --config /config/config.toml
-docker compose exec --user 1000:1000 kei kei login submit-code 123456 --config /config/config.toml
+docker compose exec --user 1000:1000 kei kei login get-code
+docker compose exec --user 1000:1000 kei kei login submit-code 123456
 ```
 
-Replace `1000:1000` with your `PUID:PGID` (or `0:0` without them) and `123456` with the code from your device. The service carries on with the new session. If the 10 minutes passed, send the code the same way, then run `docker compose restart kei`.
+Replace `1000:1000` with your `PUID:PGID` (or `0:0` without them) and `123456` with the code from your device. To keep the code out of the container's process list, add `-T` and send it on standard input: `echo 123456 | docker compose exec -T --user 1000:1000 kei kei login submit-code`. The service carries on with the new session.
 
 `get-code` may need your password, so the container needs a saved password or a password file. With `docker run` or a container named `kei`, use `docker exec --user 1000:1000 kei kei login ...` instead.
 
@@ -197,15 +198,15 @@ script = "/config/notify.sh"
 json = "/config/sync_report.json"
 ```
 
-Make the script executable and readable by the `PUID` user. [Report and notifications](backup-maintenance.md#report-and-notifications) lists the events and variables the script receives and what the report contains.
+Make the script executable and readable by the `PUID` user. [Monitor kei](monitoring.md#notification-scripts) lists the events and variables the script receives, and what the [report](monitoring.md#json-report) contains.
 
 ## Upgrade the image
 
 1. Read the [upgrade checklist](upgrade.md) and the [changelog](../CHANGELOG.md) for every version you skip.
 2. Stop the service: `docker compose stop kei`.
-3. Back up `/config` and your photos, and note the image tag you are leaving, so you can go back.
+3. Back up `/config` and your photos, and note the image tag you are leaving, so you can go back. A newer kei may update the backup state in `/config` so that an older kei refuses to open it, with `The state database was written by a newer kei`. Going back then means restoring this copy of `/config` along with the old tag; see [Going back to an older kei](upgrade.md#going-back-to-an-older-kei).
 4. Change the tag in your Compose file, then run `docker compose pull`.
-5. Check the config with `docker compose run --rm kei config show --config /config/config.toml`. For v0.30, also run a dry run as the checklist describes.
+5. Check the config with `docker compose run --rm kei config show`. When you upgrade from v0.26 or earlier, also run a dry run as the checklist describes.
 6. Start the service: `docker compose up -d`, then follow `docker compose logs -f kei` through the first cycle.
 
 ## Synology
@@ -239,7 +240,7 @@ Put `compose.yaml` in `/volume1/docker/kei`, next to the `config` folder:
 ```yaml
 services:
   kei:
-    image: ghcr.io/rhoopr/kei:0.30
+    image: ghcr.io/rhoopr/kei:0.31
     container_name: kei
     restart: unless-stopped
     stop_grace_period: 30s
@@ -271,7 +272,7 @@ The script ignores other events. Copy and change it if you also want an alert fo
 
 **Permission denied writing to `/photos`.** `PUID` and `PGID` don't match the owner of the photos folder. Run `ls -ln` on the folder over SSH to see the owner's numbers, correct the Compose file, then run `docker compose up -d` to recreate the container.
 
-**The container keeps restarting with `No iCloud password is configured`.** kei needs a saved password or a password file to run without a terminal. Save it with `docker compose run --rm -it kei password set --config /config/config.toml`, with the same Compose file.
+**The container keeps restarting with `No iCloud password is configured`.** kei needs a saved password or a password file to run without a terminal. Save it with `docker compose run --rm -it kei password set`, with the same Compose file.
 
 **Port 9090 is in use.** Set `[server].port` to a free port, such as `9091`, and `KEI_HEALTHCHECK_PORT` to the same number.
 

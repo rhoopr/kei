@@ -47,9 +47,9 @@ pub(crate) struct MetadataWrite {
         expect(dead_code, reason = "sidecars need the xmp feature")
     )]
     pub(crate) untouched: crate::config::MetadataFields,
-    pub(crate) prior_embedded: crate::state::types::EmbeddedMetadataFields,
+    pub(crate) prior_embedded: crate::photo_metadata::EmbeddedMetadataFields,
     /// Expected prior values, never an unconditional delete request.
-    pub(crate) clear_embedded: crate::state::types::EmbeddedMetadataFields,
+    pub(crate) clear_embedded: crate::photo_metadata::EmbeddedMetadataFields,
     pub(crate) orientation: Option<u8>,
     /// Unzoned datetime: `YYYY:MM:DD HH:MM:SS` for embedded writes, or
     /// `YYYY-MM-DDTHH:MM:SS` with optional fractional seconds for sidecars.
@@ -86,9 +86,9 @@ pub(crate) struct MetadataWrite {
 impl MetadataWrite {
     pub(super) fn ownership_after(
         &self,
-        before: &crate::state::types::EmbeddedMetadataFields,
-        after: &crate::state::types::EmbeddedMetadataFields,
-    ) -> crate::state::types::EmbeddedMetadataFields {
+        before: &crate::photo_metadata::EmbeddedMetadataFields,
+        after: &crate::photo_metadata::EmbeddedMetadataFields,
+    ) -> crate::photo_metadata::EmbeddedMetadataFields {
         let mut owned = self.prior_embedded.after_write(before, after);
         if self.description.is_none()
             && self.clear_embedded.native_description.is_none()
@@ -178,7 +178,7 @@ impl MetadataWrite {
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.clear_embedded == crate::state::types::EmbeddedMetadataFields::default()
+        self.clear_embedded == crate::photo_metadata::EmbeddedMetadataFields::default()
             && self.orientation.is_none()
             && self.datetime.is_none()
             && self.datetime_subseconds.is_none()

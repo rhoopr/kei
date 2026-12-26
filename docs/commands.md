@@ -34,9 +34,7 @@ The config file holds the settings you want to keep: account, download folder, a
 
 These options work before or after the command name: `kei --config /path/config.toml status` and `kei status --config /path/config.toml` are the same. Options that belong to a command, such as `--password-file` or `--library`, go after the command name and before any subcommand, for example `kei password --password-file /run/secrets/icloud_password set` or `kei list --library shared albums`.
 
-Without `--config`, kei uses `kei/config.toml` under `$XDG_CONFIG_HOME` when that is an absolute path, else `~/.config/kei/config.toml`. If only `~/.config/kei` exists, kei keeps using it. If both folders exist, kei stops until you pass `--config` and set `data_dir` (or `KEI_DATA_DIR`). If the default file is missing and `/config/config.toml` exists, as in the Docker image, kei uses that.
-
-A missing default config file is not an error, but `sync` and `import-existing` then stop because `[download].directory` is not set. A `--config` path whose folder exists but whose file does not is treated the same way, so `kei config setup --config PATH` can create it. A `--config` path in a folder that does not exist is an error.
+Without `--config`, kei uses `~/.config/kei/config.toml`, or `/config/config.toml` in the Docker image. [Configuration](configuration.md) has the full lookup order. If the file does not exist, commands run with the defaults, but `sync` and `import-existing` stop because `[download].directory` is not set. A `--config` path in a folder that does not exist is an error.
 
 ### How settings combine
 
@@ -66,11 +64,11 @@ kei sync --skip-created-before 2025-01-01 --skip-created-after 2025-01-07
 
 | Option | What it does |
 |---|---|
-| `--dry-run` | Signs in and lists the library, then logs how many files and bytes a sync would download. Nothing is downloaded, and your files and the state database are not changed. Runs once even when `[watch].interval` is set. |
+| `--dry-run` | Signs in and lists the library, then logs how many files and bytes a sync would download. Nothing is downloaded, and your files and what kei has recorded are not changed. Runs once even when `[watch].interval` is set. |
 | `--only-print-filenames` | Like `--dry-run`, but prints the path of each file a sync would download. |
 | `--skip-created-before <DATE>`, `--skip-created-after <DATE>` | Limit this run to photos taken in a date range, such as `2025-01-02`. Both dates are inclusive. Replaces `[filters].skip_created_before` and `[filters].skip_created_after` for this run. Add a time, such as `2025-01-02T14:30:00`, to compare in this computer's time zone. |
-| `--no-progress-bar` | Hide the progress bar. |
-| `--friendly`, `--no-friendly` | Turn the friendly progress display on or off. It is on by default in a terminal, and off when output is not a terminal, in a container, under `kei service run` or systemd, or with `--log-level`, `-v`, `--no-progress-bar`, `--only-print-filenames` or `[report].json`. |
+| `--no-progress-bar` | Show plain log lines instead of the friendly progress display. |
+| `--friendly`, `--no-friendly` | Turn the friendly progress display on or off. It is on by default in a terminal, and off when output is not a terminal, in a container, under `kei service run`, or with `--log-level`, `-v`, `--no-progress-bar`, `--only-print-filenames` or `[report].json`. |
 | `-p`, `--password`, `--password-file`, `--password-command` | Password for this run. See [Sign in](sign-in.md). |
 | `--save-password` | After signing in, save the `--password` value in the system keyring or an encrypted file. `kei password set` is the usual way. |
 | `--refresh-metadata` | Rewrite the metadata of every saved photo without downloading again. Runs once. Needs the whole library selected. |
@@ -92,7 +90,7 @@ kei login submit-code 123456
 |---|---|
 | (none) | Sign in, and ask for a two-factor code if Apple wants one. |
 | `get-code` | Ask Apple to send a two-factor code to your trusted devices. |
-| `submit-code <CODE>` | Enter the 6-digit code without a prompt. Spaces and dashes are ignored, so `123-456` works. |
+| `submit-code <CODE>` | Enter the 6-digit code without a prompt. Spaces and dashes are ignored, so `123-456` works. Leave `<CODE>` out, or use `-`, to read it from standard input; `KEI_TWO_FACTOR_CODE` also works. A set `KEI_TWO_FACTOR_CODE` is used instead of standard input unless you pass `-`. |
 | `-p`, `--password`, `--password-file`, `--password-command` | Password for this sign-in. Put them before `get-code` or `submit-code`. |
 
 Use `get-code` and `submit-code` when kei runs without a terminal, such as in Docker or under a service manager. Run them as the same user and with the same `--config` as the service. A waiting `kei service run` continues with the new session. See [Sign in](sign-in.md) and [Docker](docker.md).
@@ -154,7 +152,7 @@ kei reset leftovers
 | `session` | Delete the saved iCloud session. The next sign-in needs your password and a two-factor code again. The saved password and the state database are kept. Try this when two-factor codes keep failing. |
 | `sync-token` | Make the next sync list the whole library again instead of only what changed. This can take a long time on a large library. Saved files and their records are kept. |
 | `state` | Start the state database over. The list of saved files is kept, so the next sync lists every library again and takes those files over instead of downloading them. Files it does not take over are listed by `kei status --leftovers`. |
-| `leftovers` | Forget the list of files an older release saved that the upgrade did not take over. The files stay on disk. |
+| `leftovers` | Forget the list of files an older release saved that the upgrade did not take over, and of [temporary metadata files](backup-maintenance.md#temporary-metadata-files) kei kept. The files stay on disk. |
 
 `session`, `sync-token` and `state` ask first. Add `-y` or `--yes` to skip the question; without a terminal, they stop with an error unless `--yes` is given. `reset state` on a state database from an older release needs `[download].directory` set.
 
@@ -199,7 +197,7 @@ What it changes: `show` changes nothing. `setup` writes the config file and, if 
 
 ## status
 
-Shows what the state database records: copies saved, owed (still to download), failed, locally modified, and copies kept until you act. With a metadata output enabled, it also shows metadata writes still owed. Its `Scope:` line says whether the selection covers the whole library or only part of it.
+Shows whether the recorded backup is complete, then when the last sync ran, in this computer's time zone, and what the state database records: copies saved, owed (still to download), failed, locally modified, and copies kept until you act. With a metadata output enabled, it also shows metadata writes still owed. Its `Scope:` line says whether the selection covers the whole library or only part of it.
 
 ```sh
 kei status
@@ -211,7 +209,7 @@ kei status --failed
 | `--failed` | List files that failed to download, with the error. |
 | `--pending` | List files the next sync still has to download. The list comes from the last sync, so it can include files your current settings no longer select. |
 | `--downloaded` | List downloaded files. |
-| `--leftovers` | List files an older release saved that the upgrade did not take over. kei no longer tracks them. |
+| `--leftovers` | List files an older release saved that the upgrade did not take over, and [temporary metadata files](backup-maintenance.md#temporary-metadata-files) kei kept after it was stopped during a metadata write. kei no longer tracks them. |
 
 Lists stop after 200 entries. `status` reads the state database only; it does not check the files on disk. Use [`verify`](#verify) for that. Without a config file, it cannot tell which libraries and albums you select, so the scope is unknown. [Backup maintenance](backup-maintenance.md#unfinished-work-and-health) explains each count.
 
@@ -280,15 +278,14 @@ kei import-existing
 
 | Option | What it does |
 |---|---|
-| `--dry-run` | Show how many files would be adopted, without changing the state database. Use it to check that your folder and filename settings match the files. |
+| `--dry-run` | Show how many files would be adopted, without changing what kei has recorded. Use it to check that your folder and filename settings match the files. |
 | `--library <NAME>` | Library to import; repeat for more. Takes `primary`, `shared`, `all`, a name from `kei list libraries`, or `!name`. Replaces `[filters].libraries` for this run. |
-| `--force-empty` | Continue when iCloud lists no photos and kei has no record of any. Without it, kei stops, because an empty listing is often a temporary iCloud or sign-in problem. Same as `KEI_FORCE_EMPTY`. |
-| `--no-progress-bar` | Hide the progress bar. |
+| `--no-progress-bar` | Show plain log lines instead of the friendly progress display. |
 | `-p`, `--password`, `--password-file`, `--password-command` | Password for the sign-in. |
 
-`[download].directory` must be set and must exist. Use the same config for the import and later syncs. A file with the wrong name, folder or size is left alone and counted as unmatched, and the next sync may download another copy. Running the import also lets kei update files that an earlier sync found in place; see [copies that need you](backup-maintenance.md#copies-that-need-you). [Migrating from icloudpd](migration-from-icloudpd.md) walks through matching an existing archive.
+`[download].directory` must be set and must exist. Use the same config for the import and later syncs. A file with the wrong name, folder or size is left alone and counted as unmatched, and the next sync may download another copy. When iCloud lists no photos and kei has no record of any, the import stops, because that is often a temporary iCloud or sign-in problem. Running the import also lets kei update files that an earlier sync found in place; see [copies that need you](backup-maintenance.md#copies-that-need-you). [Migrating from icloudpd](migration-from-icloudpd.md) walks through matching an existing archive.
 
-What it changes: the state database and the saved session. It does not change, move or delete your files. `--strict` and `--recent` are no longer accepted.
+What it changes: the state database and the saved session. It does not change, move or delete your files. `--strict`, `--recent` and `--force-empty` are no longer accepted.
 
 ## verify
 
@@ -310,6 +307,8 @@ What it changes: nothing, apart from upgrading an older release's state database
 ## reconcile
 
 Finds saved files that are missing from the download folder and queues them, so the next sync downloads them again to the same paths. It can also mark one damaged file to be replaced. It never deletes or changes files.
+
+After you change `[download].directory`, it also makes the new folder the download folder, as it is. Files there that differ from the copies kei saved are listed as `DIFFERENT:` and counted as locally modified; kei does not replace them. See [A changed download folder](storage.md#a-changed-download-folder).
 
 ```sh
 kei reconcile --dry-run

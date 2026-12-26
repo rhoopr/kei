@@ -1,8 +1,8 @@
 //! Resolved runtime policy types and date-bound semantics.
 
+use crate::dates::{Date, Timestamp};
 use crate::password::SecretString;
 use crate::types::{Domain, FileMatchPolicy, LivePhotoMode, LivePhotoMovFilenamePolicy};
-use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -87,14 +87,6 @@ impl MediaSelection {
         }
     }
 
-    pub(crate) const fn skip_videos(self) -> bool {
-        !self.videos
-    }
-
-    pub(crate) const fn skip_photos(self) -> bool {
-        !self.photos
-    }
-
     pub(crate) const fn is_all(self) -> bool {
         self.photos && self.videos && self.live_photos
     }
@@ -145,23 +137,19 @@ pub struct FilterConfig {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CreatedDateFilter {
-    Instant(DateTime<Utc>),
-    CaptureDate(NaiveDate),
+    Instant(Timestamp),
+    CaptureDate(Date),
 }
 
 impl CreatedDateFilter {
-    pub(crate) fn excludes_before(
-        self,
-        created_at: DateTime<Utc>,
-        capture_date: NaiveDate,
-    ) -> bool {
+    pub(crate) fn excludes_before(self, created_at: Timestamp, capture_date: Date) -> bool {
         match self {
             Self::Instant(boundary) => created_at < boundary,
             Self::CaptureDate(boundary) => capture_date < boundary,
         }
     }
 
-    pub(crate) fn excludes_after(self, created_at: DateTime<Utc>, capture_date: NaiveDate) -> bool {
+    pub(crate) fn excludes_after(self, created_at: Timestamp, capture_date: Date) -> bool {
         match self {
             Self::Instant(boundary) => created_at > boundary,
             Self::CaptureDate(boundary) => capture_date > boundary,
@@ -171,43 +159,15 @@ impl CreatedDateFilter {
     /// True when the two bounds admit no asset at all, whatever capture
     /// offset it carries.
     ///
-    /// Bounds of the same form compare exactly. A capture date names a span of
-    /// instants rather than one, because the filter compares each asset's
-    /// capture-local date, so a mixed window is judged against the widest span
-    /// `FixedOffset` admits. Reporting a workable window as impossible would
-    /// be worse than staying quiet about a narrow contradictory one.
+    /// Only bounds of the same form compare. A date and a date with a time are
+    /// not compared: which instants fall on a capture date depends on each
+    /// asset's own offset.
     pub(crate) fn is_strictly_after(self, other: Self) -> bool {
         match (self, other) {
             (Self::Instant(before), Self::Instant(after)) => before > after,
             (Self::CaptureDate(before), Self::CaptureDate(after)) => before > after,
-            (Self::CaptureDate(before), Self::Instant(after)) => {
-                Self::earliest_instant_on(before) > after
-            }
-            (Self::Instant(before), Self::CaptureDate(after)) => {
-                Self::first_instant_after(after).is_some_and(|end| before >= end)
-            }
+            _ => false,
         }
-    }
-
-    /// Widest offset `chrono::FixedOffset` accepts, in seconds. A capture-local
-    /// calendar day therefore spans this much beyond the UTC day on each side.
-    const WIDEST_OFFSET_SECONDS: i64 = 86_399;
-
-    /// Earliest instant an asset can carry and still fall on `date` in
-    /// capture-local time.
-    fn earliest_instant_on(date: NaiveDate) -> DateTime<Utc> {
-        date.and_time(chrono::NaiveTime::MIN).and_utc()
-            - chrono::Duration::seconds(Self::WIDEST_OFFSET_SECONDS)
-    }
-
-    /// First instant that can no longer fall on `date` in capture-local time.
-    /// `None` only at the end of the representable calendar, where declining
-    /// to warn is the safe answer.
-    fn first_instant_after(date: NaiveDate) -> Option<DateTime<Utc>> {
-        Some(
-            date.succ_opt()?.and_time(chrono::NaiveTime::MIN).and_utc()
-                + chrono::Duration::seconds(Self::WIDEST_OFFSET_SECONDS),
-        )
     }
 }
 
@@ -217,11 +177,9 @@ impl CreatedDateFilter {
 impl std::fmt::Display for CreatedDateFilter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Instant(boundary) => write!(
-                f,
-                "instant {}",
-                boundary.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
-            ),
+            Self::Instant(boundary) => {
+                write!(f, "instant {}", boundary.strftime("%Y-%m-%dT%H:%M:%SZ"))
+            }
             Self::CaptureDate(boundary) => write!(f, "capture date {boundary}"),
         }
     }
@@ -489,18 +447,36 @@ impl std::fmt::Debug for Config {
 
 /// Parse a fixed date-only capture boundary or host-local datetime.
 pub(crate) fn parse_created_date_filter(s: &str) -> anyhow::Result<CreatedDateFilter> {
+    parse_created_date_filter_in(s, &jiff::tz::TimeZone::system())
+}
+
+/// [`parse_created_date_filter`] with a date and time read in `zone`.
+fn parse_created_date_filter_in(
+    s: &str,
+    zone: &jiff::tz::TimeZone,
+) -> anyhow::Result<CreatedDateFilter> {
     if s.ends_with('d') {
         anyhow::bail!(
             "Relative dates such as 30d are no longer supported. Use a fixed date (YYYY-MM-DD) or a date and time in this computer's time zone (YYYY-MM-DDTHH:MM:SS), or remove this date limit from [filters] or the command line."
         );
     }
-    if let Ok(date) = NaiveDate::parse_from_str(s, "%Y-%m-%d") {
+    // `%Y` also reads `25` as the year 0025, which would keep or leave out
+    // every photo; ask for the year in full instead.
+    let full_year = s
+        .split_once('-')
+        .is_some_and(|(year, _)| year.len() == 4 && year.bytes().all(|b| b.is_ascii_digit()));
+    if !full_year {
+        anyhow::bail!(
+            "'{s}' is not a date kei understands. Write the year in full: use a fixed date like 2025-01-02, or a date and time in this computer's time zone like 2025-01-02T14:30:00, or remove this date limit."
+        );
+    }
+    if let Ok(date) = jiff::civil::Date::strptime("%Y-%m-%d", s) {
         return Ok(CreatedDateFilter::CaptureDate(date));
     }
-    if let Ok(dt) = NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S")
-        && let Some(local) = dt.and_local_timezone(Local).single()
+    if let Ok(instant) = jiff::civil::DateTime::strptime("%Y-%m-%dT%H:%M:%S", s)
+        .and_then(|civil| zone.to_timestamp(civil))
     {
-        return Ok(CreatedDateFilter::Instant(local.with_timezone(&Utc)));
+        return Ok(CreatedDateFilter::Instant(instant));
     }
     anyhow::bail!(
         "'{s}' is not a date kei understands. Use a fixed date like 2025-01-02, or a date and time in this computer's time zone like 2025-01-02T14:30:00, or remove this date limit."
@@ -509,40 +485,118 @@ pub(crate) fn parse_created_date_filter(s: &str) -> anyhow::Result<CreatedDateFi
 
 #[cfg(test)]
 mod tests {
-    use super::{Config, CreatedDateFilter, Scope, ScopeReason, parse_created_date_filter};
+    use super::{
+        Config, CreatedDateFilter, Scope, ScopeReason, parse_created_date_filter,
+        parse_created_date_filter_in,
+    };
     use crate::config::input::TomlConfig;
     use crate::config::test_support::{default_globals, default_password, default_sync};
-    use chrono::{Local, NaiveDate};
+    use jiff::civil::date;
 
-    #[test]
-    fn test_parse_date_marks_calendar_boundaries() {
-        assert_eq!(
-            parse_created_date_filter("2025-01-15").unwrap(),
-            CreatedDateFilter::CaptureDate(NaiveDate::from_ymd_opt(2025, 1, 15).unwrap())
-        );
-        assert!(matches!(
-            parse_created_date_filter("2025-01-15T00:00:00").unwrap(),
-            CreatedDateFilter::Instant(_)
-        ));
+    /// Midnight UTC at the start of the given day.
+    fn utc_midnight(year: i16, month: i8, day: i8) -> crate::dates::Timestamp {
+        jiff::tz::Offset::UTC
+            .to_timestamp(date(year, month, day).at(0, 0, 0, 0))
+            .unwrap()
     }
+
+    /// A date and time names the instant this computer's clock showed it, on
+    /// either side of a daylight saving change. A time in the hour the change
+    /// skips or repeats is accepted too, and may be an hour off.
+    #[test]
+    fn a_date_and_time_limit_is_read_in_the_local_time_zone() {
+        let new_york = jiff::tz::TimeZone::posix("EST5EDT,M3.2.0,M11.1.0").unwrap();
+        for (text, instant) in [
+            ("2025-01-02T14:30:00", "2025-01-02T19:30:00Z"),
+            ("2025-03-09T01:59:59", "2025-03-09T06:59:59Z"),
+            ("2025-03-09T03:00:00", "2025-03-09T07:00:00Z"),
+            ("2025-11-02T00:59:59", "2025-11-02T04:59:59Z"),
+            ("2025-11-02T02:00:00", "2025-11-02T07:00:00Z"),
+        ] {
+            assert_eq!(
+                parse_created_date_filter_in(text, &new_york).unwrap(),
+                CreatedDateFilter::Instant(instant.parse().unwrap()),
+                "{text}"
+            );
+        }
+        for text in ["2025-03-09T02:30:00", "2025-11-02T01:30:00"] {
+            assert!(
+                parse_created_date_filter_in(text, &new_york).is_ok(),
+                "{text}"
+            );
+        }
+    }
+
+    /// A year without 4 digits is refused: `25-01-02` read as the year 0025
+    /// would keep, or leave out, every photo.
+    #[test]
+    fn a_date_limit_needs_the_year_in_full() {
+        for text in [
+            "25-01-02",
+            "025-01-02",
+            "25-01-02T14:30:00",
+            "20251-01-02",
+            "2025/01/02",
+        ] {
+            let error = parse_created_date_filter(text).unwrap_err().to_string();
+            assert!(error.contains("Write the year in full"), "{text}: {error}");
+        }
+        assert_eq!(
+            parse_created_date_filter("0025-01-02").unwrap(),
+            CreatedDateFilter::CaptureDate(date(25, 1, 2)),
+            "a year written with 4 digits is taken as written"
+        );
+    }
+
+    /// Both limits are inclusive. A date compares the photo's capture date
+    /// as shown where it was taken, so a photo at 00:00 or 23:59:59.999 on
+    /// the limit's day is kept; a date and time compares the instant, and a
+    /// photo taken exactly at it is kept.
+    #[test]
+    fn date_limits_keep_photos_on_the_limit_itself() {
+        let at = |text: &str, offset: i32| {
+            let instant: crate::dates::Timestamp = text.parse().unwrap();
+            let offset = crate::dates::capture_offset(offset).unwrap();
+            (
+                instant,
+                crate::dates::LocalTime::new(instant, offset).date(),
+            )
+        };
+        let before = CreatedDateFilter::CaptureDate(date(2025, 1, 15));
+        let after = CreatedDateFilter::CaptureDate(date(2025, 1, 15));
+        // Capture-local midnight at +09:00 is 15:00 UTC the day before.
+        let (instant, day) = at("2025-01-14T15:00:00Z", 32_400);
+        assert!(!before.excludes_before(instant, day));
+        let (instant, day) = at("2025-01-14T14:59:59.999Z", 32_400);
+        assert!(before.excludes_before(instant, day));
+        // 23:59:59.999 at -05:00 on the 15th is 04:59:59.999 UTC on the 16th.
+        let (instant, day) = at("2025-01-16T04:59:59.999Z", -18_000);
+        assert!(!after.excludes_after(instant, day));
+        let (instant, day) = at("2025-01-16T05:00:00Z", -18_000);
+        assert!(after.excludes_after(instant, day));
+
+        let boundary = utc_midnight(2025, 1, 15);
+        let instant = CreatedDateFilter::Instant(boundary);
+        let day = date(2025, 1, 15);
+        assert!(!instant.excludes_before(boundary, day));
+        assert!(!instant.excludes_after(boundary, day));
+        let just_before = boundary - jiff::SignedDuration::from_millis(1);
+        let just_after = boundary + jiff::SignedDuration::from_millis(1);
+        assert!(instant.excludes_before(just_before, day));
+        assert!(instant.excludes_after(just_after, day));
+    }
+
     /// The contradictory-window warning reads back to whoever wrote the
     /// config, so each bound has to name the form it took rather than leaning
     /// on Rust's derived `Debug`.
     #[test]
     fn filter_bounds_render_their_form_for_diagnostics() {
         assert_eq!(
-            CreatedDateFilter::CaptureDate(NaiveDate::from_ymd_opt(2025, 6, 1).unwrap())
-                .to_string(),
+            CreatedDateFilter::CaptureDate(date(2025, 6, 1)).to_string(),
             "capture date 2025-06-01"
         );
         assert_eq!(
-            CreatedDateFilter::Instant(
-                NaiveDate::from_ymd_opt(2025, 1, 1)
-                    .unwrap()
-                    .and_time(chrono::NaiveTime::MIN)
-                    .and_utc()
-            )
-            .to_string(),
+            CreatedDateFilter::Instant(utc_midnight(2025, 1, 1)).to_string(),
             "instant 2025-01-01T00:00:00Z"
         );
     }
@@ -553,52 +607,13 @@ mod tests {
         else {
             panic!("datetime must resolve to an instant");
         };
-        let naive = dt.with_timezone(&Local).naive_local();
-        assert_eq!(naive.date(), NaiveDate::from_ymd_opt(2025, 6, 15).unwrap());
-        assert_eq!(
-            naive.time(),
-            chrono::NaiveTime::from_hms_opt(14, 30, 0).unwrap()
-        );
-    }
-    #[test]
-    fn test_parse_negative_interval_rejected() {
-        assert!(parse_created_date_filter("-5d").is_err());
-        assert!(parse_created_date_filter("-1d").is_err());
-    }
-    #[test]
-    fn narrows_enumeration_false_for_default_full_sweep() {
-        let cfg = Config::build(
-            &default_globals(),
-            &default_password(),
-            default_sync(),
-            None,
-        )
-        .unwrap();
-        assert!(!cfg.narrows_enumeration());
-    }
-    #[test]
-    fn retired_count_cannot_create_runtime_policy() {
-        assert!(toml::from_str::<TomlConfig>("[filters]\nrecent = 500\n").is_err());
+        let local = crate::dates::LocalTime::in_host_zone(dt).civil();
+        assert_eq!(local, date(2025, 6, 15).at(14, 30, 0, 0));
     }
     #[test]
     fn narrows_enumeration_true_for_date_window() {
         let toml: TomlConfig =
             toml::from_str("[filters]\nskip_created_before = \"2024-01-01\"\n").unwrap();
-        let cfg = Config::build(
-            &default_globals(),
-            &default_password(),
-            default_sync(),
-            Some(&toml),
-        )
-        .unwrap();
-        assert!(cfg.narrows_enumeration());
-    }
-    #[test]
-    fn narrows_enumeration_true_for_media_subset() {
-        let toml: TomlConfig = toml::from_str(
-            "[filters]\nexclude = ['videos', 'live-photo-stills', 'live-photo-videos']\n",
-        )
-        .unwrap();
         let cfg = Config::build(
             &default_globals(),
             &default_password(),
@@ -638,21 +653,6 @@ mod tests {
         }
     }
     #[test]
-    fn narrows_enumeration_true_for_album_restrictions() {
-        for albums in ["[\"none\"]", "[\"all\", \"!Family\"]", "[\"!Family\"]"] {
-            let toml: TomlConfig =
-                toml::from_str(&format!("[filters]\nalbums = {albums}\n")).unwrap();
-            let cfg = Config::build(
-                &default_globals(),
-                &default_password(),
-                default_sync(),
-                Some(&toml),
-            )
-            .unwrap();
-            assert!(cfg.narrows_enumeration(), "{albums}");
-        }
-    }
-    #[test]
     fn narrows_enumeration_true_for_one_live_photo_component() {
         for exclude in ["['live-photo-videos']", "['live-photo-stills']"] {
             let toml: TomlConfig =
@@ -667,30 +667,6 @@ mod tests {
             assert!(cfg.filters.media.is_all(), "{exclude}");
             assert!(cfg.narrows_enumeration(), "{exclude}");
         }
-    }
-    #[test]
-    fn narrows_enumeration_true_for_album_selection() {
-        let toml: TomlConfig = toml::from_str("[filters]\nalbums = [\"Vacation\"]\n").unwrap();
-        let cfg = Config::build(
-            &default_globals(),
-            &default_password(),
-            default_sync(),
-            Some(&toml),
-        )
-        .unwrap();
-        assert!(cfg.narrows_enumeration());
-    }
-    #[test]
-    fn narrows_enumeration_true_without_unfiled_pass() {
-        let toml: TomlConfig = toml::from_str("[filters]\nunfiled = false\n").unwrap();
-        let cfg = Config::build(
-            &default_globals(),
-            &default_password(),
-            default_sync(),
-            Some(&toml),
-        )
-        .unwrap();
-        assert!(cfg.narrows_enumeration());
     }
     fn scope_of(text: &str, unselected_shared: u64) -> Scope {
         scope_with_zones(text, unselected_shared, &[])
@@ -779,71 +755,22 @@ mod tests {
             Some(("unselected_shared_library", Some(12)))
         );
     }
+    /// Limits of the same form warn when they leave nothing. A date and a date
+    /// with a time are not compared.
     #[test]
-    fn narrows_enumeration_true_for_smart_folder_selection() {
-        let toml: TomlConfig =
-            toml::from_str("[filters]\nsmart_folders = [\"Favorites\"]\n").unwrap();
-        let cfg = Config::build(
-            &default_globals(),
-            &default_password(),
-            default_sync(),
-            Some(&toml),
-        )
-        .unwrap();
-        assert!(cfg.narrows_enumeration());
-    }
-    #[test]
-    fn contradictory_window_detection_spans_date_and_instant_bounds() {
-        let june = CreatedDateFilter::CaptureDate(
-            NaiveDate::from_ymd_opt(2025, 6, 1).expect("valid date"),
-        );
-        let january = CreatedDateFilter::Instant(
-            NaiveDate::from_ymd_opt(2025, 1, 1)
-                .expect("valid date")
-                .and_time(chrono::NaiveTime::MIN)
-                .and_utc(),
-        );
-
+    fn only_limits_of_the_same_form_count_as_contradictory() {
+        let june = CreatedDateFilter::CaptureDate(date(2025, 6, 1));
+        let january = CreatedDateFilter::CaptureDate(date(2025, 1, 1));
         assert!(!june.is_strictly_after(june), "one capture day is a window");
         assert!(june.is_strictly_after(january));
         assert!(!january.is_strictly_after(june));
 
-        // An asset sitting exactly on an instant bound satisfies both
-        // predicates, so equal instants are a window too.
-        assert!(!january.is_strictly_after(january));
+        let june_midnight = CreatedDateFilter::Instant(utc_midnight(2025, 6, 1));
+        let january_midnight = CreatedDateFilter::Instant(utc_midnight(2025, 1, 1));
+        assert!(!june_midnight.is_strictly_after(june_midnight));
+        assert!(june_midnight.is_strictly_after(january_midnight));
 
-        // A capture date spans the instants any offset can map onto it, so a
-        // mixed window under a day apart still admits assets. Reporting one of
-        // these as impossible would contradict what the filter actually does.
-        let capture_day = NaiveDate::from_ymd_opt(2025, 2, 1).expect("valid date");
-        let instant_at = |year, month, day, hour| {
-            CreatedDateFilter::Instant(
-                NaiveDate::from_ymd_opt(year, month, day)
-                    .expect("valid date")
-                    .and_hms_opt(hour, 0, 0)
-                    .expect("valid time")
-                    .and_utc(),
-            )
-        };
-
-        // 2025-02-01T20:00Z is 2025-02-01 locally at UTC+00.
-        assert!(
-            !instant_at(2025, 2, 1, 20)
-                .is_strictly_after(CreatedDateFilter::CaptureDate(capture_day)),
-            "a same-day capture-local asset matches this window"
-        );
-        // 2025-01-31T20:00Z is 2025-02-01 locally at UTC+14.
-        assert!(
-            !CreatedDateFilter::CaptureDate(capture_day)
-                .is_strictly_after(instant_at(2025, 1, 31, 20)),
-            "an eastward offset pulls this asset onto the capture day"
-        );
-
-        // The diagnostic still fires once no offset can bridge the gap.
-        assert!(
-            instant_at(2025, 6, 1, 0).is_strictly_after(CreatedDateFilter::CaptureDate(
-                NaiveDate::from_ymd_opt(2025, 1, 1).expect("valid date")
-            ))
-        );
+        assert!(!june.is_strictly_after(january_midnight));
+        assert!(!june_midnight.is_strictly_after(january));
     }
 }

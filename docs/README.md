@@ -16,6 +16,7 @@ These guides describe the current code on `main`. For the release you have insta
 - [Monitor kei](monitoring.md): health check, Prometheus metrics, the JSON report and notification scripts.
 - [Commands](commands.md): every command, its main options and what it changes.
 - [How a sync works](how-sync-works.md): what one cycle does, how kei checks a download and when it retries.
+- [Performance](performance.md): how long a sync takes, and how to measure kei's own overhead.
 
 ## Look after the backup
 

@@ -5,12 +5,13 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
+use crate::account::AccountOwner;
 use crate::auth::SharedSession;
 use crate::config::Config;
 use crate::download::filter::PathDerivationConfig;
 use crate::icloud::photos::{PRIMARY_ZONE_NAME, PhotoLibrary};
+use crate::personality::narration;
 use crate::retry::RetryConfig;
-use crate::state::db::account::AccountOwner;
 
 use super::{CoreConfig, CycleReport, run_cycle};
 
@@ -48,15 +49,13 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
         }
         return Ok(());
     }
-    let state =
-        match super::access::open(&location, run.owner, Some(&config.download.directory)).await? {
-            Some(state) => state,
-            None => super::access::create(&location, run.owner).await?,
-        };
+    let mut state =
+        super::access::open_or_create(&location, run.owner, &config.download.directory).await?;
     let core = core_config(config, run.retry);
     anyhow::ensure!(!run.libraries.is_empty(), "No library is selected.");
 
-    let mut health = crate::health::HealthStatus::new();
+    let status_command =
+        crate::cli::command_for_config("status", config.runtime.config_path.as_deref());
     let mut reauth_attempts = 0;
     loop {
         run.notifier.notify(
@@ -72,15 +71,10 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
         let report = run_cycle(&state, &run.libraries, &core, &client, run.shutdown).await?;
         let scope = cycle_scope(config, &state, &run.libraries, &report).await;
         log_report(&report, &scope);
-        publish(
-            &run,
-            &state,
-            &report,
-            &scope,
-            started.elapsed(),
-            &mut health,
-        )
-        .await;
+        if let Some(line) = result_line(&report, &status_command) {
+            narration::line_to_stderr(config.ui.personality_mode, &line);
+        }
+        publish(&run, &state, &report, &scope, started.elapsed()).await;
         if config.watch.interval.is_none()
             && !report.interrupted
             && let Some(error) = cycle_failure(&report)
@@ -92,7 +86,9 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
                 metrics.record_session_expiration();
             }
             // Everything observed so far is recorded; sign in again and
-            // repeat the cycle from the saved positions.
+            // repeat the cycle from the saved positions. Signing in again
+            // lets the account lock go, so the state is closed until then.
+            close_before_letting_go(state).await;
             if !crate::startup::session::recover_cycle_unless_stopped(&run, &mut reauth_attempts)
                 .await?
             {
@@ -100,16 +96,16 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
                     config.watch.interval.is_some() || run.service_mode,
                 );
             }
+            state = super::access::open_or_create(&location, run.owner, &config.download.directory)
+                .await?;
             continue;
         }
         reauth_attempts = 0;
-        let listed_everywhere = !run.shutdown.is_cancelled()
-            && report
-                .zones
-                .iter()
-                .all(|zone| zone.caught_up && zone.error.is_none() && !zone.indexing);
-        if listed_everywhere
-            && let Some(finished) = super::upgrade::finish(&state, &core.directory).await?
+        // A shutdown after the cycle ended also waits for the next one.
+        if !run.shutdown.is_cancelled()
+            && super::upgrade::cycle_allows_cleanup(&report)
+            && let Some(finished) =
+                super::upgrade::finish(&state, &core.directory, &zone_names(&run.libraries)).await?
         {
             if finished.removed_previous {
                 tracing::info!(
@@ -134,19 +130,46 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
             return one_shot_end(&report);
         };
         // Let another kei process use the session while this one sleeps.
+        // CONTRACT: RESTART_RESUMES_OWED_WORK
+        // A command that takes the lock meanwhile, such as `kei reset
+        // state`, may replace the state file and remove its log. The state
+        // is closed first, with everything recorded, and opened again once
+        // the lock is back, so no record goes to a file that was replaced.
+        close_before_letting_go(state).await;
+        // A stop during the cycle does not start a wait.
+        if run.shutdown.is_cancelled() {
+            return crate::shutdown::stop_result(true);
+        }
         if let Err(error) = run.session.read().await.release_lock() {
             tracing::warn!(error = %error, "Could not release the session lock before waiting");
         }
         run.systemd
             .notify_status(&format!("Waiting {interval} seconds..."));
         tracing::info!(interval_secs = interval, "Waiting before next cycle");
+        narration::line_to_stderr(config.ui.personality_mode, &next_sync_line(interval));
         tokio::select! {
-            () = run.shutdown.cancelled() => return Ok(()),
-            () = tokio::time::sleep(Duration::from_secs(interval)) => {}
+            () = run.shutdown.cancelled() => return crate::shutdown::stop_result(true),
+            () = wait_out(Duration::from_secs(interval), crate::dates::now) => {}
         }
         if !crate::startup::session::reacquire_session_unless_stopped(&run).await? {
-            return Ok(());
+            return crate::shutdown::stop_result(true);
         }
+        state =
+            super::access::open_or_create(&location, run.owner, &config.download.directory).await?;
+    }
+}
+
+/// Close the state before the sync lets the account lock go. Every record
+/// is already committed, so a close that fails, for example because `kei
+/// verify` has the file open and SQLite cannot fold its log in, is not
+/// fatal: the connection is dropped either way and the next cycle opens the
+/// state again.
+async fn close_before_letting_go(state: super::State) {
+    if let Err(error) = state.close().await {
+        tracing::warn!(
+            error = %format!("{error:#}"),
+            "Could not tidy up the state database, usually because another kei command has it open. Nothing is lost; kei opens it again for the next sync"
+        );
     }
 }
 
@@ -158,7 +181,6 @@ async fn publish(
     report: &CycleReport,
     scope: &crate::config::Scope,
     elapsed: Duration,
-    health: &mut crate::health::HealthStatus,
 ) {
     let config = run.config;
     let interrupted = report.interrupted;
@@ -168,9 +190,6 @@ async fn publish(
         Ok(count) => count,
         Err(error) => {
             tracing::warn!(error = %format!("{error:#}"), "Could not count the photos in the state database; this sync reports 0 photos seen");
-            if let Some(metrics) = run.metrics {
-                metrics.record_db_summary_failure();
-            }
             0
         }
     };
@@ -198,6 +217,7 @@ async fn publish(
         metadata_failed: report.metadata_failed(),
         elapsed_secs: elapsed.as_secs_f64(),
         interrupted,
+        rate_limited: report.rate_limited,
         full_enumeration_reason: if report.zones.iter().any(|zone| zone.position_reset) {
             Some(crate::sync_stats::FullEnumerationReason::PositionRejected)
         } else if report.zones.iter().any(|zone| zone.full_listing) {
@@ -206,15 +226,21 @@ async fn publish(
             None
         },
     };
-    if !interrupted {
-        match report.health_problem() {
-            None => health.record_success(),
-            Some(problem) => health.record_failure(&problem),
-        }
-    }
-    health.write(&config.auth.cookie_directory).await;
+    let problem = report.health_problem();
+    let health = run
+        .notifier
+        .health()
+        .record(|health| {
+            if !interrupted {
+                match problem {
+                    None => health.record_success(),
+                    Some(problem) => health.record_failure(&problem),
+                }
+            }
+        })
+        .await;
     if let Some(metrics) = run.metrics {
-        metrics.update(&stats, health).await;
+        metrics.update(&stats, &health).await;
         metrics.update_db_stats(&report.completeness, assets_seen);
     }
     let backup = report.backup();
@@ -314,30 +340,35 @@ struct Outcome<'a> {
 
 /// Plan a cycle against a scratch copy of the state and report what a sync
 /// would download. Real state and media are not changed.
-#[allow(
-    clippy::print_stdout,
-    reason = "--only-print-filenames prints the planned files to stdout"
-)]
 async fn preview(run: &Run<'_>, location: &super::access::Location) -> anyhow::Result<()> {
     let config = run.config;
     let scratch = location.current.with_extension("preview.db");
     super::upgrade::remove_sqlite_files(&scratch).await?;
-    if location.current_exists() {
-        let state = super::access::open(location, run.owner, Some(&config.download.directory))
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("Sync state disappeared"))?;
-        state.copy_to(&scratch).await?;
-        state.close().await?;
-    } else if location.legacy.exists() {
-        super::upgrade::prepare(
-            &location.legacy,
-            &scratch,
-            run.owner,
-            &config.download.directory,
-        )
-        .await?;
+    let prepared = async {
+        // The real state is only read: a dry run changes nothing it records.
+        let copied = super::access::copy_unchanged(location, run.owner, &scratch).await?;
+        if !copied && location.legacy.exists() {
+            super::upgrade::prepare(
+                &location.legacy,
+                &scratch,
+                run.owner,
+                &config.download.directory,
+            )
+            .await?;
+        }
+        super::State::open(&scratch).await
     }
-    let state = super::State::open(&scratch).await?;
+    .await;
+    let state = match prepared {
+        Ok(state) => state,
+        Err(error) => {
+            // A copy that failed partway is not left in the data folder.
+            if let Err(cleanup) = super::upgrade::remove_sqlite_files(&scratch).await {
+                tracing::debug!(error = %format!("{cleanup:#}"), "Could not remove the dry run's scratch copy of the state");
+            }
+            return Err(error);
+        }
+    };
     let mut core = core_config(config, run.retry);
     core.transfer = super::Transfer::None;
     let client = run.session.read().await.download_client().clone();
@@ -359,7 +390,7 @@ async fn preview(run: &Run<'_>, location: &super::access::Location) -> anyhow::R
     let owed: Vec<_> = owed?.into_iter().filter(|file| file.wanted).collect();
     if config.runtime.only_print_filenames {
         for file in &owed {
-            println!("{}", config.download.directory.join(&file.path).display());
+            crate::output::println!("{}", config.download.directory.join(&file.path).display());
         }
     } else {
         log_report(&report, &scope.unwrap_or_default());
@@ -377,6 +408,11 @@ async fn preview(run: &Run<'_>, location: &super::access::Location) -> anyhow::R
             other = totals.other,
             "Dry run: no files or state were changed"
         );
+        // A library kei could not list has its own warning; the totals would
+        // read as the whole answer.
+        if report.zones.iter().all(super::ZoneReport::listed_to_end) {
+            narration::line_to_stderr(config.ui.personality_mode, &totals.summary());
+        }
     }
     Ok(())
 }
@@ -393,7 +429,7 @@ async fn write_report(
     let document = crate::report::SyncReport {
         version: crate::report::REPORT_VERSION,
         kei_version: env!("CARGO_PKG_VERSION"),
-        timestamp: chrono::Utc::now().to_rfc3339(),
+        timestamp: crate::dates::now().to_string(),
         status: outcome.status.to_owned(),
         backup: outcome.backup.as_str(),
         backup_reasons: outcome.backup.reasons.clone(),
@@ -502,6 +538,8 @@ fn core_config(config: &Config, retry: RetryConfig) -> CoreConfig {
             crate::download::PARTIAL_SUFFIX,
         ),
         refresh_metadata: config.runtime.refresh_metadata,
+        min_free_bytes: crate::disk_space::MIN_FREE_BYTES,
+        personality: config.ui.personality_mode,
     }
 }
 
@@ -513,7 +551,21 @@ pub(super) fn one_shot_end(report: &CycleReport) -> anyhow::Result<()> {
     if report.interrupted {
         return crate::shutdown::stop_result(false);
     }
+    // Ends like a full data folder found outside a cycle: one plain message.
+    if let Some(folder) = &report.data_folder_full {
+        return Err(crate::disk_space::full::DataFolderFull {
+            folder: folder.clone(),
+        }
+        .into());
+    }
     match exit_problem(report) {
+        Some(message) if report.failed_only_because_icloud_was_busy() => {
+            Err(crate::BusySyncError(format!(
+                "{message}. iCloud was busy and refused kei {} times; run kei again later",
+                report.rate_limited
+            ))
+            .into())
+        }
         Some(message) => Err(crate::PartialSyncError(message).into()),
         None => Ok(()),
     }
@@ -570,6 +622,61 @@ fn exit_problem(report: &CycleReport) -> Option<String> {
     })
 }
 
+/// Wait for `interval`, counting time the computer spent asleep. The timer
+/// alone stops during sleep, so a laptop would sync days late; the clock
+/// alone can be set back. The wait ends when either says it is over.
+async fn wait_out(interval: Duration, now: impl Fn() -> jiff::Timestamp) {
+    const CHECK_EVERY: Duration = Duration::from_secs(60);
+    let (started, clock) = (tokio::time::Instant::now(), now());
+    loop {
+        let by_clock = Duration::try_from(now().duration_since(clock)).unwrap_or_default();
+        let left = interval.saturating_sub(started.elapsed().max(by_clock));
+        if left.is_zero() {
+            return;
+        }
+        tokio::time::sleep(left.min(CHECK_EVERY)).await;
+    }
+}
+
+/// When the next watch-mode cycle starts, for the friendly display.
+fn next_sync_line(interval: u64) -> String {
+    crate::dates::now()
+        .checked_add(Duration::from_secs(interval))
+        .and_then(|next| crate::dates::LocalTime::in_host_zone(next).render("%Y-%m-%d %H:%M"))
+        .map_or_else(
+            |_| "Waiting for the next sync".to_owned(),
+            |next| format!("Next sync: {next}. Press Ctrl+C to stop"),
+        )
+}
+
+/// The cycle's result for the friendly display, which shows no INFO lines.
+/// `None` when the cycle stopped early or repeats after a new sign-in: an
+/// error or another cycle follows and says more.
+fn result_line(report: &CycleReport, status_command: &str) -> Option<String> {
+    if report.stopped.is_some() || report.session_expired {
+        return None;
+    }
+    let downloaded = report.zones.iter().map(|zone| zone.drain.downloaded).sum();
+    let c = report.completeness;
+    let counts = format!(
+        "downloaded {}, {} saved in total",
+        narration::files(downloaded),
+        c.done
+    );
+    if report.complete() {
+        return Some(format!("✓ Sync complete: {counts}"));
+    }
+    let state = if report.interrupted {
+        "Sync stopped"
+    } else {
+        "Sync finished, but the backup is not complete"
+    };
+    Some(format!(
+        "{state}: {counts}, {} still to download, {} failed. Run `{status_command}` for details.",
+        c.pending, c.failed
+    ))
+}
+
 fn log_report(report: &CycleReport, scope: &crate::config::Scope) {
     for zone in &report.zones {
         // A cycle stopped before reading this library did not sync it.
@@ -588,6 +695,7 @@ fn log_report(report: &CycleReport, scope: &crate::config::Scope) {
             planned = zone.plan.planned,
             merged_or_burst_left_out = zone.plan.folded,
             merged_or_burst_kept = zone.plan.unmatched,
+            merged_or_burst_waiting = zone.plan.deferred,
             downloaded = zone.drain.downloaded,
             adopted = zone.drain.adopted,
             failed = zone.drain.failed,
@@ -601,6 +709,14 @@ fn log_report(report: &CycleReport, scope: &crate::config::Scope) {
                 photos = zone.plan.undated,
                 "Some photos have no capture date from iCloud; they were placed in unknown-date \
                  folders and no capture date was written to them"
+            );
+        }
+        if zone.plan.unknown_type > 0 {
+            tracing::warn!(
+                zone = %zone.zone,
+                items = zone.plan.unknown_type,
+                "kei cannot tell whether some items are photos or videos, so [filters].exclude \
+                 does not leave them out; you do not need to do anything"
             );
         }
         if zone.skipped_records > 0 {
@@ -659,6 +775,14 @@ fn log_report(report: &CycleReport, scope: &crate::config::Scope) {
              `kei list libraries` shows the libraries."
         );
     }
+    if report.rate_limited > 0 {
+        tracing::info!(
+            rate_limited = report.rate_limited,
+            "iCloud was busy and refused kei {} times this sync (HTTP 429 or 503). kei \
+             tries each request a few times; anything still not done is tried again next sync",
+            report.rate_limited
+        );
+    }
     let c = report.completeness;
     let backup = report.backup();
     tracing::info!(
@@ -678,6 +802,85 @@ fn log_report(report: &CycleReport, scope: &crate::config::Scope) {
 mod tests {
     use super::*;
     use crate::sync_core::ZoneReport;
+
+    /// How long the timer runs in a one-hour wait whose clock reads `clock`
+    /// seconds after `timer` seconds.
+    async fn timer_time(clock: fn(i64) -> i64) -> u64 {
+        let started = tokio::time::Instant::now();
+        let now = move || {
+            let timer = i64::try_from(started.elapsed().as_secs()).unwrap();
+            jiff::Timestamp::from_second(1_800_000_000 + clock(timer)).unwrap()
+        };
+        wait_out(Duration::from_secs(3600), now).await;
+        started.elapsed().as_secs()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_wait_counts_time_asleep() {
+        assert_eq!(timer_time(|timer| timer).await, 3600);
+        // Asleep for two hours after ten minutes: over at the next check.
+        let slept = |timer| if timer < 600 { timer } else { timer + 7200 };
+        assert_eq!(timer_time(slept).await, 600);
+        // A clock set back a day does not make the wait longer.
+        let set_back = |timer| if timer < 600 { timer } else { timer - 86_400 };
+        assert_eq!(timer_time(set_back).await, 3600);
+    }
+
+    #[test]
+    fn the_result_line_says_how_the_cycle_ended() {
+        let mut report = CycleReport::default();
+        report.zones.push(ZoneReport {
+            caught_up: true,
+            ..ZoneReport::default()
+        });
+        report.zones[0].drain.downloaded = 1;
+        report.completeness.done = 7;
+        let line = |report: &CycleReport| result_line(report, "kei status");
+        assert_eq!(
+            line(&report).unwrap(),
+            "✓ Sync complete: downloaded 1 file, 7 saved in total"
+        );
+
+        report.completeness.failed = 2;
+        assert_eq!(
+            line(&report).unwrap(),
+            "Sync finished, but the backup is not complete: downloaded 1 file, 7 saved in total, \
+             0 still to download, 2 failed. Run `kei status` for details."
+        );
+        report.interrupted = true;
+        assert!(line(&report).unwrap().starts_with("Sync stopped: "));
+
+        // The error, or the repeated cycle, that follows says more.
+        report.stopped = Some("The download folder is missing".into());
+        assert_eq!(line(&report), None);
+        report.stopped = None;
+        report.session_expired = true;
+        assert_eq!(line(&report), None);
+    }
+
+    /// A step that found the data folder full ends a one-time sync with the
+    /// same plain message and exit status as a full folder found outside a
+    /// cycle, not as a partial sync quoting the zone's error.
+    #[test]
+    fn a_full_data_folder_ends_a_one_time_sync_with_the_plain_message() {
+        let folder = PathBuf::from("/config");
+        let mut report = CycleReport::default();
+        report.zones.push(ZoneReport {
+            zone: "PrimarySync".into(),
+            error: Some("kei's data folder /config is full".into()),
+            ..ZoneReport::default()
+        });
+        report.completeness.failed = 1;
+        report.data_folder_full = Some(folder.clone());
+
+        let error = one_shot_end(&report).unwrap_err();
+
+        assert!(error.downcast_ref::<crate::PartialSyncError>().is_none());
+        assert_eq!(
+            error.to_string(),
+            crate::disk_space::full::DataFolderFull { folder }.to_string()
+        );
+    }
 
     #[test]
     fn an_unreadable_library_is_named_before_the_download_count() {
@@ -754,5 +957,80 @@ mod tests {
         report.zones[0].metadata.failed = 1;
         assert_eq!(code(&report, false), 5);
         assert_eq!(cycle_status(&report, false), "partial_failure");
+    }
+
+    /// A one-time sync whose only failures were iCloud refusing kei as busy
+    /// exits 6, so a scheduler can wait and run it again. Any other failure
+    /// alongside them keeps exit 5.
+    #[test]
+    fn a_one_shot_run_failed_only_by_a_busy_icloud_exits_6() {
+        let code = |report: &CycleReport| {
+            one_shot_end(report)
+                .err()
+                .map_or(0, |error| crate::classify_exit_error(&error).exit_code())
+        };
+        let mut report = CycleReport {
+            rate_limited: 7,
+            ..CycleReport::default()
+        };
+        report.zones.push(ZoneReport {
+            zone: "PrimarySync".into(),
+            ..ZoneReport::default()
+        });
+        report.zones[0].drain.busy = 2;
+        report.completeness.failed = 2;
+        assert_eq!(code(&report), 6);
+        let message = one_shot_end(&report).unwrap_err().to_string();
+        assert!(message.contains("refused kei 7 times"), "{message}");
+
+        report.completeness.failed = 3;
+        assert_eq!(code(&report), 5, "a copy that failed for another reason");
+        report.completeness.failed = 2;
+
+        report.zones[0].error = Some("iCloud is busy (HTTP 503)".into());
+        report.zones[0].busy = true;
+        assert_eq!(code(&report), 6, "a library iCloud was too busy to list");
+        report.zones[0].busy = false;
+        assert_eq!(code(&report), 5, "a library unread for another reason");
+        report.zones[0].busy = true;
+
+        report.zones[0].metadata.failed = 1;
+        assert_eq!(code(&report), 5, "a failed metadata write");
+        report.zones[0].metadata.failed = 0;
+        report.stopped = Some("the download folder looks unmounted".into());
+        assert_ne!(code(&report), 6, "a stopped cycle");
+    }
+
+    /// A library that fails first because iCloud is busy and then for
+    /// another reason exits 5 and names the other reason, whichever came
+    /// first: running kei again later may not fix it.
+    #[test]
+    fn another_error_in_a_library_outranks_a_busy_icloud() {
+        let busy = ("iCloud is busy (HTTP 503)", true);
+        let other = ("could not write the state", false);
+        for (errors, expected_code, expected_text) in [
+            ([busy, other], 5, other.0),
+            ([other, busy], 5, other.0),
+            ([busy, busy], 6, busy.0),
+        ] {
+            let mut zone = ZoneReport {
+                zone: "PrimarySync".into(),
+                ..ZoneReport::default()
+            };
+            for (error, is_busy) in errors {
+                zone.record_error(error.into(), is_busy);
+            }
+            let report = CycleReport {
+                zones: vec![zone],
+                ..CycleReport::default()
+            };
+            let error = one_shot_end(&report).unwrap_err();
+            assert_eq!(
+                crate::classify_exit_error(&error).exit_code(),
+                expected_code,
+                "{errors:?}"
+            );
+            assert!(error.to_string().contains(expected_text), "{error}");
+        }
     }
 }

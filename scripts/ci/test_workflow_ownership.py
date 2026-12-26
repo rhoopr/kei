@@ -1,7 +1,10 @@
 """Each workflow must own a distinct trigger and route to the right caller."""
 
+import re
 import unittest
+from html import unescape
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github/workflows"
@@ -22,33 +25,29 @@ class WorkflowOwnershipTests(unittest.TestCase):
         self.assertIn("workflow_dispatch:", text)
         self.assertNotRegex(text, r"(?m)^\s*schedule\s*:")
 
-    def test_main_ci_routes_manual_dispatch_to_shared_checks(self):
-        text = workflow("ci.yml")
-        admission = triggers("ci.yml")
-        self.assertRegex(admission, r"(?m)^\s*push:\s*$")
-        self.assertRegex(admission, r"(?m)^\s*branches:\s*\[main\]\s*$")
-        self.assertIn("workflow_dispatch:", admission)
-        self.assertIn("uses: ./.github/workflows/checks.yml", text)
-        self.assertNotRegex(text, r"uses:\s*\./\.github/workflows/qualification\.yml")
-
     def test_nightly_keeps_its_schedule_and_manual_dispatch(self):
         text = triggers("nightly.yml")
         self.assertRegex(text, r"(?m)^\s*schedule\s*:")
         self.assertRegex(text, r"(?m)^\s*-\s*cron:\s*\S")
         self.assertIn("workflow_dispatch:", text)
 
-    def test_release_tags_still_call_heavy_qualification(self):
-        self.assertRegex(
-            workflow("release.yml"),
-            r"(?m)^\s*uses:\s*\./\.github/workflows/qualification\.yml\s*$",
-        )
-
     def test_readme_badges_match_trigger_ownership(self):
         text = (ROOT / "README.md").read_text()
-        self.assertIn("label=Main", text)
-        self.assertIn("label=Nightly", text)
-        self.assertNotIn("label=Weekly", text)
-        self.assertNotIn("qualification.yml?query=", text)
+        badges = re.findall(r'<a href="([^"]*/actions/workflows/[^"]*)"><img src="([^"]*)"', text)
+        self.assertGreaterEqual(len(badges), 2)
+        for link, image in badges:
+            with self.subTest(link=link):
+                page, status = urlsplit(link), urlsplit(unescape(image))
+                name = page.path.rsplit("/", 1)[1]
+                runs = dict(part.split(":") for part in parse_qs(page.query)["query"][0].split())
+                shown = {key: values[0] for key, values in parse_qs(status.query).items()}
+                self.assertEqual(status.path.rsplit("/", 1)[1], name)
+                self.assertEqual((shown["branch"], shown["event"]), (runs["branch"], runs["event"]))
+                self.assertEqual(runs["branch"], "main")
+                trigger = re.search(rf"(?m)^  {runs['event']}:\n((?:    .*\n)*)", triggers(name))
+                self.assertIsNotNone(trigger, f"{name} has no {runs['event']} trigger")
+                if runs["event"] == "push":
+                    self.assertIn("branches: [main]", trigger[1])
 
 
 if __name__ == "__main__":

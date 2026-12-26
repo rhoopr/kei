@@ -41,7 +41,7 @@ fn fingerprint_file_blocking(path: &Path) -> anyhow::Result<ExistingFileFingerpr
 }
 
 fn fingerprint_file_snapshot_blocking(path: &Path) -> anyhow::Result<ExistingFileSnapshot> {
-    let mut file = std::fs::File::open(path)
+    let mut file = crate::fs_util::open_regular_for_reading(path)
         .with_context(|| format!("Could not open {} to check its contents", path.display()))?;
     fingerprint_open_file_snapshot_blocking(&mut file, path)
 }
@@ -67,9 +67,7 @@ pub(in crate::download) fn fingerprint_open_file_snapshot_blocking(
         if n == 0 {
             break;
         }
-        size = size
-            .checked_add(n as u64)
-            .with_context(|| format!("{} is too large to check", path.display()))?;
+        size += n as u64;
         if prefix_len < prefix.len() {
             let copy_len = (prefix.len() - prefix_len).min(n);
             #[allow(
@@ -120,13 +118,21 @@ pub(crate) mod full_reads {
     /// Whole-file reads of `path` since the last call for it.
     #[cfg(feature = "xmp")]
     pub(crate) fn take(path: &Path) -> usize {
+        take_all(|read| read == path)
+    }
+
+    /// Whole-file reads of the paths `matches` accepts since the last call
+    /// for them.
+    #[cfg(feature = "xmp")]
+    pub(crate) fn take_all(matches: impl Fn(&Path) -> bool) -> usize {
         let mut reads = READS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         reads
             .get_or_insert_with(HashMap::new)
-            .remove(path)
-            .unwrap_or_default()
+            .extract_if(|path, _| matches(path))
+            .map(|(_, count)| count)
+            .sum()
     }
 }
 
@@ -142,16 +148,7 @@ pub(in crate::download) async fn fingerprint_regular_file(
         "{} is not a file (it may be a folder or a link)",
         path.display()
     );
-    let fingerprint = fingerprint_file(path).await?;
-    let after = fs::symlink_metadata(path)
-        .await
-        .with_context(|| format!("Could not check {} again", path.display()))?;
-    anyhow::ensure!(
-        after.file_type().is_file(),
-        "{} stopped being a file while kei read it",
-        path.display()
-    );
-    Ok(fingerprint)
+    fingerprint_file(path).await
 }
 
 pub(in crate::download) fn fingerprint_regular_file_snapshot_blocking(
@@ -164,15 +161,26 @@ pub(in crate::download) fn fingerprint_regular_file_snapshot_blocking(
         "{} is not a file (it may be a folder or a link)",
         path.display()
     );
-    let snapshot = fingerprint_file_snapshot_blocking(path)?;
-    let after = std::fs::symlink_metadata(path)
-        .with_context(|| format!("Could not check {} again", path.display()))?;
-    anyhow::ensure!(
-        after.file_type().is_file(),
-        "{} stopped being a file while kei read it",
-        path.display()
-    );
-    Ok(snapshot)
+    fingerprint_file_snapshot_blocking(path)
+}
+
+/// Fingerprint the regular file at `entry`, without following a link there,
+/// and give its identity where the filesystem has one.
+pub(super) fn fingerprint_entry_blocking(
+    entry: &crate::fs_util::ConfinedPath,
+) -> anyhow::Result<(
+    ExistingFileFingerprint,
+    Option<crate::fs_util::FileIdentity>,
+)> {
+    let mut file = entry.open_regular().with_context(|| {
+        format!(
+            "Could not open {} to check its contents",
+            entry.path().display()
+        )
+    })?;
+    let identity = crate::fs_util::file_identity(&file).ok();
+    let snapshot = fingerprint_open_file_snapshot_blocking(&mut file, entry.path())?;
+    Ok((snapshot.fingerprint, identity))
 }
 
 pub(super) fn fingerprint_regular_file_blocking(

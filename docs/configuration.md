@@ -69,9 +69,9 @@ kei reads these environment variables:
 | `ICLOUD_USERNAME` | Apple ID. Overrides `[auth].username`. |
 | `KEI_PASSWORD_FILE`, `KEI_PASSWORD_COMMAND` | Password source, like `--password-file` and `--password-command`. |
 | `ICLOUD_PASSWORD` | Password for this run. Other programs can read it; prefer `kei password set`. |
+| `KEI_TWO_FACTOR_CODE` | Two-factor code for `kei login submit-code`, like its `<CODE>`. |
 | `KEI_LOG_LEVEL` | Log level, like `--log-level`. |
 | `KEI_LIBRARY` | Libraries for `kei list albums`, like its `--library`. |
-| `KEI_FORCE_EMPTY` | Same as `kei import-existing --force-empty`. |
 | `RUST_LOG` | Detailed log filter for troubleshooting. Turns off the friendly display. |
 | `NOTIFY_SOCKET` | Set by systemd. Turns on `[watch].notify_systemd` when that is not set. |
 
@@ -110,10 +110,10 @@ Set either `password_file` or `password_command`, not both. kei does not accept 
 | `folder_structure` | `%Y/%m/%d` | Folders for photos in no selected album or smart folder. `none` puts them straight in the download folder. See [Folder layout](#folder-layout). |
 | `folder_structure_albums` | `{album}` | Folders for album copies. |
 | `folder_structure_smart_folders` | `{smart-folder}` | Folders for smart-folder copies. |
-| `threads` | `10`, or `1` when `bandwidth_limit` is set | Most downloads at once, from 1 to 64. |
+| `threads` | `10`, or `1` when `bandwidth_limit` is set | Most downloads at once, from 1 to 64. Lower it if iCloud often refuses kei as busy; see [When iCloud is busy](how-sync-works.md#when-icloud-is-busy). |
 | `bandwidth_limit` | unset | Total download speed limit in bytes per second, such as `500K` or `10M`. `K`, `M` and `G` count in thousands; `Ki`, `Mi` and `Gi` in 1024s. |
 
-A download in progress is saved as a `.kei-tmp` file next to its final name until kei has checked it. Tell tools that watch the download folder to skip `*.kei-tmp`. A failed download is retried 3 times in a row, then again on later syncs. Neither is configurable.
+A download in progress is saved as a `.kei-tmp` file next to its final name until kei has checked it. Tell tools that watch the download folder to skip `*.kei-tmp`. A metadata write can leave a `kei-metadata-*.kei-tmp` file if kei is stopped during it; see [Temporary metadata files](backup-maintenance.md#temporary-metadata-files). A failed download is retried 3 times in a row, then again on later syncs. Neither is configurable.
 
 ### `[filters]`
 
@@ -163,20 +163,20 @@ See [Background sync](background-sync.md).
 | Key | Default | What it does |
 |---|---|---|
 | `[notifications].script` | unset | A script kei runs after sync events, with details in `KEI_*` environment variables. |
-| `[report].json` | unset | A file kei replaces with the latest sync report after each sync. It names your download folder, so kei makes it readable by you only on Linux and macOS. |
+| `[report].json` | unset | A file kei replaces with the latest sync report after each sync. It names your download folder and the albums you chose, so on Linux and macOS kei makes it readable only by you. |
 | `[server].bind` | `0.0.0.0` | Address for `/healthz` and `/metrics`. Use `127.0.0.1` to keep them on this computer. |
 | `[server].port` | `9090` | Port for `/healthz` and `/metrics`. |
 
-The HTTP server runs only while kei keeps running: with `[watch].interval` or under `kei service run`. See [Monitoring](monitoring.md) and [report and notifications](backup-maintenance.md#report-and-notifications).
+The HTTP server runs only while kei keeps running: with `[watch].interval` or under `kei service run`. See [Monitoring](monitoring.md) and [the JSON report](monitoring.md#json-report).
 
 ### `[ui]`
 
 | Key | Default | What it does |
 |---|---|---|
-| `friendly` | on in a terminal | Show the friendly progress display and summary. |
-| `progress_bar` | `true` | Show the progress bar. `--no-progress-bar` hides it for one run. |
+| `friendly` | on in a terminal | Show short progress lines and the result of each sync, instead of the full log. |
+| `progress_bar` | `true` | `false` shows plain log lines instead of the friendly display. `--no-progress-bar` does this for one run. |
 
-kei uses plain log lines instead of the friendly display when output is not a terminal, under `kei service run` or systemd, in a container, with `TERM=dumb`, or with `--no-progress-bar`, `--only-print-filenames`, `--log-level`, `--verbose`, `RUST_LOG` or `[report].json`. `friendly = true` and `--friendly` do not change that.
+kei uses plain log lines instead of the friendly display when output is not a terminal, under `kei service run`, in a container, with `TERM=dumb`, or with `--no-progress-bar`, `--only-print-filenames`, `--log-level`, `--verbose`, `RUST_LOG` or `[report].json`. `friendly = true` and `--friendly` do not change that.
 
 ## Choose what to back up
 
@@ -194,7 +194,6 @@ libraries = ["primary"]
 | `primary` | Your personal library. |
 | `shared` | Every iCloud Shared Library you are in. |
 | `all` | Both. |
-| `none` | No library. |
 | a library name | One library, as `kei list libraries` shows it, such as `SharedSync-A1B2C3D4`. |
 | `!name` | Leaves one library out. |
 
@@ -214,7 +213,9 @@ albums = ["all", "!Screenshots to sort"]
 | an album name | That album. List several to select several. |
 | `!name` | Every album except this one. Several are allowed. |
 
-A photo gets one copy in each selected album it is in. To keep one copy of each photo in the date folders instead, set `albums = ["none"]`.
+A photo gets one copy in each selected album it is in. To keep one copy of each photo in the date folders instead, set `albums = ["none"]`. Do this before the first sync if you can.
+
+If you switch to `albums = ["none"]` after a sync, kei never moves or deletes files, so the next sync downloads every photo that was saved only in album folders again, into the date folders. Until it finishes, you need room for both. The album copies stay on disk as copies kei no longer selects. `kei verify` lists the ones still on disk, and [`kei manifest`](manifest.md) has every one with `selected` false; once the date folders hold every photo, you can delete the album folders yourself, with their `.xmp` sidecars. kei does not download them again ([#1258](https://github.com/rhoopr/kei/issues/1258) tracks a way to do this in kei).
 
 Names must match the album's name exactly, as `kei list albums` shows it. An album inside a folder in Photos can be named on its own, such as `"Paris"`, or by its full path, such as `"Travel/Paris"`. If a name matches no album in the selected libraries, the sync stops with an error and downloads nothing.
 
@@ -269,6 +270,8 @@ exclude = ["videos"]
 | `live-photo-stills` | The still image of each Live Photo. |
 | `live-photo-videos` | The video of each Live Photo. |
 
+When kei cannot tell whether an item is a photo or a video, `exclude` does not leave it out.
+
 An empty list saves everything. Leave at least one out of the list; kei refuses a list that excludes all four.
 
 ### Date limits
@@ -301,7 +304,7 @@ Paths are inside `[download].directory`. An album inside a folder in Photos gets
 
 A template is a path with `/` between folders. It can use:
 
-- Date codes from `strftime`, such as `%Y` (year), `%m` (month), `%d` (day) or `%B` (month name). The icloudpd form `{:%Y/%m/%d}` also works.
+- Date codes, such as `%Y` (year), `%m` (month), `%d` (day) or `%B` (month name). The icloudpd form `{:%Y/%m/%d}` also works when it is the whole setting; inside a longer template, such as `Photos/{:%Y/%m}`, it is not read, so write `Photos/%Y/%m` instead. See [Date codes](#date-codes) for the full list.
 - `{album}` in `folder_structure_albums` only, and `{smart-folder}` in `folder_structure_smart_folders` only.
 - `{library}` in any of the three.
 - Plain text, such as `Photos/%Y`.
@@ -310,7 +313,6 @@ Rules kei checks before it starts:
 
 - `{library}` must be the first folder.
 - `{album}` or `{smart-folder}` must be the first folder, or the second right after `{library}`.
-- Each token can appear once.
 - `{album}` and `{smart-folder}` cannot be used in `folder_structure`.
 
 | Template | Accepted |
@@ -319,9 +321,46 @@ Rules kei checks before it starts:
 | `{library}/{album}` | yes |
 | `Albums/{album}` | no: `{album}` must come first |
 | `%Y/{album}` | no |
-| `{album}/%Y/{album}` | no: `{album}` twice |
 
 Keep `{album}` in `folder_structure_albums` so each album gets its own folder.
+
+### Date codes
+
+Templates can use these codes:
+
+| Code | Gives | Example |
+|---|---|---|
+| `%Y` | Year | `2024` |
+| `%y` | Year, two digits | `24` |
+| `%C` | Century | `20` |
+| `%G`, `%g` | ISO week-based year, full and two digits | `2024`, `24` |
+| `%q` | Quarter | `1` |
+| `%m` | Month | `03` |
+| `%b` or `%h`, `%B` | Month name, short and full | `Mar`, `March` |
+| `%d` | Day of the month | `05` |
+| `%e` | Day of the month, padded with a space | ` 5` |
+| `%j` | Day of the year | `065` |
+| `%a`, `%A` | Weekday name, short and full | `Tue`, `Tuesday` |
+| `%u`, `%w` | Weekday number, Monday = 1 and Sunday = 0 | `2`, `2` |
+| `%U`, `%W`, `%V` | Week of the year: from Sunday, from Monday, ISO | `09`, `10`, `10` |
+| `%H`, `%k` | Hour, 00-23, and padded with a space | `14`, `14` |
+| `%I`, `%l` | Hour, 01-12, and padded with a space | `02`, ` 2` |
+| `%M`, `%S` | Minute, second | `30`, `05` |
+| `%p`, `%P` | AM or PM, upper and lower case | `PM`, `pm` |
+| `%F`, `%D` | `%Y-%m-%d`, `%m/%d/%y` | `2024-03-05`, `03/05/24` |
+| `%R`, `%T`, `%X` | `%H:%M`, `%H:%M:%S`, `%H:%M:%S` | `14:30`, `14:30:05` |
+| `%%` | `%` | |
+
+Add `-` to a number code to drop its padding (`%-m` gives `3`), `_` to pad with spaces, or `0` to pad with zeros.
+
+kei refuses any other code before it starts, because it would name folders differently from earlier versions. The error names the code. These four have a replacement that names folders the same way:
+
+| Instead of | Write |
+|---|---|
+| `%x` | `%m/%d/%y` |
+| `%c` | `%a %b %e %H:%M:%S %Y` |
+| `%v` | `%e-%b-%Y` |
+| `%r` | `%I:%M:%S %p` |
 
 `folder_structure = "none"` puts photos outside albums straight in the download folder.
 
@@ -378,7 +417,7 @@ folder_structure = "%Y/%m"
 
 ### Changing the layout later
 
-A new template applies to copies kei plans after the change. Existing files keep their paths, and kei does not move them. Changing `[download].directory` downloads again the copies that are missing from the new folder. To check paths before downloading, run `kei sync --only-print-filenames`. See [Move the backup or change its layout](backup-maintenance.md#move-the-backup-or-change-its-layout).
+A new template applies to copies kei plans after the change. Existing files keep their paths, and kei does not move them. Changing `[download].directory` downloads again the copies that are missing from the new folder. If the new folder holds none of them, the sync stops instead; see [A changed download folder](storage.md#a-changed-download-folder). To check paths before downloading, run `kei sync --only-print-filenames`. See [Move the backup or change its layout](backup-maintenance.md#move-the-backup-or-change-its-layout).
 
 ## File names
 

@@ -1,8 +1,4 @@
-#![allow(
-    clippy::print_stdout,
-    reason = "CLI diagnostics command whose primary purpose is to print a report to stdout"
-)]
-
+use crate::output::println;
 use std::path::Path;
 #[cfg(test)]
 use std::path::PathBuf;
@@ -13,10 +9,6 @@ use crate::auth;
 use crate::cli;
 use crate::config;
 use crate::redact;
-use crate::state;
-
-/// Name of the check that reports the config file's parse error.
-const CONFIG_PARSE: &str = "config_parse";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -70,19 +62,14 @@ fn scrubber_from_config(
     scrubber
 }
 
-/// Remove secrets from everything the report prints. Only the config check
-/// quotes the config file, so only it loses whole lines that name a
-/// sensitive key.
+/// Remove the Apple ID and password settings from everything the report
+/// prints.
 fn redact_report(scrubber: &redact::Scrubber, mut report: DoctorReport) -> DoctorReport {
     report.config_path = scrubber.scrub(&report.config_path);
     report.data_dir = scrubber.scrub(&report.data_dir);
     report.report_path = report.report_path.map(|p| scrubber.scrub(&p));
     for check in &mut report.checks {
-        check.message = if check.name == CONFIG_PARSE {
-            scrubber.scrub_config(&check.message)
-        } else {
-            scrubber.scrub(&check.message)
-        };
+        check.message = scrubber.scrub(&check.message);
     }
     report
 }
@@ -134,7 +121,7 @@ pub(crate) async fn run_doctor(
 
     let report = DoctorReport {
         version: env!("CARGO_PKG_VERSION"),
-        install_method: detect_install_method(),
+        install_method: crate::support::install_method().unwrap_or("unknown"),
         config_path: config_path.display().to_string(),
         data_dir: cookie_dir.display().to_string(),
         report_path: report_path.as_ref().map(|p| p.display().to_string()),
@@ -188,12 +175,8 @@ async fn check_password_source(direct: bool, toml: Option<&config::TomlConfig>) 
         Ok(config::PasswordSources {
             file: Some(path), ..
         }) => {
-            let mut options = tokio::fs::OpenOptions::new();
-            options.read(true);
-            #[cfg(unix)]
-            options.custom_flags(libc::O_NONBLOCK);
-            let metadata = async { options.open(path).await?.metadata().await }.await;
-            if metadata.is_ok_and(|m| m.is_file()) {
+            let is_file = tokio::fs::metadata(&path).await.is_ok_and(|m| m.is_file());
+            if is_file && tokio::fs::File::open(&path).await.is_ok() {
                 (
                     CheckStatus::Ok,
                     "password file accessible; contents not checked",
@@ -220,17 +203,17 @@ async fn check_password_source(direct: bool, toml: Option<&config::TomlConfig>) 
 fn check_config_parse(error: Option<&str>, loaded: bool) -> DoctorCheck {
     match error {
         Some(error) => DoctorCheck {
-            name: CONFIG_PARSE,
+            name: "config_parse",
             status: CheckStatus::Error,
             message: error.to_string(),
         },
         None if !loaded => DoctorCheck {
-            name: CONFIG_PARSE,
+            name: "config_parse",
             status: CheckStatus::Skipped,
             message: "config file absent; no file parsed".to_string(),
         },
         None => DoctorCheck {
-            name: CONFIG_PARSE,
+            name: "config_parse",
             status: CheckStatus::Ok,
             message: "config parsed".to_string(),
         },
@@ -306,7 +289,7 @@ async fn check_state_db(
             ),
         };
     }
-    let owner = state::db::account::AccountOwner::configured(username, realm);
+    let owner = crate::account::AccountOwner::configured(username, realm);
     let lock = crate::sync_core::access::AccountLock {
         cookie_dir,
         username,
@@ -464,23 +447,6 @@ fn state_db_path(username: &str, cookie_dir: &Path, realm: &str) -> Option<PathB
     (!username.is_empty()).then(|| cookie_dir.join(format!("{sanitized}.db")))
 }
 
-fn detect_install_method() -> &'static str {
-    if Path::new("/.dockerenv").exists() || std::env::var_os("KEI_CONTAINER").is_some() {
-        return "docker";
-    }
-    let exe = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.to_str().map(str::to_owned))
-        .unwrap_or_default();
-    if exe.contains("/Cellar/") || exe.contains("/Homebrew/") {
-        "homebrew"
-    } else if exe.contains("/.cargo/bin/") {
-        "cargo"
-    } else {
-        "unknown"
-    }
-}
-
 fn print_human(report: &DoctorReport) {
     println!("kei doctor");
     println!("  version: {}", report.version);
@@ -517,51 +483,18 @@ mod tests {
             config_path: "/tmp/user@example.com/config.toml".to_string(),
             data_dir: "/tmp/user@example.com/data".to_string(),
             report_path: Some("/tmp/user@example.com/report.json".to_string()),
-            checks: vec![
-                DoctorCheck {
-                    name: "session",
-                    status: CheckStatus::Ok,
-                    message: "session_token=abc123 for user@example.com".to_string(),
-                },
-                DoctorCheck {
-                    name: CONFIG_PARSE,
-                    status: CheckStatus::Error,
-                    message: "TOML parse error\n5 | password = \"secret-value\"".to_string(),
-                },
-            ],
+            checks: vec![DoctorCheck {
+                name: "session",
+                status: CheckStatus::Ok,
+                message: "saved session for user@example.com".to_string(),
+            }],
         };
 
         let report = redact_report(&scrubber, report);
         let json = serde_json::to_string(&report).expect("serialize report");
 
         assert!(!json.contains("user@example.com"));
-        assert!(!json.contains("abc123"));
-        assert!(!json.contains("secret-value"));
         assert!(json.contains("<redacted>"));
-    }
-
-    /// Before, every message lost the rest of a line that mentioned a
-    /// session, so a busy Apple's HTTP status never reached the report.
-    #[test]
-    fn report_redaction_keeps_the_status_in_check_messages() {
-        let message = "live iCloud session validation failed: iCloud is busy (HTTP 503)";
-        let report = DoctorReport {
-            version: "test",
-            install_method: "unknown",
-            config_path: "/home/me/Private/kei/config.toml".to_string(),
-            data_dir: "/home/me/.config/kei".to_string(),
-            report_path: None,
-            checks: vec![DoctorCheck {
-                name: "live_session",
-                status: CheckStatus::Warning,
-                message: message.to_string(),
-            }],
-        };
-
-        let report = redact_report(&redact::Scrubber::default(), report);
-
-        assert_eq!(report.checks[0].message, message);
-        assert_eq!(report.config_path, "/home/me/Private/kei/config.toml");
     }
 
     #[tokio::test]
@@ -571,7 +504,7 @@ mod tests {
         let path = state_db_path(username, dir.path(), "com").expect("state db path");
         crate::test_helpers::legacy_state_db(
             &path,
-            &state::db::account::AccountOwner::authenticated(
+            &crate::account::AccountOwner::authenticated(
                 username,
                 "com",
                 &serde_json::from_value(serde_json::json!({"dsInfo":{"dsid":"synthetic-doctor"}}))

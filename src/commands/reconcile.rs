@@ -1,14 +1,10 @@
-//! `kei reconcile`: owe again saved copies whose file is missing, and
-//! confirm damage to one copy so the next sync replaces exactly those bytes.
-//! It never deletes or changes files.
-
-#![allow(
-    clippy::print_stdout,
-    reason = "CLI subcommand whose primary purpose is to print a reconcile report to stdout"
-)]
+//! `kei reconcile`: owe again saved copies whose file is missing, confirm a
+//! changed download folder, and confirm damage to one copy so the next sync
+//! replaces exactly those bytes. It never deletes or changes files.
 
 use crate::cli;
 use crate::config;
+use crate::output::println;
 
 use super::{LISTING_CAP, print_truncation_tail};
 
@@ -46,34 +42,71 @@ pub(crate) async fn run_reconcile(
         return inspect(&state, &directory, &path, args.confirm_damage.as_deref()).await;
     }
 
-    let missing = crate::sync_core::missing_saved_copies(&state, &directory).await?;
+    // After a change of the folder setting, reconcile confirms the change:
+    // the configured folder becomes the download folder as it is.
+    let (previous, missing, changed) =
+        match crate::sync_core::changed_folder(&state, &directory).await? {
+            Some((previous, look)) => (Some(previous), look.missing, look.changed),
+            None => (
+                None,
+                crate::sync_core::missing_saved_copies(&state, &directory).await?,
+                Vec::new(),
+            ),
+        };
     // Carried-over copies with no file are never taken over, so the next
-    // sync downloads them as new copies; list them with the rest.
-    let mut carried = Vec::new();
-    for copy in state.list_imported().await? {
-        if tokio::fs::symlink_metadata(directory.join(&copy.path))
-            .await
-            .is_err()
-        {
-            carried.push(copy.path);
-        }
-    }
+    // sync downloads them as new copies; list them with the rest, and
+    // forget them below so the download folder check no longer expects
+    // their files.
+    let carried = crate::sync_core::missing_carried_over_copies(&state, &directory).await?;
     let total = missing.len() + carried.len();
     for path in missing.iter().chain(carried.iter()).take(LISTING_CAP) {
         println!("MISSING: {}", directory.join(path).display());
     }
     print_truncation_tail(total, total.min(LISTING_CAP));
+    for path in changed.iter().take(LISTING_CAP) {
+        println!("DIFFERENT: {}", directory.join(path).display());
+    }
+    print_truncation_tail(changed.len(), changed.len().min(LISTING_CAP));
+    let different = changed.len();
     if args.dry_run {
         println!("Dry run: {total} missing files would be downloaded again by the next sync.");
-        return Ok(());
-    }
-    for path in &missing {
-        if let Some(row) = state.file_at(path).await? {
-            state.owe_again(row.id, None).await?;
+    } else {
+        match &previous {
+            Some(_) => {
+                crate::sync_core::use_folder(&state, &directory, missing, changed).await?;
+            }
+            None => {
+                state.owe_again_at(missing, Vec::new()).await?;
+            }
         }
+        if !carried.is_empty() {
+            state.forget_imported(carried).await?;
+        }
+        println!("{total} missing files will be downloaded again by the next sync.");
     }
-    println!("{total} missing files will be downloaded again by the next sync.");
+    if let Some(previous) = &previous {
+        print_folder_change(&directory, previous, different, args.dry_run);
+    }
     Ok(())
+}
+
+/// What confirming a changed download folder does, beyond the missing
+/// copies.
+fn print_folder_change(directory: &std::path::Path, previous: &str, changed: usize, dry_run: bool) {
+    let (keeps, uses) = if dry_run {
+        ("would keep", "would use")
+    } else {
+        ("keeps", "now uses")
+    };
+    if changed > 0 {
+        println!(
+            "{changed} files differ from the copies kei saved. kei {keeps} them as they are and counts them as locally modified."
+        );
+    }
+    println!(
+        "kei {uses} {} as the download folder instead of {previous}. The files in {previous} are not changed.",
+        directory.display()
+    );
 }
 
 /// Print one copy's fingerprint and, when confirmed, owe it again so the
@@ -120,18 +153,6 @@ pub(crate) async fn inspect(
     anyhow::ensure!(
         confirmed == token,
         "The file does not match that fingerprint, so the damage was not confirmed. The file may have changed, or the fingerprint was mistyped. Run `kei reconcile --inspect-path PATH` again and use the fingerprint it prints."
-    );
-    // A locally modified copy that holds its recorded bytes again needs no
-    // confirmation: the next sync takes it back (#1308). A copy kei did not
-    // write, or one no longer selected, is not taken back that way, so it
-    // goes on to the checks below.
-    anyhow::ensure!(
-        row.state != crate::sync_core::state::FileState::Modified
-            || row.held
-            || !row.may_replace
-            || !row.wanted
-            || row.sha256.as_deref() != Some(sha256.as_str()),
-        "The file holds what kei saved again, so it is not damaged. The next sync keeps it up to date. Nothing was changed."
     );
     // A copy kei did not write may match its recorded bytes: confirming it
     // is how the user lets kei replace it (#1048).
@@ -217,16 +238,13 @@ mod tests {
             .unwrap_err();
         assert!(format!("{error:#}").contains("not damaged"), "{error:#}");
 
-        // #1308: a locally modified copy restored to its recorded bytes needs
-        // no confirmation; the next sync takes it back.
+        // #1308: neither does a locally modified copy restored to its
+        // recorded bytes; the next sync takes it back.
         state.mark_modified(row.id).await.unwrap();
         let error = inspect(&state, &photos, &path, Some(&token))
             .await
             .unwrap_err();
-        assert!(
-            format!("{error:#}").contains("next sync keeps it up to date"),
-            "{error:#}"
-        );
+        assert!(format!("{error:#}").contains("not damaged"), "{error:#}");
         let row = state.file_at("a.jpg").await.unwrap().unwrap();
         assert_eq!(row.state, crate::sync_core::state::FileState::Modified);
 

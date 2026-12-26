@@ -2,8 +2,7 @@
 
 use super::boxes::{RawBox, box_with_body, find_meta_layout};
 use super::items::{
-    append_iinf_entry, append_iloc_entry, item_extent_is_shared, parse_iinf, parse_iloc,
-    reject_meta_overlapping_items, rewrite_existing_iloc,
+    append_iinf_entry, append_iloc_entry, parse_iinf, parse_iloc, rewrite_existing_iloc,
 };
 use super::relationships::{
     append_cdsc_reference, insertion_described_item_ids, select_xmp_item_id, synthesise_cdsc_iref,
@@ -28,25 +27,11 @@ pub(super) fn locate_xmp(
     iref: Option<RawBox>,
     primary_item_id: u32,
     file_len: usize,
-) -> Result<
-    (
-        Option<XmpLocation>,
-        Option<u32>,
-        u32,
-        u8,
-        usize,
-        usize,
-        Vec<u32>,
-    ),
-    HeifError,
-> {
+) -> Result<(Option<XmpLocation>, Option<u32>, u32, u8, usize, usize), HeifError> {
     let iinf_layout = parse_iinf(bytes, iinf)?;
     let iloc_layout = parse_iloc(bytes, iloc)?;
     let mut max_item_id = iinf_layout.max_item_id;
     for item in &iloc_layout.items {
-        if !iinf_layout.item_ids.contains(&item.item_id) {
-            return Err(invalid_layout("iloc contains an item ID absent from iinf"));
-        }
         max_item_id = max_item_id.max(item.item_id);
     }
     let xmp_item_id = select_xmp_item_id(bytes, iref, primary_item_id, &iinf_layout.xmp_item_ids)?;
@@ -79,20 +64,20 @@ pub(super) fn locate_xmp(
         iinf_layout.version,
         iinf_layout.count_pos,
         iinf_layout.count_size,
-        iinf_layout.item_ids,
     ))
 }
 
 /// Rewrite an XMP packet without decoding or re-encoding the surrounding
 /// HEIC item graph. Existing packets are replaced in place when possible;
-/// otherwise only the XMP iloc entry is repointed to an appended mdat. Files
+/// otherwise only the XMP iloc entry is repointed to a new mdat, at the end of
+/// the file or before a motion photo's video. Files
 /// without XMP receive one new item, one new location, and a `cdsc` reference
 /// to the primary image, synthesising an `iref` box when the file has none.
 /// Every unrelated box and payload is copied unchanged.
 ///
 /// Insertion is limited to files whose top-level boxes have no unhandled
-/// absolute offsets. Existing-XMP updates do not grow `meta` and can append
-/// after otherwise unsupported top-level boxes. Unchanged ranges stream to
+/// absolute offsets. Existing-XMP updates do not grow `meta` and can add the
+/// packet after otherwise unsupported top-level boxes. Unchanged ranges stream to
 /// `writer` through a fixed-size buffer.
 #[allow(
     clippy::indexing_slicing,
@@ -123,24 +108,16 @@ pub(super) fn plan_xmp<R: Read + Seek>(
     use super::stream::Patch;
     let input = layout.control_bytes.as_slice();
     let file_len = layout.len;
+    let data_end = layout.data_end;
     let (_, iinf, iloc, iref, primary_item_id, _) = find_meta_layout(input)?;
     let iloc_layout = parse_iloc(input, iloc)?;
-    let (
-        existing,
-        xmp_item_id,
-        max_item_id,
-        iinf_version,
-        iinf_count_pos,
-        iinf_count_size,
-        iinf_item_ids,
-    ) = locate_xmp(input, iinf, iloc, iref, primary_item_id, file_len)?;
+    let (existing, xmp_item_id, max_item_id, iinf_version, iinf_count_pos, iinf_count_size) =
+        locate_xmp(input, iinf, iloc, iref, primary_item_id, file_len)?;
 
-    reject_meta_overlapping_items(&iloc_layout, layout.meta_box)?;
-    for item in &iloc_layout.items {
-        if item.construction_method == 0 {
-            let _ = layout.extents(item)?;
-        }
-    }
+    let new_data_offset = u64::try_from(data_end)
+        .ok()
+        .and_then(|end| end.checked_add(8))
+        .ok_or_else(|| invalid_layout("new XMP offset overflows"))?;
 
     if let Some(location) = existing {
         let item = iloc_layout
@@ -158,20 +135,12 @@ pub(super) fn plan_xmp<R: Read + Seek>(
         if end > file_len {
             return Err(invalid_layout("existing XMP extent is outside the file"));
         }
-        let shared = item_extent_is_shared(
-            &iloc_layout,
-            location.item_id,
-            u64::try_from(location.extent_start)
-                .map_err(|_| invalid_layout("existing XMP offset overflows"))?,
-            u64::try_from(location.extent_length)
-                .map_err(|_| invalid_layout("existing XMP length overflows"))?,
-        );
-        let in_mdat = layout.in_mdat(source, location.extent_start, location.extent_length)?;
-        if xmp.len() <= location.extent_length
-            && location.extent_length <= super::stream::MAX_RETAINED_DATA_BYTES
-            && !shared
-            && in_mdat
-        {
+        // The old packet's bytes are item data inside an `mdat`, and they are
+        // small enough to have been read. `FileLayout::validate` refuses the
+        // result when another item uses them too.
+        let rewritable = location.extent_length <= super::stream::MAX_RETAINED_DATA_BYTES
+            && layout.in_mdat(source, location.extent_start, location.extent_length)?;
+        if rewritable && xmp.len() <= location.extent_length {
             let mut packet = xmp.to_vec();
             packet.resize(location.extent_length, b' ');
             return Ok(vec![Patch {
@@ -179,10 +148,6 @@ pub(super) fn plan_xmp<R: Read + Seek>(
                 bytes: packet,
             }]);
         }
-        let new_data_offset = u64::try_from(file_len)
-            .ok()
-            .and_then(|len| len.checked_add(8))
-            .ok_or_else(|| invalid_layout("new XMP offset overflows"))?;
         let new_iloc = rewrite_existing_iloc(
             input,
             iloc,
@@ -191,13 +156,23 @@ pub(super) fn plan_xmp<R: Read + Seek>(
             new_data_offset,
             u64::try_from(xmp.len()).map_err(|_| invalid_layout("XMP packet is too large"))?,
         )?;
-        return Ok(vec![
+        let mut patches = vec![
             layout.meta_patch(iloc.start..iloc.end(), new_iloc)?,
             Patch {
-                range: file_len..file_len,
+                range: data_end..data_end,
                 bytes: box_with_body(*b"mdat", xmp)?,
             },
-        ]);
+        ];
+        // The old packet would stay in the file, unreferenced but readable,
+        // with any location or caption kei removed from it (#1320). Blank it
+        // when the in-place path could have rewritten it.
+        if rewritable {
+            patches.push(Patch {
+                range: location.extent_start..end,
+                bytes: vec![b' '; location.extent_length],
+            });
+        }
+        return with_video_offset(layout, source, patches);
     }
 
     if xmp_item_id.is_some() {
@@ -220,13 +195,7 @@ pub(super) fn plan_xmp<R: Read + Seek>(
     let new_iinf = append_iinf_entry(input, iinf, iinf_count_pos, iinf_count_size, new_item_id)?;
     let (new_iref, old_iref_size) = match iref {
         Some(iref) => (
-            append_cdsc_reference(
-                input,
-                iref,
-                new_item_id,
-                described_item_ids.as_slice(),
-                &iinf_item_ids,
-            )?,
+            append_cdsc_reference(input, iref, new_item_id, described_item_ids.as_slice())?,
             iref.size,
         ),
         None => (
@@ -242,10 +211,7 @@ pub(super) fn plan_xmp<R: Read + Seek>(
         iloc,
         &iloc_layout,
         new_item_id,
-        u64::try_from(file_len)
-            .ok()
-            .and_then(|len| len.checked_add(8))
-            .ok_or_else(|| invalid_layout("new XMP offset overflows"))?,
+        new_data_offset,
         xmp_length,
         0,
         u64::try_from(layout.meta_box.end())
@@ -267,10 +233,8 @@ pub(super) fn plan_xmp<R: Read + Seek>(
                 .and_then(|old_len| new_len.checked_sub(old_len))
         })
         .ok_or_else(|| invalid_layout("new HEIC meta size is invalid"))?;
-    let data_offset = u64::try_from(file_len)
-        .ok()
-        .and_then(|len| len.checked_add(delta))
-        .and_then(|len| len.checked_add(8))
+    let data_offset = new_data_offset
+        .checked_add(delta)
         .ok_or_else(|| invalid_layout("new XMP offset overflows"))?;
     let new_iloc = append_iloc_entry(
         input,
@@ -283,14 +247,6 @@ pub(super) fn plan_xmp<R: Read + Seek>(
         u64::try_from(layout.meta_box.end())
             .map_err(|_| invalid_layout("HEIC meta offset overflows"))?,
     )?;
-    let new_meta_len = old_meta_len
-        .checked_add(new_iinf.len())
-        .and_then(|len| len.checked_sub(iinf.size))
-        .and_then(|len| len.checked_add(new_iref.len()))
-        .and_then(|len| len.checked_sub(old_iref_size))
-        .and_then(|len| len.checked_add(new_iloc.len()))
-        .and_then(|len| len.checked_sub(iloc.size))
-        .ok_or_else(|| invalid_layout("new HEIC meta size overflows"))?;
     let new_size = u32::try_from(new_meta_len)
         .map_err(|_| invalid_layout("rewritten ISO-BMFF box is too large"))?;
     let mut iinf_bytes = new_iinf;
@@ -309,13 +265,26 @@ pub(super) fn plan_xmp<R: Read + Seek>(
         layout.meta_patch(iinf.start..iinf.end(), iinf_bytes)?,
         layout.meta_patch(iloc.start..iloc.end(), new_iloc)?,
         Patch {
-            range: file_len..file_len,
+            range: data_end..data_end,
             bytes: box_with_body(*b"mdat", xmp)?,
         },
     ];
     if let Some(patch) = iref_patch {
         patches.push(patch);
     }
+    with_video_offset(layout, source, patches)
+}
+
+/// `patches` in file order. New data in front of a motion photo's video moves
+/// the video, so its offset in Samsung's data moves too.
+fn with_video_offset<R: Read + Seek>(
+    layout: &FileLayout,
+    source: &mut R,
+    mut patches: Vec<super::stream::Patch>,
+) -> Result<Vec<super::stream::Patch>, HeifError> {
+    let before: usize = patches.iter().map(|patch| patch.range.len()).sum();
+    let after: usize = patches.iter().map(|patch| patch.bytes.len()).sum();
+    patches.extend(layout.video_offset_patch(source, after.saturating_sub(before))?);
     patches.sort_by_key(|patch| patch.range.start);
     Ok(patches)
 }
@@ -330,16 +299,15 @@ mod tests {
     use super::super::oracle::{extract_xmp_bytes, extract_xmp_strict};
     use super::super::stream::FileLayout;
     use super::super::test_support::{
-        AUX_XMP, HeicSpec, ItemSpec, MATRIX_XMP, PRIMARY_XMP, apple_multi_xmp_spec,
-        apple_tmap_insertion_heic, apple_tmap_insertion_spec,
-        apple_tmap_insertion_spec_with_xmp_targets, build_heic, cdsc_references,
-        decode_iloc_from_heic, duplicate_meta_child, duplicate_top_level_meta, extract_xmp_raw,
-        find_mdat, meta_child_bytes, ref_box, resolve_item_data, tone_map_item,
-        xmp_and_primary_item_ids, xmp_item,
+        AUX_XMP, HeicSpec, ItemSpec, MATRIX_XMP, PRIMARY_XMP, apple_multi_exif_heic,
+        apple_multi_xmp_heic, apple_multi_xmp_spec, apple_tmap_insertion_heic,
+        apple_tmap_insertion_spec, apple_tmap_insertion_spec_with_xmp_targets, build_heic,
+        cdsc_references, decode_iloc_from_heic, duplicate_meta_child, duplicate_top_level_meta,
+        extract_xmp_raw, find_mdat, heif_with_exif, meta_child_bytes, ref_box, resolve_item_data,
+        set_test_file_item_extent, tone_map_item, xmp_and_primary_item_ids, xmp_item,
     };
     use super::super::validate_rewrite_preserves_non_xmp_items;
     use super::{locate_xmp, rewrite_xmp};
-    use mp4_atom::{Any, DecodeMaybe, Encode, Iloc, ItemLocation, ItemLocationExtent};
 
     #[test]
     fn rewrite_xmp_preserves_real_heic_image_data_and_is_idempotent() {
@@ -439,13 +407,124 @@ mod tests {
         fuzz_rewrite_xmp_preserves(conflicting);
     }
 
+    /// #1320: a packet too large for its extent moves to a new `mdat`, and
+    /// the old one is blanked, so a location or caption kei removed is not
+    /// left in the file. Every other item keeps its bytes.
+    #[test]
+    fn a_larger_packet_blanks_the_old_one() {
+        let first: &[u8] = b"<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF><rdf:Description><exif:GPSLatitude xmlns:exif='http://ns.adobe.com/exif/1.0/'>51,30.4N</exif:GPSLatitude></rdf:Description></rdf:RDF></x:xmpmeta>";
+        let input = include_bytes!("../../../tests/data/heif-rewrite/replacement-grows");
+        let mut with_gps = Vec::new();
+        rewrite_xmp(input, first, &mut with_gps).expect("first rewrite");
+        assert_eq!(extract_xmp_raw(&with_gps).as_deref(), Some(first));
+
+        let mut larger = b"<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF><rdf:Description><dc:subject xmlns:dc='http://purl.org/dc/elements/1.1/'>".to_vec();
+        larger.extend(b"keyword ".repeat(64));
+        larger.extend(b"</dc:subject></rdf:Description></rdf:RDF></x:xmpmeta>");
+        let mut output = Vec::new();
+        rewrite_xmp(&with_gps, &larger, &mut output).expect("larger rewrite");
+
+        assert!(
+            output.len() > with_gps.len(),
+            "the packet moved to a new mdat"
+        );
+        assert_eq!(extract_xmp_raw(&output).as_deref(), Some(larger.as_slice()));
+        assert!(
+            !output.windows(8).any(|window| window == b"51,30.4N"),
+            "the old packet's location is gone"
+        );
+        assert!(
+            !output.windows(first.len()).any(|window| window == first),
+            "the old packet is gone"
+        );
+        validate_rewrite_preserves_non_xmp_items(&with_gps, &output)
+            .expect("only the XMP item changed");
+    }
+
+    /// #1320: a real iPhone capture with a `grid` primary image stored in
+    /// `idat`, 48 tiles, a thumbnail and Exif, and no XMP, takes the
+    /// insertion path. Every item keeps its bytes, the grid's `idat`
+    /// location is unchanged, the new packet describes the grid, and a
+    /// smaller packet then replaces it in place.
+    #[test]
+    fn xmp_insertion_into_an_iphone_grid_capture_keeps_every_item() {
+        let input = include_bytes!("../../../tests/data/media/apple-live.heic");
+        assert_eq!(extract_xmp_raw(input), None, "the fixture has no XMP");
+        let packet = b"<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF><rdf:Description><dc:description xmlns:dc='http://purl.org/dc/elements/1.1/'>A grid capture with a caption long enough</dc:description></rdf:Description></rdf:RDF></x:xmpmeta>";
+        let mut output = Vec::new();
+        rewrite_xmp(input, packet, &mut output).expect("insertion into the iPhone capture");
+        assert_eq!(extract_xmp_raw(&output).as_deref(), Some(packet.as_slice()));
+        validate_rewrite_preserves_non_xmp_items(input, &output)
+            .expect("every item keeps its bytes");
+
+        let items = |bytes: &[u8]| {
+            let (_, _, iloc, _, primary, _) = find_meta_layout(bytes).unwrap();
+            (parse_iloc(bytes, iloc).unwrap().items, primary)
+        };
+        let (before, primary) = items(input);
+        let (after, _) = items(&output);
+        assert_eq!(after.len(), before.len() + 1, "one item was added");
+        let mut stored_in_file = 0;
+        for item in &before {
+            let rewritten = after
+                .iter()
+                .find(|other| other.item_id == item.item_id)
+                .expect("every item is kept");
+            assert_eq!(rewritten.construction_method, item.construction_method);
+            if item.construction_method == 0 {
+                stored_in_file += 1;
+                assert_eq!(
+                    resolve_item_data(&output, item.item_id),
+                    resolve_item_data(input, item.item_id),
+                    "item {} keeps its bytes",
+                    item.item_id
+                );
+            } else {
+                // The grid descriptor lives in `idat`, which moves with
+                // `meta`; its location inside `idat` does not change.
+                assert_eq!(
+                    rewritten
+                        .extents
+                        .iter()
+                        .map(|extent| (extent.offset, extent.length))
+                        .collect::<Vec<_>>(),
+                    item.extents
+                        .iter()
+                        .map(|extent| (extent.offset, extent.length))
+                        .collect::<Vec<_>>(),
+                    "item {} keeps its idat location",
+                    item.item_id
+                );
+            }
+        }
+        assert_eq!(stored_in_file, 50, "48 tiles, the thumbnail and Exif");
+        assert_eq!(
+            meta_child_bytes(&output, b"idat"),
+            meta_child_bytes(input, b"idat")
+        );
+        let (xmp_item_id, described) = xmp_and_primary_item_ids(&output);
+        assert_eq!(described, primary);
+        assert!(cdsc_references(&output).contains(&(xmp_item_id, primary)));
+
+        let smaller = b"<x:xmpmeta xmlns:x='adobe:ns:meta/'/>";
+        let mut in_place = Vec::new();
+        rewrite_xmp(&output, smaller, &mut in_place).expect("smaller packet");
+        assert_eq!(
+            in_place.len(),
+            output.len(),
+            "a smaller packet is replaced in place"
+        );
+        validate_rewrite_preserves_non_xmp_items(&output, &in_place)
+            .expect("every item keeps its bytes");
+    }
+
     #[test]
     fn rewrite_xmp_appends_when_existing_extent_includes_mdat_header() {
         const MARKER: &[u8] = b"<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF><rdf:Description><xmp:Rating xmlns:xmp='http://ns.adobe.com/xap/1.0/'>3</xmp:Rating></rdf:Description></rdf:RDF></x:xmpmeta>";
         let mut input =
             include_bytes!("../../../tests/data/heif-rewrite/replacement-fits").to_vec();
         let (_, iinf, iloc, iref, primary_item_id, _) = find_meta_layout(&input).unwrap();
-        let (location, xmp_item_id, _, _, _, _, _) =
+        let (location, xmp_item_id, _, _, _, _) =
             locate_xmp(&input, iinf, iloc, iref, primary_item_id, input.len()).unwrap();
         let location = location.expect("seed XMP location");
         let layout = parse_iloc(&input, iloc).unwrap();
@@ -479,19 +558,6 @@ mod tests {
     }
 
     #[test]
-    fn rewrite_xmp_rejects_malformed_heic_without_writing() {
-        let input = &include_bytes!("../../../tests/data/sample.heic")[..input_len()];
-        let mut output = Vec::new();
-        let result = rewrite_xmp(input, b"<x:xmpmeta/>", &mut output);
-        assert!(result.is_err());
-        assert!(output.is_empty());
-
-        fn input_len() -> usize {
-            include_bytes!("../../../tests/data/sample.heic").len() - 3
-        }
-    }
-
-    #[test]
     fn rewrite_xmp_rejects_insertion_when_top_level_offsets_are_unhandled() {
         let mut input = include_bytes!("../../../tests/data/sample.heic").to_vec();
         input.extend_from_slice(&8u32.to_be_bytes());
@@ -504,42 +570,61 @@ mod tests {
     }
 
     #[test]
-    fn rewrite_xmp_rejects_orphan_iloc_item_id() {
-        let mut atoms = Vec::new();
-        let mut cursor: &[u8] = include_bytes!("../../../tests/data/sample.heic");
-        while let Some(atom) = Any::decode_maybe(&mut cursor).expect("sample HEIC") {
-            atoms.push(atom);
-        }
-        let meta = atoms
-            .iter_mut()
-            .find_map(|atom| match atom {
-                Any::Meta(meta) => Some(meta),
-                _ => None,
-            })
-            .expect("sample meta");
-        meta.get_mut::<Iloc>()
-            .expect("sample iloc")
-            .item_locations
-            .push(ItemLocation {
-                item_id: 999,
-                construction_method: 0,
-                data_reference_index: 0,
-                base_offset: 0,
-                extents: vec![ItemLocationExtent {
-                    item_reference_index: 0,
-                    offset: 0,
-                    length: 0,
-                }],
-            });
-        let mut input = Vec::new();
-        for atom in atoms {
-            atom.encode(&mut input).expect("encode malformed fixture");
-        }
+    fn a_new_item_does_not_reuse_an_id_only_iloc_lists() {
+        let mut input = apple_multi_exif_heic(&crate::test_helpers::minimal_tiff_with_source_gps());
+        let iloc = find_meta_layout(&input).unwrap().2;
+        let layout = parse_iloc(&input, iloc).unwrap();
+        let last = layout.items.last().unwrap();
+        // The ID, construction method and data reference come before the base.
+        let id_pos = last.base_offset_pos.unwrap() - 6;
+        write_uint(&mut input[iloc.body_start()..iloc.end()], id_pos, 2, 999).unwrap();
 
         let mut output = Vec::new();
-        let result = rewrite_xmp(&input, b"<x:xmpmeta/>", &mut output);
-        assert!(result.is_err());
-        assert!(output.is_empty());
+        rewrite_xmp(&input, MATRIX_XMP, &mut output).expect("orphan iloc entry");
+        assert_eq!(xmp_and_primary_item_ids(&output).0, 1000);
+        validate_rewrite_preserves_non_xmp_items(&input, &output)
+            .expect("every item keeps its bytes");
+    }
+
+    /// Damaged item lists are refused with a reason, before any output. A
+    /// version 1 `infe` once crashed a fuzzed read.
+    #[test]
+    fn rewrite_xmp_refuses_truncated_iinf_and_infe_version_1() {
+        let tiff = crate::test_helpers::minimal_tiff_with_source_gps();
+        let valid = heif_with_exif(&tiff, 0, 1, 0);
+        rewrite_xmp(&valid, MATRIX_XMP, &mut Vec::new()).expect("the undamaged file is accepted");
+        let box_start = |kind: &[u8; 4]| {
+            valid
+                .windows(4)
+                .position(|window| window == kind)
+                .expect("fixture box")
+                - 4
+        };
+
+        // One body byte, too short for the entry count. A `free` box fills
+        // the rest, so every other offset still holds.
+        let iinf = box_start(b"iinf");
+        let iinf_size = u32::from_be_bytes(valid[iinf..iinf + 4].try_into().unwrap());
+        let mut truncated_iinf = valid.clone();
+        truncated_iinf[iinf..iinf + 4].copy_from_slice(&9_u32.to_be_bytes());
+        truncated_iinf[iinf + 9..iinf + 13].copy_from_slice(&(iinf_size - 9).to_be_bytes());
+        truncated_iinf[iinf + 13..iinf + 17].copy_from_slice(b"free");
+
+        let mut infe_v1 = valid.clone();
+        infe_v1[box_start(b"infe") + 8] = 1;
+
+        for (input, expected) in [
+            (truncated_iinf, "iinf box is truncated"),
+            (infe_v1, "unsupported infe version 1"),
+        ] {
+            let mut output = Vec::new();
+            let result = rewrite_xmp(&input, MATRIX_XMP, &mut output);
+            assert!(
+                matches!(result, Err(HeifError::InvalidLayout { reason }) if reason == expected),
+                "{expected}: {result:?}"
+            );
+            assert!(output.is_empty(), "{expected}");
+        }
     }
 
     #[test]
@@ -1073,51 +1158,6 @@ mod tests {
     }
 
     #[test]
-    fn rewrite_xmp_rejects_external_data_references() {
-        for construction_method in 0..=2 {
-            let spec = HeicSpec {
-                iloc_version: 1,
-                offset_size: 4,
-                length_size: 4,
-                base_offset_size: 4,
-                index_size: 0,
-                primary_id: 1,
-                items: vec![ItemSpec {
-                    item_id: 1,
-                    item_type: *b"hvc1",
-                    infe_version: 2,
-                    construction_method,
-                    data: if construction_method == 0 {
-                        (0u8..32).collect()
-                    } else {
-                        Vec::new()
-                    },
-                    offset: 0,
-                    length: 0,
-                }],
-                idat: None,
-                iref_children: Vec::new(),
-            };
-            let mut input = build_heic(&spec);
-            let (_, _, iloc, _, _, _) = find_meta_layout(&input).expect("meta layout");
-            let data_reference_pos = iloc.body_start() + 12;
-            input[data_reference_pos..data_reference_pos + 2].copy_from_slice(&1u16.to_be_bytes());
-            assert!(
-                parse_iloc(&input, iloc).is_err(),
-                "construction method {construction_method} must reject an external data reference"
-            );
-
-            let mut output = Vec::new();
-            let result = rewrite_xmp(&input, MATRIX_XMP, &mut output);
-            assert!(
-                result.is_err(),
-                "the writer cannot resolve or preserve externally referenced item bytes"
-            );
-            assert!(output.is_empty(), "a refused rewrite must emit no bytes");
-        }
-    }
-
-    #[test]
     fn rewrite_xmp_refuses_undecidable_xmp_item_maps() {
         // Two packets naming the primary, and two naming nothing at all. Both
         // shapes leave no evidence for choosing, so neither may be overwritten.
@@ -1144,67 +1184,6 @@ mod tests {
                 "the reader must refuse whatever the writer refuses"
             );
         }
-    }
-
-    #[test]
-    fn rewrite_xmp_preserves_construction_method_two_item() {
-        let spec = HeicSpec {
-            iloc_version: 1,
-            offset_size: 4,
-            length_size: 4,
-            base_offset_size: 4,
-            index_size: 0,
-            primary_id: 1,
-            items: vec![
-                ItemSpec {
-                    item_id: 1,
-                    item_type: *b"hvc1",
-                    infe_version: 2,
-                    construction_method: 0,
-                    data: (0u8..48).collect(),
-                    offset: 0,
-                    length: 0,
-                },
-                ItemSpec {
-                    item_id: 2,
-                    item_type: *b"hvc1",
-                    infe_version: 2,
-                    construction_method: 2,
-                    data: Vec::new(),
-                    offset: 0,
-                    length: 16,
-                },
-            ],
-            idat: None,
-            iref_children: vec![ref_box(b"dimg", 1, &[2])],
-        };
-        let input = build_heic(&spec);
-
-        let mut output = Vec::new();
-        rewrite_xmp(&input, MATRIX_XMP, &mut output).expect("construction-method-2 insertion");
-
-        assert_eq!(resolve_item_data(&input, 1), resolve_item_data(&output, 1));
-        assert_eq!(extract_xmp_raw(&output).as_deref(), Some(MATRIX_XMP));
-
-        let before = parse_iloc(&input, find_meta_layout(&input).unwrap().2).unwrap();
-        let after = parse_iloc(&output, find_meta_layout(&output).unwrap().2).unwrap();
-        let item_before = before.items.iter().find(|item| item.item_id == 2).unwrap();
-        let item_after = after.items.iter().find(|item| item.item_id == 2).unwrap();
-        assert_eq!(
-            (
-                item_before.construction_method,
-                item_before.base_offset,
-                item_before.extents[0].offset,
-                item_before.extents[0].length,
-            ),
-            (
-                item_after.construction_method,
-                item_after.base_offset,
-                item_after.extents[0].offset,
-                item_after.extents[0].length,
-            ),
-            "construction-method-2 item must be copied without shifting"
-        );
     }
 
     #[test]
@@ -1272,90 +1251,51 @@ mod tests {
         assert_eq!(again, output);
     }
 
+    /// The writer does not look for these layouts, which no encoder is known
+    /// to write. The comparison before publication refuses each of them.
     #[test]
-    fn rewrite_xmp_refuses_item_data_overlapping_meta() {
-        let spec = HeicSpec {
-            iloc_version: 0,
-            offset_size: 4,
-            length_size: 4,
-            base_offset_size: 4,
-            index_size: 0,
-            primary_id: 1,
-            items: vec![ItemSpec {
-                item_id: 1,
-                item_type: *b"hvc1",
-                infe_version: 2,
-                construction_method: 0,
-                data: (0u8..32).collect(),
-                offset: 0,
-                length: 0,
-            }],
-            idat: None,
-            iref_children: Vec::new(),
-        };
-        let mut input = build_heic(&spec);
-        let (meta, _, iloc, _, _, _) = find_meta_layout(&input).unwrap();
-        let layout = parse_iloc(&input, iloc).unwrap();
-        let base_pos = iloc.body_start() + layout.items[0].base_offset_pos.unwrap();
-        let inside_meta = u32::try_from(meta.start + 40).unwrap();
-        input[base_pos..base_pos + 4].copy_from_slice(&inside_meta.to_be_bytes());
+    fn the_comparison_refuses_layouts_the_writer_does_not_check() {
+        let tiff = crate::test_helpers::minimal_tiff_with_source_gps();
 
-        let mut output = Vec::new();
-        let result = rewrite_xmp(&input, MATRIX_XMP, &mut output);
-        assert!(
-            result.is_err(),
-            "an item whose data overlaps the meta box must be refused"
-        );
-        assert!(output.is_empty(), "a refused rewrite must not emit bytes");
-    }
+        let mut inside_meta = apple_multi_exif_heic(&tiff);
+        let iloc = find_meta_layout(&inside_meta).unwrap().2;
+        set_test_file_item_extent(&mut inside_meta, 2, iloc.start as u32, 40);
 
-    #[test]
-    fn rewrite_xmp_refuses_existing_xmp_data_overlapping_meta() {
-        let mut input = Vec::new();
-        rewrite_xmp(
-            include_bytes!("../../../tests/data/sample.heic"),
-            b"<x:xmpmeta>existing packet padding</x:xmpmeta>",
-            &mut input,
-        )
-        .expect("seed existing XMP");
-        let (meta, iinf, iloc, iref, primary_item_id, prefix_size) =
-            find_meta_layout(&input).unwrap();
-        let children = scan_raw_boxes(&input, meta.body_start() + prefix_size, meta.end()).unwrap();
-        let iprp = children
-            .iter()
-            .find(|child| child.kind == *b"iprp")
-            .expect("sample HEIC iprp");
-        let (_, xmp_item_id, _, _, _, _, _) =
-            locate_xmp(&input, iinf, iloc, iref, primary_item_id, input.len()).unwrap();
-        let layout = parse_iloc(&input, iloc).unwrap();
-        let xmp_item = layout
-            .items
-            .iter()
-            .find(|item| Some(item.item_id) == xmp_item_id)
-            .expect("seeded XMP iloc item");
-        let inside_iprp = u64::try_from(iprp.body_start() + 16).unwrap();
-        let iloc_body = &mut input[iloc.body_start()..iloc.end()];
-        if let Some(base_offset_pos) = xmp_item.base_offset_pos {
-            write_uint(iloc_body, base_offset_pos, layout.base_offset_size, 0).unwrap();
+        let mut shared = apple_multi_xmp_heic(Some(PRIMARY_XMP), AUX_XMP);
+        let packet = shared
+            .windows(PRIMARY_XMP.len())
+            .position(|window| window == PRIMARY_XMP)
+            .unwrap();
+        set_test_file_item_extent(&mut shared, 4, packet as u32, PRIMARY_XMP.len() as u32);
+
+        // The first of two Exif parts sits before `meta`, the second after it.
+        let mut split = heif_with_exif(&tiff, 0, 2, 0);
+        let iloc = find_meta_layout(&split).unwrap().2;
+        let layout = parse_iloc(&split, iloc).unwrap();
+        let first = layout.items[0].extents[0].offset_pos.unwrap();
+        let iloc_body = &mut split[iloc.body_start()..iloc.end()];
+        write_uint(iloc_body, first, 4, 0).unwrap();
+        write_uint(iloc_body, first + 4, 4, 8).unwrap();
+
+        let larger = [MATRIX_XMP, &[b' '; 400]].concat();
+        for (name, input, xmp) in [
+            ("item data inside meta", &inside_meta, MATRIX_XMP),
+            ("packet shared, replaced in place", &shared, b"<x/>"),
+            ("packet shared, moved and blanked", &shared, &larger),
+            ("item split around meta", &split, MATRIX_XMP),
+        ] {
+            let mut output = Vec::new();
+            rewrite_xmp(input, xmp, &mut output).expect(name);
+            assert!(
+                matches!(
+                    validate_rewrite_preserves_non_xmp_items(input, &output),
+                    Err(HeifError::InvalidLayout {
+                        reason: "HEIC rewrite changed a non-XMP item payload"
+                    })
+                ),
+                "{name}"
+            );
         }
-        write_uint(
-            iloc_body,
-            xmp_item.extents[0]
-                .offset_pos
-                .expect("XMP extent offset field"),
-            layout.offset_size,
-            inside_iprp,
-        )
-        .unwrap();
-
-        let mut output = Vec::new();
-        let result = rewrite_xmp(&input, b"<x:xmpmeta>short</x:xmpmeta>", &mut output);
-
-        assert!(
-            matches!(result, Err(HeifError::InvalidLayout { reason }) if reason.contains("overlaps the meta box")),
-            "an existing XMP extent inside meta must be refused, got {result:?}"
-        );
-        assert!(output.is_empty(), "a refused rewrite must not emit bytes");
     }
 
     #[test]

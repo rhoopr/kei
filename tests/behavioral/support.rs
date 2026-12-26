@@ -83,20 +83,15 @@ pub(super) fn bind_synthetic_owner(conn: &rusqlite::Connection, username: &str) 
 }
 
 /// Schema version mirrored by `create_state_db` below. Must equal
-/// `crate::state::schema::SCHEMA_VERSION` (the production constant). The
-/// `state::behavioral_helper_schema_matches_production` test pins this so
-/// any schema bump in `src/state/schema.rs` fails the suite until this
-/// helper is updated to match, preventing silent drift between the
-/// helper's "fresh DB" shape and what the binary expects.
+/// `LAST_LEGACY_SCHEMA_VERSION` in `src/sync_core/legacy.rs`.
 pub(super) const HELPER_SCHEMA_VERSION: i32 = 49;
 
 /// Create a state DB at the expected path for the given username inside
-/// `data_dir`. Mirrors the current schema from `src/state/schema.rs`
+/// `data_dir`. Mirrors the last schema the previous engine wrote
 /// so the binary's migrate() loop is a no-op when it opens these DBs,
 /// i.e. tests run against the same shape
 /// production code writes on a fresh install. Bump `HELPER_SCHEMA_VERSION`
-/// and the DDL below together whenever schema.rs changes; the
-/// `state::behavioral_helper_schema_matches_production` meta test enforces it.
+/// and the DDL below together whenever that schema changes.
 pub(super) fn create_state_db(data_dir: &std::path::Path, username: &str) -> rusqlite::Connection {
     let db_name = format!("{}.db", sanitize_username(username));
     let db_path = data_dir.join(db_name);
@@ -266,7 +261,6 @@ CREATE TABLE IF NOT EXISTS provider_transport_aliases (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_transport_alias_canonical
     ON provider_transport_aliases(canonical_page_id);
-
 
 CREATE TABLE IF NOT EXISTS provider_work_receipts (
     page_id INTEGER NOT NULL,
@@ -800,7 +794,6 @@ pub(super) fn write_fake_two_factor_config(
     let download_dir = dir.join("photos");
     std::fs::create_dir_all(&download_dir).unwrap();
     // An explicit empty file bypasses the global OS credential store.
-    // Release ignores the fake hook and must fail before Apple authentication.
     let password_file = dir.join("empty-password");
     std::fs::write(&password_file, "").unwrap();
     let config_path = dir.join("config.toml");
@@ -815,15 +808,6 @@ pub(super) fn write_fake_two_factor_config(
     )
     .unwrap();
     config_path
-}
-
-/// Build a `kei sync` invocation pre-populated with username, fresh tempdir
-/// config/data directories, and `--only-print-filenames` so the
-/// run exits before auth. Returns the live `Command` so callers can append
-/// flag-specific args. Tempdirs are leaked into the binary (which never
-/// touches them, as these tests bail in `Config::build`).
-pub(super) fn sync_cmd_for_validation() -> assert_cmd::Command {
-    sync_cmd_for_config_body("")
 }
 
 pub(super) fn sync_cmd_for_config_body(body: &str) -> assert_cmd::Command {

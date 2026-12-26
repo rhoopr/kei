@@ -2,8 +2,7 @@
 
 use crate::download::filter::MetadataPayload;
 pub(crate) use crate::download::metadata::CaptureTimestampRepair;
-use crate::state::types::embedded_absence;
-use chrono::{DateTime, FixedOffset};
+use crate::photo_metadata::embedded_absence;
 
 /// Which fields one output writes. The same type as the config's lists.
 pub(crate) use crate::config::MetadataFields as MetadataFlags;
@@ -73,8 +72,10 @@ pub(super) fn gps_from_payload(
 }
 
 pub(super) fn offset_time_original(payload: &MetadataPayload) -> Option<String> {
-    let offset = payload.timezone_offset.and_then(FixedOffset::east_opt)?;
-    let seconds = offset.local_minus_utc();
+    let seconds = payload
+        .timezone_offset
+        .and_then(crate::dates::capture_offset)?
+        .seconds();
     if seconds % 60 != 0 {
         return None;
     }
@@ -97,7 +98,7 @@ pub(super) fn offset_time_original(payload: &MetadataPayload) -> Option<String> 
 fn plan_metadata_write(
     flags: MetadataFlags,
     payload: &MetadataPayload,
-    created_local: Option<&DateTime<FixedOffset>>,
+    created_local: Option<&crate::dates::LocalTime>,
     probe: &crate::download::metadata::ExifProbe,
 ) -> crate::download::metadata::MetadataWrite {
     plan_metadata_write_with_repair(
@@ -112,7 +113,7 @@ fn plan_metadata_write(
 pub(super) fn plan_metadata_write_with_repair(
     flags: MetadataFlags,
     payload: &MetadataPayload,
-    created_local: Option<&DateTime<FixedOffset>>,
+    created_local: Option<&crate::dates::LocalTime>,
     capture_timestamp_repair: CaptureTimestampRepair,
     probe: &crate::download::metadata::ExifProbe,
 ) -> crate::download::metadata::MetadataWrite {
@@ -189,15 +190,16 @@ pub(super) fn plan_metadata_write_with_repair(
         && let Some(created_local) = created_local
     {
         let offset_time_original = offset_time_original(payload);
-        // #1352: a repaired HEIC capture time is read back with little_exif,
-        // so EXIF little_exif rejects is never repaired. Its capture time
+        // #1352: EXIF little_exif rejects is repaired only when kei's own
+        // reader finds what the repair replaces. Otherwise its capture time
         // stays and the other fields are still written. EXIF kei's own reader
         // cannot read still plans the repair, which then fails and stays due.
         let repair = matches!(
             capture_timestamp_repair,
             CaptureTimestampRepair::ReplaceWithCaptureLocal
-        ) && probe.heif_exif_rejected_by_little_exif().is_none();
-        write.require_native_heif_capture_time = repair && offset_time_original.is_some();
+        ) && offset_time_original.is_some()
+            && probe.capture_repair_possible(created_local);
+        write.require_native_heif_capture_time = repair;
         let replace_existing = repair
             && offset_time_original
                 .as_deref()
@@ -207,8 +209,8 @@ pub(super) fn plan_metadata_write_with_repair(
                             || probe.offset_time_original.as_deref() != Some(expected_offset))
                 });
         if probe.datetime_original.is_none() || replace_existing {
-            write.datetime = Some(created_local.format("%Y:%m:%d %H:%M:%S").to_string());
-            let millis = created_local.timestamp_subsec_millis();
+            write.datetime = Some(created_local.exif_date_time());
+            let millis = created_local.subsec_millis();
             write.datetime_subseconds = (millis != 0).then(|| format!("{millis:03}"));
             write.clear_datetime_offsets = probe.has_any_datetime_offset();
         }

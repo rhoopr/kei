@@ -90,11 +90,10 @@ pub(crate) enum HeifError {
         source: mp4_atom::Error,
     },
 
-    #[error("Could not safely write metadata into this HEIC file: {reason}")]
+    /// A damaged file, or a layout kei does not support. All of them end the
+    /// same way for the user, so `reason` goes to the DEBUG log only.
+    #[error("This HEIC file's metadata is damaged or stored in a way kei does not support")]
     InvalidLayout { reason: &'static str },
-
-    #[error("Could not write metadata into this HEIC file: a value is too large for {field}")]
-    ValueOverflow { field: &'static str },
 
     #[error(transparent)]
     Io(#[from] std::io::Error),
@@ -112,12 +111,9 @@ pub(crate) fn classify_heif_metadata_limit(error: &anyhow::Error) -> bool {
 /// on the bytes, so the caller need not retry the same bytes every cycle.
 #[must_use]
 pub(crate) fn classify_heif_layout_refusal(error: &anyhow::Error) -> bool {
-    error.downcast_ref::<HeifError>().is_some_and(|error| {
-        matches!(
-            error,
-            HeifError::InvalidLayout { .. } | HeifError::ValueOverflow { .. }
-        )
-    })
+    error
+        .downcast_ref::<HeifError>()
+        .is_some_and(|error| matches!(error, HeifError::InvalidLayout { .. }))
 }
 
 #[derive(Debug)]
@@ -128,21 +124,25 @@ pub(crate) struct ExifCaptureTime {
 }
 
 fn invalid_layout(reason: &'static str) -> HeifError {
+    tracing::debug!(reason, "Refused a HEIC layout");
     HeifError::InvalidLayout { reason }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::HeifError;
 
+    #[tracing_test::traced_test]
     #[test]
-    fn heif_error_io_variant_carries_underlying_io_error() {
-        // Sanity-check the Io variant — the writer streams to any
-        // std::io::Write, and io::Error must convert via From.
-        let io_err = std::io::Error::other("disk full");
-        let err: HeifError = io_err.into();
-        assert!(matches!(err, HeifError::Io(_)));
+    fn a_layout_refusal_logs_its_reason_and_shows_one_sentence() {
+        let error = super::invalid_layout("iloc box is truncated");
+        assert!(logs_contain("DEBUG"));
+        assert!(logs_contain("iloc box is truncated"));
+        assert_eq!(
+            error.to_string(),
+            "This HEIC file's metadata is damaged or stored in a way kei does not support"
+        );
     }
+
     #[test]
     fn classify_heif_metadata_limit_preserves_context_and_rejects_text_matches() {
         let bounded = anyhow::Error::new(super::HeifError::MetadataLimit {

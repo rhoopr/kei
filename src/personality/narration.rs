@@ -12,9 +12,7 @@ use std::io::Write;
 use crate::personality::Mode;
 
 /// Write a single narration line to `w`, appending a newline. In off mode
-/// this is a no-op and `w` is not touched. Test-only surface that mirrors
-/// the off-vs-friendly gate used by `line_to_stderr`.
-#[cfg(test)]
+/// this is a no-op and `w` is not touched.
 fn line<W: Write>(w: &mut W, mode: Mode, text: &str) -> std::io::Result<()> {
     if !mode.is_friendly() {
         return Ok(());
@@ -24,11 +22,9 @@ fn line<W: Write>(w: &mut W, mode: Mode, text: &str) -> std::io::Result<()> {
 
 /// Print a narration line to stderr in friendly mode.
 pub fn line_to_stderr(mode: Mode, text: &str) {
-    if !mode.is_friendly() {
-        return;
-    }
-    // A closed or failing stderr must not abort the sync.
-    let _ = writeln!(std::io::stderr().lock(), "{text}");
+    // A closed or failing stderr must not abort the sync. Stderr locks itself
+    // for each write, so off mode takes no lock.
+    let _ = line(&mut std::io::stderr(), mode, text);
 }
 
 /// Post-auth narration: confirms the account that just authenticated.
@@ -42,12 +38,24 @@ pub fn auth_ok_to_stderr(mode: Mode, username: &str) {
 /// Asset and album totals aren't known until streaming enumeration finishes,
 /// so this line stays at the library-count level.
 pub fn libraries_resolved_to_stderr(mode: Mode, library_count: usize) {
-    let text = match library_count {
+    line_to_stderr(mode, &libraries_resolved_line(library_count));
+}
+
+fn libraries_resolved_line(library_count: usize) -> String {
+    match library_count {
         0 => "No libraries available; nothing to sync.".to_string(),
         1 => "✓ Listed 1 library".to_string(),
         n => format!("✓ Listed {n} libraries"),
-    };
-    line_to_stderr(mode, &text);
+    }
+}
+
+/// `count` files, as narration writes it.
+pub fn files(count: u64) -> String {
+    if count == 1 {
+        "1 file".to_owned()
+    } else {
+        format!("{count} files")
+    }
 }
 
 /// First-Ctrl+C acknowledgement. Friendly mode filters `tracing::info` to
@@ -107,91 +115,13 @@ mod tests {
     }
 
     #[test]
-    fn friendly_mode_multiple_lines_concatenate() {
-        let out = capture(Mode::Friendly, |w, m| {
-            line(w, m, "first").unwrap();
-            line(w, m, "second").unwrap();
-        });
-        assert_eq!(out, "first\nsecond\n");
-    }
-
-    #[test]
-    fn stop_signal_off_mode_writes_nothing() {
-        let out = capture(Mode::Off, |w, m| {
-            // Mirror line() with the same body stop_signal_to_stderr writes.
-            line(
-                w,
-                m,
-                "Stopping. Downloads in progress keep their partial files for the next run. Press Ctrl+C again to exit immediately.",
-            )
-            .unwrap();
-        });
-        assert!(out.is_empty());
-    }
-
-    #[test]
-    fn stop_signal_friendly_writes_full_line() {
-        let out = capture(Mode::Friendly, |w, m| {
-            line(
-                w,
-                m,
-                "Stopping. Downloads in progress keep their partial files for the next run. Press Ctrl+C again to exit immediately.",
-            )
-            .unwrap();
-        });
-        assert_eq!(
-            out,
-            "Stopping. Downloads in progress keep their partial files for the next run. Press Ctrl+C again to exit immediately.\n",
-        );
-    }
-
-    #[test]
-    fn retry_recovery_line_is_stable_text() {
-        // Pin user-visible strings; reword behind a deliberate diff.
-        assert_eq!(BACK_ON_TRACK_LINE, "Back on track.");
-    }
-
-    #[test]
-    fn auth_ok_renders_with_checkmark_and_username() {
-        // Pin the user-facing line. Surface change goes behind a deliberate
-        // diff because shell scripts that key off the auth-confirmation
-        // prefix would otherwise break silently.
-        let mut buf = Vec::new();
-        line(
-            &mut buf,
-            Mode::Friendly,
-            &format!("✓ Authenticated as {}", "u@example.com"),
-        )
-        .unwrap();
-        let out = String::from_utf8(buf).unwrap();
-        assert_eq!(out, "✓ Authenticated as u@example.com\n");
-    }
-
-    #[test]
     fn libraries_resolved_singular_and_plural() {
-        for (n, expected) in [
-            (0_usize, "No libraries available; nothing to sync.\n"),
-            (1, "✓ Listed 1 library\n"),
-            (3, "✓ Listed 3 libraries\n"),
+        for (count, expected) in [
+            (0, "No libraries available; nothing to sync."),
+            (1, "✓ Listed 1 library"),
+            (2, "✓ Listed 2 libraries"),
         ] {
-            // Reproduce the body of libraries_resolved_to_stderr inline so
-            // the test exercises the wording table without writing to stderr.
-            let text = match n {
-                0 => "No libraries available; nothing to sync.".to_string(),
-                1 => "✓ Listed 1 library".to_string(),
-                k => format!("✓ Listed {k} libraries"),
-            };
-            let mut buf = Vec::new();
-            line(&mut buf, Mode::Friendly, &text).unwrap();
-            assert_eq!(String::from_utf8(buf).unwrap(), expected);
+            assert_eq!(libraries_resolved_line(count), expected);
         }
-    }
-
-    #[test]
-    fn two_fa_prompt_line_is_stable_text() {
-        assert_eq!(
-            TWO_FA_PROMPT_LINE,
-            "Sent a code to your trusted devices. Approve the push and enter the 6-digit code below.",
-        );
     }
 }

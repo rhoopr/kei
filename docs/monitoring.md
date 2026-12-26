@@ -48,8 +48,8 @@ After each cycle, kei writes `health.json` to its data directory (`/config/healt
 |---|---|
 | `last_sync_at` | When the last cycle ended. |
 | `last_success_at` | When the last healthy cycle ended. |
-| `consecutive_failures` | Cycles in a row that had a problem. A healthy cycle resets it to 0. |
-| `last_error` | What went wrong in the last cycle, or `null`. |
+| `consecutive_failures` | Cycles in a row that had a problem, counted across restarts. A wait for a two-factor code adds one until signing in works. A healthy cycle resets it to 0. |
+| `last_error` | What went wrong in the last cycle, or how to send the two-factor code kei waits for. `null` when nothing did. |
 
 A cycle has a problem when:
 
@@ -60,19 +60,21 @@ A cycle has a problem when:
 
 Copies still owed, failed downloads in a cycle that saved others, failed metadata writes and [copies that need you](backup-maintenance.md#copies-that-need-you) do not make a cycle unhealthy. A healthy cycle is not the same as a complete backup: check `backup` in the [JSON report](#json-report) or run `kei status` for that. A cycle stopped by a signal leaves health unchanged.
 
+A wait for a two-factor code counts as a problem from the moment kei starts waiting, and `last_error` gives the commands to run. It stops counting once kei is signed in, before the next sync ends.
+
 `/healthz` answers:
 
 | Status | When |
 |---|---|
-| HTTP 200 with `{"status":"no sync cycle completed yet"}` | After kei signs in, before the first cycle ends. |
+| HTTP 200 with `{"status":"no sync cycle completed yet"}` | From when kei starts until its first cycle ends, unless it waits for a two-factor code. |
 | HTTP 200 with the fields above | The last cycle was healthy and the last healthy cycle ended less than twice the watch interval ago. |
-| HTTP 503 with the fields above | The last cycle had a problem, or the last healthy cycle is older than twice the watch interval. |
+| HTTP 503 with the fields above | kei waits for a two-factor code, the last cycle had a problem, or the last healthy cycle is older than twice the watch interval. |
 
-The server starts after kei signs in. While kei waits for a two-factor code at startup, nothing answers on the port, so Docker's health check and Prometheus see kei as down. kei waits up to 10 minutes for the code, then exits; Docker or a service manager then restarts it, and it asks again. A code needed later, during or between cycles, does not stop the server.
+The server starts before kei signs in. While kei waits for a two-factor code, at startup or later, `/healthz` returns 503. kei keeps waiting until a code arrives or it is stopped. Without a terminal, as under Docker or a service manager, a stop ends the wait at once and kei exits with code 0.
 
 ### HTTP server settings
 
-The HTTP server serves `/healthz` and `/metrics`. It starts only in watch mode, after kei signs in, and listens on `0.0.0.0:9090` by default:
+The HTTP server serves `/healthz` and `/metrics`. It starts only in watch mode, before kei signs in, and listens on `0.0.0.0:9090` by default:
 
 ```toml
 [server]
@@ -94,7 +96,7 @@ In watch mode, `/metrics` returns Prometheus (OpenMetrics) text. Counters start 
 
 | Metric | Type | Meaning |
 |---|---|---|
-| `kei_health_consecutive_failures` | Gauge | Same as `consecutive_failures` in `health.json`. |
+| `kei_health_consecutive_failures` | Gauge | Same as `consecutive_failures` in `health.json`. It keeps its value when kei restarts, while `/healthz` starts over. |
 | `kei_health_last_success_timestamp_seconds` | Gauge | Unix time of the last healthy cycle, or 0 before the first one. |
 | `kei_db_assets_total{status="..."}` | Gauge | Copies in the backup record after the last cycle, by status. |
 | `kei_db_assets_size_bytes{status="..."}` | Gauge | Size of those copies in bytes, by status. |
@@ -107,7 +109,6 @@ In watch mode, `/metrics` returns Prometheus (OpenMetrics) text. Counters start 
 | `kei_sync_interrupted_cycles_total` | Counter | Cycles stopped by a signal. |
 | `kei_sync_session_expirations_total` | Counter | Cycles in which iCloud ended the session. kei signs in again and repeats the cycle. |
 | `kei_sync_full_enumeration_reason_total{reason="..."}` | Counter | Cycles that listed a library from the start. `reason` is `no_stored_token` (no saved position, as on the first sync or after `kei reset sync-token`) or `position_rejected` (iCloud refused the saved position). |
-| `kei_db_summary_read_failures_total` | Counter | Times kei could not read its record to update these metrics. |
 
 The `status` label of `kei_db_assets_total` and `kei_db_assets_size_bytes` uses the words `kei status` uses: `saved`, `owed`, `failed`, `locally_modified` and `needs_you`. `needs_you` counts copies kept as they are while iCloud has a newer version; see [copies that need you](backup-maintenance.md#copies-that-need-you). These series appear after the first cycle.
 
@@ -183,9 +184,9 @@ Set a path and kei rewrites the file after each cycle:
 json = "/config/sync_report.json"
 ```
 
-The report is private: it names your download folder and lists failed iCloud photo IDs. On Linux and macOS kei creates it readable by its owner only. Don't attach it to a bug report; use [`kei support-export`](support-export.md) instead.
+The report is private, not something to share as it is. It names your download folder and the albums you selected or excluded, and lists the iCloud IDs of failed photos with their error messages. On Linux and macOS kei creates it readable by its owner only (mode 0600). On Windows it gets the folder's default permissions, so keep it in a folder only you can read. For a bug report, use [`kei support-export`](support-export.md) instead, which leaves out names, paths and iCloud IDs.
 
-Top-level fields, schema version `"8"`:
+Top-level fields, schema version `"9"`:
 
 | Field | Meaning |
 |---|---|
@@ -193,16 +194,14 @@ Top-level fields, schema version `"8"`:
 | `kei_version` | The kei version that wrote it. |
 | `timestamp` | When the report was written (RFC 3339, UTC). |
 | `status` | The cycle's outcome: `success`, `partial_failure` or `interrupted`. |
-| `backup`, `backup_reasons` | Whether the backup is `complete` or `incomplete`, and what is left. |
-| `scope`, `scope_reasons` | Whether the selection covers the `whole_library` or is `partial`, and why. |
-| `metadata` | Owed and refused metadata writes, when a metadata output is enabled. |
-| `needs_you` | Copies kept as they are until you act, as `not_written_by_kei` and `read_only`. |
+| `backup`, `backup_reasons` | Whether the backup is `complete` or `incomplete`, and [what is left](#backup-and-backup_reasons). |
+| `scope`, `scope_reasons` | Whether the selection covers the `whole_library` or is `partial`, and [why](#scope-and-scope_reasons). |
+| `metadata` | Metadata writes that are `owed` or `refused`, when a metadata output is enabled. See [metadata writes](#metadata-writes). |
+| `needs_you` | Every [copy kept until you act](backup-maintenance.md#copies-that-need-you), counted as `not_written_by_kei` and `read_only`. |
 | `options` | The settings the cycle used, without passwords or your Apple ID. |
 | `stats` | Counts for the cycle (below). |
 | `failed_assets` | Up to 200 failed copies, each with `id` (the iCloud photo ID), `version_size` (which file of the photo, such as `original` or `adjusted`) and `error_message`. Left out when there are none. |
 | `failed_assets_truncated` | How many failed copies did not fit in `failed_assets`. Left out when 0. |
-
-[Report and notifications](backup-maintenance.md#report-and-notifications) explains `status`, `backup`, `scope`, `metadata` and the two `needs_you` fields in detail.
 
 `stats` holds:
 
@@ -215,9 +214,54 @@ Top-level fields, schema version `"8"`:
 | `exif_failures` | Metadata writes in this cycle that failed, were refused for the file's layout, or are waiting. |
 | `elapsed_secs` | How long the cycle took. |
 | `interrupted` | `true` when a signal stopped the cycle. |
+| `rate_limited` | Times in this cycle iCloud refused kei as busy (HTTP 429 or 503, or an answer to try again later). kei tries each request a few times; see [When iCloud is busy](how-sync-works.md#when-icloud-is-busy). |
 | `full_enumeration_reason` | `no_stored_token` or `position_rejected` when a library was listed from the start. Left out otherwise. |
 
 The `Backup status` line in the sync log carries the same `backup`, reasons and scope.
+
+### `backup` and `backup_reasons`
+
+The backup is `complete` when the cycle ran to the end and nothing below is left. Each reason comes with a count:
+
+| Reason | What it counts |
+|---|---|
+| `owed` | Copies still to be downloaded. |
+| `failed` | Copies whose last download failed. |
+| `needs_you` | Copies kept as they are while iCloud has a newer version, or an edit that would take their plain filename with `edited_as_primary`. |
+| `waiting` | Photos kei cannot place yet, such as one whose original iCloud has not sent, or one whose path is blocked in the download folder. |
+| `skipped_records` | Items iCloud sent that kei could not read, and has not received in a readable form since. |
+| `listing_unfinished` | Libraries whose listing has not finished. |
+| `indexing` | Libraries that wait for iCloud's index, including for merged duplicates and burst frames. |
+| `interrupted` | 1 when a signal stopped the cycle. |
+
+This `needs_you` can be lower than the top-level `needs_you` object. The object also counts kept copies that only wait for a metadata write, or for nothing at all.
+
+### `scope` and `scope_reasons`
+
+`scope` is `partial` when the selection is anything other than every photo of every library kei knows. A complete backup with a partial scope covers only what you selected.
+
+| Reason | Meaning |
+|---|---|
+| `named_albums` | `[filters].albums` names albums, or is `["none"]`. |
+| `album_exclusions` | `[filters].albums` excludes albums. |
+| `unfiled_off` | `[filters].unfiled = false`. |
+| `smart_folders` | Smart folders are selected. |
+| `excludes` | `[filters].exclude` leaves out a kind of media. |
+| `date_range` | `skip_created_before` or `skip_created_after` is set. |
+| `library_not_selected` | The personal library, or a library kei synced before, is not selected. |
+| `unselected_shared_library` | A Shared Library is not selected. `photos` is how many of its photos the personal library links to. |
+
+kei learns of a Shared Library it never synced only from those links, and cannot tell whether another config backs it up.
+
+### Metadata writes
+
+Metadata never makes the backup incomplete.
+
+| A metadata write that | Counts as | Effect |
+|---|---|---|
+| Failed | `owed` | The cycle is `partial_failure`, the script gets `sync_failed`, and a one-time sync exits 5, every cycle until the write succeeds. `/healthz` is not affected. |
+| Was refused for the file's layout | `refused` | None. kei tries again only after the file, its iCloud values, the settings or kei change. |
+| Waits for an earlier rewrite's temporary file | `owed` | None. |
 
 ## Notification scripts
 
@@ -264,9 +308,21 @@ case "$KEI_EVENT" in
 esac
 ```
 
+Test it before you rely on it: this script stays silent until something goes wrong, so a mistake in it does too. Run it yourself with the variables kei would set, and check that the alert arrives:
+
+```sh
+KEI_EVENT=2fa_required KEI_MESSAGE="Test from kei" sh /path/to/notify.sh
+```
+
+In Docker, run it in the container, with your `PUID:PGID`:
+
+```sh
+docker compose exec --user 1000:1000 -e KEI_EVENT=2fa_required -e KEI_MESSAGE="Test from kei" kei sh /config/notify.sh
+```
+
 ## Exit codes
 
-A one-time `kei sync` exits 0 when the cycle ran and is healthy, 5 when some copies or metadata writes failed or a library could not be read, and 3 or 4 when signing in needs you. See [Exit codes](backup-maintenance.md#exit-codes) for the full list. In watch mode and under `kei service run`, kei keeps running after a failed cycle and exits only on a stop request (code 0) or a problem it cannot continue from.
+A one-time `kei sync` exits 0 when the cycle ran and is healthy, 5 when some copies or metadata writes failed or a library could not be read, 3 or 4 when signing in needs you, and 6 when iCloud was busy and kei gave up for now, including a sync whose only failures were iCloud refusing it as busy. See [Exit codes](backup-maintenance.md#exit-codes) for the full list. In watch mode and under `kei service run`, kei keeps running after a failed cycle and exits only on a stop request (code 0) or a problem it cannot continue from.
 
 ## What to watch
 

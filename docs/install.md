@@ -61,7 +61,7 @@ The Linux programs are built for glibc-based distributions such as Debian, Ubunt
 ## Docker image
 
 ```sh
-docker pull ghcr.io/rhoopr/kei:0.30
+docker pull ghcr.io/rhoopr/kei:0.31
 ```
 
 The image is published for `linux/amd64` and `linux/arm64`. There is no 32-bit ARM image. [Docker](docker.md) explains tags, folders, permissions and settings, and [First backup with Docker](docker-first-backup.md) walks through a first backup.
@@ -80,11 +80,11 @@ Build a release tag, not `main`, unless you want unreleased changes:
 ```sh
 git clone https://github.com/rhoopr/kei.git
 cd kei
-git checkout v0.30.0
+git checkout v0.31.0
 cargo build --locked --release
 ```
 
-Replace `v0.30.0` with the release you want. The program is `target/release/kei` (`kei.exe` on Windows). To copy it to Cargo's bin folder (`~/.cargo/bin`) instead, run `cargo install --locked --path .`.
+Replace `v0.31.0` with the release you want. The program is `target/release/kei` (`kei.exe` on Windows). To copy it to Cargo's bin folder (`~/.cargo/bin`) instead, run `cargo install --locked --path .`.
 
 Don't add `--all-features`. It turns on test-only code that must never be in a build you use. Release archives and the Docker image use the default features.
 
@@ -120,7 +120,7 @@ kei --version
 kei --help
 ```
 
-`kei --version` prints the version, such as `kei 0.30.0`. For Docker, run `docker run --rm ghcr.io/rhoopr/kei:0.30 --version`, using the tag you pulled.
+`kei --version` prints the version, such as `kei 0.31.0`. For Docker, run `docker run --rm ghcr.io/rhoopr/kei:0.31 --version`, using the tag you pulled.
 
 ## Next steps
 

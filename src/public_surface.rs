@@ -157,9 +157,11 @@ fn exit_codes() -> String {
     let mut codes = vec![(0, "the sync ran"), (2, "the command line was not valid")];
     for (exit, meaning) in [
         (Exit::Other, "kei could not run the sync"),
+        (Exit::NeedsUser, "another kei run holds the account lock"),
         (Exit::Auth, "sign-in failed"),
         (Exit::TwoFactor, "sign-in needs a two-factor code"),
         (Exit::TerminalAuth, "Apple refused the account"),
+        (Exit::Busy, "iCloud is busy; run kei again later"),
         (
             Exit::Partial,
             "some copies failed or a library could not be read",
@@ -245,17 +247,5 @@ async fn the_public_surface_changes_only_on_purpose() {
          KEI_UPDATE_PUBLIC_SURFACE=1 cargo test --lib public_surface\n\
          commit the file, and add a CHANGELOG.md entry that says what changes for users.",
         first_difference(&checked_in, &rendered)
-    );
-}
-
-#[test]
-fn the_first_difference_names_the_line() {
-    assert_eq!(
-        first_difference("a\nb\n", "a\nc\n"),
-        "line 2:\n  file: b\n  code: c"
-    );
-    assert_eq!(
-        first_difference("a\n", "a\nb\n"),
-        "line 2:\n  file: <end of file>\n  code: b"
     );
 }

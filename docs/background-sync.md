@@ -19,7 +19,7 @@ Finish a first sync in a terminal before you set up background sync: run `kei co
 | Config, saved login and state | Reads them from the paths below | Runs kei as the user who owns them |
 | Upgrades | | Replace the binary or image, then restart the service |
 
-kei locks each account's session while it runs, so two kei processes never sync the same account at once. A background service lets go of the lock while it waits between cycles, so a `kei sync` you start then usually runs, and the service stops with exit code 3 when it wakes and finds the lock taken. `kei login` and `kei list` wait about 15 seconds for the lock; other commands stop at once. Run one background service per account, and stop it before running `kei sync` or other commands that change state against the same data.
+kei locks each account's session while it runs, so two kei processes never sync the same account at once. A background service lets go of the lock while it waits between cycles, so a `kei sync` you start then usually runs, and the service stops with exit code 1 when it wakes and finds the lock taken. `kei login` and `kei list` wait about 15 seconds for the lock; other commands stop at once. Run one background service per account, and stop it before running `kei sync` or other commands that change state against the same data.
 
 ## Paths and credentials
 
@@ -179,8 +179,6 @@ Start-ScheduledTask -TaskName "kei"
 ```
 
 `-ExecutionTimeLimit ([TimeSpan]::Zero)` matters: by default Task Scheduler stops a task after 72 hours. `-MultipleInstances IgnoreNew` is "If the task is already running: Do not start a new instance", so the 5-minute trigger never starts a second kei. Open the task's Triggers tab and check that the repeating trigger says "Repeat task every 5 minutes" with a duration of "Indefinitely"; set it there if your Windows version shows an end. Task Scheduler's own restart-on-failure settings are not used here: they are reported to apply only when a task fails to launch, not when the program exits with an error. If kei crashes, the next 5-minute trigger, your next logon, or `Start-ScheduledTask -TaskName kei` brings it back.
-
-kei's Windows CI runs these commands as written, in Windows PowerShell and PowerShell 7, with a stand-in program and task name and a first start a day ahead. It registers the task as the CI user, reads it back, and checks the two triggers, the 5-minute repetition with no end, "Do not start a new instance", the time limit, the battery settings and the `service run --config` arguments; then it removes the task without starting it. The script is [`scripts/ci/check-task-scheduler.ps1`](../scripts/ci/check-task-scheduler.ps1).
 
 To start kei at boot, before anyone logs on, use `New-ScheduledTaskTrigger -AtStartup` in place of the logon trigger, keep the 5-minute trigger, and add `-User "$env:USERDOMAIN\$env:USERNAME" -Password <your Windows password>` to `Register-ScheduledTask`, so the task runs as you whether or not you are logged on. Task Scheduler stores that password, as the old Windows service did. A task registered without a stored password may not be able to read Credential Manager; use `[auth].password_file` for it.
 

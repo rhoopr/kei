@@ -11,20 +11,20 @@ bytes. The enforced budget for all 17 files is 8 MiB.
 | --- | --- | --- |
 | `media/pattern.jpg` | Valid JPEG response body | `download::file::transfer` 416 recovery tests (`tactical_complete_part_416_recovers_with_full_download` and two others) |
 | `media/pattern.dng` | Valid TIFF-based RAW | `is_embed_writable_path_keeps_tiff_based_raw_files_sidecar_only` |
-| `media/pattern.mov`, `media/pattern.mp4`, `media/apple-live.mov` | Movie layouts for embedded XMP | `download::metadata::xmp_writer` movie tests (`movie_fixtures`, `dated_mp4`, `quicktime_supported_movie_still_embeds_metadata`) |
-| `apple-hdr-gainmap.heic`, `white_1x1.avif` | Independent Apple HDR/tiled and AVIF layouts | `download::heif::xmp_write` (`rewrite_xmp_is_readable_by_an_independent_heif_reader`, `rewrite_xmp_targets_the_primary_packet_in_a_real_apple_hdr_capture`), `download::metadata` HEIF writer and memory tests |
+| `media/pattern.mov`, `media/pattern.mp4`, `media/apple-live.mov` | Movie layouts for embedded XMP | `download::metadata::xmp_writer` movie tests (`movie_fixtures`, `dated_mp4`) |
+| `apple-hdr-gainmap.heic`, `white_1x1.avif` | Independent Apple HDR/tiled and AVIF layouts | `download::heif::xmp_write` (`rewrite_xmp_is_readable_by_an_independent_heif_reader`, `rewrite_xmp_targets_the_primary_packet_in_a_real_apple_hdr_capture`), `download::metadata` HEIF writer tests |
 | `media/apple-live.heic`, `media/apple-live.mov` | Authentic Apple Live Photo pair with matching identifiers | `media_fixtures::bundled_live_photo_pair_retains_matching_synthetic_identifier` |
 | `media/metadata.jpg`, `media/pattern.png`, `media/pattern.heic`, `media/pattern.avif`, `media/icloud-still.heic` | Controlled metadata and extra formats | Integrity checks in `tests/media_fixtures.rs`, and the end-to-end sync below |
 
 `the_media_corpus_is_saved_byte_for_byte_then_stays_quiet` in
-`src/sync_core/tests.rs` runs a full sync cycle over all 13 media files, with
+`src/sync_core/tests/cycle.rs` runs a full sync cycle over all 13 media files, with
 `media/apple-live.mov` served as the Live Photo video of `media/apple-live.heic`.
 It checks each saved file's SHA-256 against the manifest and its row, then
-checks that a repeat run downloads nothing. The four `heif-rewrite/` seeds are
-not part of it.
+checks that a repeat run downloads nothing. The `heif-rewrite/` and
+`jpeg-rewrite/` seeds are not part of it.
 
 `tests/media_fixtures.rs` verifies file sizes, SHA-256 hashes, the corpus budget,
-manifest completeness, packaged licences and recipes, and the shared Live Photo
+manifest completeness, licences and recipes, and the shared Live Photo
 identifier. A deliberate
 same-size mutation proves the integrity check fails on changed bytes.
 Malformed and truncated variants are derived in tests; extra binary copies
@@ -86,7 +86,7 @@ with a fixed date. Technical auxiliary XMP values remain unchanged, as verified 
 images, orientation, and HDR metadata remain. FFmpeg decoded the original and
 sanitized sample to identical pixels. The source hash and checks are in
 `media/icloud-sanitization.json`; original filenames and account metadata are
-not distributed. The pinned sanitizer needs the privately retained original.
+not distributed.
 
 ## Reproduction
 
@@ -100,14 +100,14 @@ ExifTool 13.59.
 
 ```sh
 python3 scripts/fixtures/generate.py /tmp/kei-new-media --exiftool /path/to/exiftool
-python3 scripts/fixtures/sanitize_live_photo.py /path/to/pinned-originals /tmp/kei-new-live-photo --exiftool /path/to/exiftool
-python3 scripts/fixtures/sanitize_icloud_still.py /path/to/contributed-original.heic /tmp/kei-new-icloud --exiftool /path/to/exiftool
 ```
 
-The sanitizer rejects source hashes other than the pinned originals. It
-checks unchanged non-audio packets, silent decoded audio, identical decoded
-still pixels, retained pairing/timed metadata, and removal of location tags.
 Review new bytes and encoder changes before updating manifest hashes.
+
+The Live Photo pair and the iCloud still were sanitized once, from originals
+that are not in the repository. The two scripts that did it are in git history:
+[`sanitize_live_photo.py`](https://github.com/rhoopr/kei/blob/1e2184e42bf517c93a1d1906f3cf5b4e89e6c81f/scripts/fixtures/sanitize_live_photo.py)
+and [`sanitize_icloud_still.py`](https://github.com/rhoopr/kei/blob/1e2184e42bf517c93a1d1906f3cf5b4e89e6c81f/scripts/fixtures/sanitize_icloud_still.py).
 
 ### Independent rewrite check
 
@@ -121,21 +121,51 @@ instead, as CI does on Linux:
 KEI_REQUIRE_HEIF_ORACLE=1 cargo test --all-features --lib rewrite_xmp_is_readable_by_an_independent_heif_reader
 ```
 
-## Source packaging
+## Copied fuzz seeds
 
-`just test packaging` checks the release archive and runs
-`scripts/fixtures/check-package.sh`. The latter extracts a real Cargo source
-package and runs the integrity and production-path tests in optimized builds,
-with all features and without default features. Cargo includes fixtures,
-licences, the manifest, and generation recipes in the source package.
-
-Cargo excludes the nested `fuzz/` package. Four existing HEIF owner tests'
-inputs are therefore copied to `heif-rewrite/`, with hashes in the manifest.
-The package check compares these copies with their fuzz seeds before packing.
-These small structural cases complement the independent media; they are not
-valid-camera-media samples. No existing regression test is removed.
+Four HEIF owner tests' inputs are copied from `fuzz/seeds/` to
+`heif-rewrite/`, and one JPEG writer test's input to `jpeg-rewrite/`, with
+hashes in the manifest. These small structural cases complement the
+independent media; they are not valid-camera-media samples.
 
 Media is loaded only by test code. It is not embedded in the production
 executable. The runtime image receives the compiled executable, not this
-corpus. A package check uses committed fixture bytes and never fetches media
-or runs an encoder.
+corpus.
+
+## State database fixtures
+
+`state-schema/` holds a SQLite file for each schema a release of the sync
+state database wrote, and the snapshot of opening it with this build. The
+first such release, v0.30.0-beta.4, wrote schema 4; every release since
+v0.30.0-beta.5 wrote schema 7. No release wrote schemas 1 to 3, 5 or 6. kei
+refuses 1 to 3 and leaves the file as it is.
+`src/sync_core/state/tests/migrations.rs` opens a copy of each, compares the
+result with its `.txt` snapshot, and checks that a second open changes
+nothing. The snapshot holds the schema version, `sqlite_master`, and every
+row of `files`, `imported`, `leftovers` and `kv`. When a file cannot be opened,
+it holds the error instead.
+
+Each file was written by the `State::init` of an earlier commit, with rows in
+the columns that build wrote:
+
+| Fixture | Written by |
+| --- | --- |
+| `v0-stopped-first-open` | A first open that stopped after creating schema 7's catalog tables, before `files` and the version |
+| `v4-beta4` | Schema 4, by v0.30.0-beta.4 |
+| `v7-d12f04e` | Schema 7, by the commit that added it before v0.30.0-beta.5 |
+| `v7-beta4-then-d12f04e` | beta.4's file upgraded by schema 7, as v0.30.0 upgraded most users' files |
+
+Two snapshots need no file: `v0-new` is a new file, and `newer-schema` is
+`v7-d12f04e` marked with the next schema version, which kei refuses.
+
+To build the files again into a new directory:
+
+```sh
+python3 scripts/fixtures/state_schema.py /tmp/kei-new-state-schema
+```
+
+The script copies each commit's `State::init`, schema constants and helpers
+from git into a scratch crate, unchanged apart from the return type, and runs
+them. To change a snapshot on purpose, run
+`KEI_UPDATE_STATE_SNAPSHOTS=1 cargo test --lib schema_snapshot` and review the
+diff.

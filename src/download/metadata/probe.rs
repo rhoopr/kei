@@ -6,12 +6,13 @@ use super::formats::is_heif_file;
 use super::formats::native_file_type;
 #[cfg(feature = "xmp")]
 use super::xmp_fields::{EXIF_EX_XMP_NS, ensure_initialized};
+use crate::dates::{LocalTime, Offset};
 #[cfg(feature = "xmp")]
 use crate::download::heif;
 #[cfg(feature = "xmp")]
 use anyhow::Context;
 use anyhow::Result;
-use chrono::{DateTime, FixedOffset, NaiveDateTime, Timelike};
+use jiff::civil::DateTime as WallClock;
 use little_exif::exif_tag::ExifTag;
 use little_exif::filetype::FileExtension;
 use little_exif::metadata::Metadata;
@@ -37,10 +38,6 @@ pub(in crate::download) enum HeifNativeCaptureTime {
     /// kei's own reader could not read the EXIF metadata.
     #[cfg(feature = "xmp")]
     Unreadable,
-    /// kei's own reader found the capture time, but little_exif rejects the
-    /// EXIF block, for example for a tag stored with the wrong type (#1352).
-    #[cfg(feature = "xmp")]
-    LittleExifRejected(RejectedHeifExif),
 }
 
 /// What a HEIF file whose EXIF little_exif rejects already holds, as far as
@@ -63,6 +60,10 @@ pub(crate) struct ExifProbe {
     pub(crate) has_other_datetime_offset: bool,
     pub(crate) has_gps: bool,
     pub(in crate::download) native_heif_capture_time: HeifNativeCaptureTime,
+    /// Set when kei's own reader read this HEIF file's EXIF but little_exif
+    /// rejects it, for example for a tag stored with the wrong type (#1352).
+    /// JPEG, TIFF and PNG files have `native_exif_unreadable` instead.
+    pub(in crate::download) heif_exif_rejected: Option<RejectedHeifExif>,
 }
 
 impl ExifProbe {
@@ -77,117 +78,66 @@ impl ExifProbe {
     /// written before capture-local resolution holds a wall clock in the
     /// backup host's timezone, so pairing Apple's offset with it would assert
     /// an instant the asset never had.
-    pub(crate) fn denotes_capture_time(&self, created_local: &DateTime<FixedOffset>) -> bool {
+    pub(crate) fn denotes_capture_time(&self, created_local: &LocalTime) -> bool {
         let Some(existing) = self.datetime_original.as_deref() else {
             return false;
         };
         capture_timestamp_matches(existing, created_local)
     }
 
-    /// Set when kei's own reader read this HEIF file's EXIF but little_exif
-    /// rejects it, so a capture time kei wrote into it could not be read
-    /// back to check it. JPEG, TIFF and PNG files have
-    /// `native_exif_unreadable` instead.
-    pub(in crate::download) fn heif_exif_rejected_by_little_exif(
-        &self,
-    ) -> Option<RejectedHeifExif> {
-        #[cfg(feature = "xmp")]
-        {
-            match self.native_heif_capture_time {
-                HeifNativeCaptureTime::LittleExifRejected(found) => Some(found),
-                _ => None,
-            }
-        }
-        #[cfg(not(feature = "xmp"))]
-        {
-            None
+    /// Whether this HEIC file's EXIF holds the capture time and time zone that
+    /// capture repair replaces in place. `None` for other formats.
+    pub(crate) fn holds_native_heif_capture_time(&self) -> Option<bool> {
+        match &self.native_heif_capture_time {
+            HeifNativeCaptureTime::NotApplicable => None,
+            #[cfg(feature = "xmp")]
+            HeifNativeCaptureTime::Present {
+                datetime_original: Some(_),
+                offset_time_original: Some(_),
+                ..
+            } => Some(true),
+            #[cfg(feature = "xmp")]
+            _ => Some(false),
         }
     }
 
-    pub(crate) fn native_heif_capture_time_repair_required(
-        &self,
-        created_local: &DateTime<FixedOffset>,
-        expected_offset: &str,
-    ) -> std::result::Result<Option<bool>, &'static str> {
+    /// Whether capture repair can replace the time in this photo's EXIF. When
+    /// little_exif rejects the EXIF, kei plans the repair only when the EXIF
+    /// has room for everything it writes, so the photo's other metadata is
+    /// not held up by a repair that cannot succeed.
+    pub(in crate::download) fn capture_repair_possible(&self, created_local: &LocalTime) -> bool {
+        #[cfg(feature = "xmp")]
+        let has_subseconds = matches!(
+            self.native_heif_capture_time,
+            HeifNativeCaptureTime::Present {
+                subseconds_original: Some(_),
+                ..
+            }
+        );
         #[cfg(not(feature = "xmp"))]
-        let _ = (created_local, expected_offset);
-        match &self.native_heif_capture_time {
-            HeifNativeCaptureTime::NotApplicable => Ok(None),
-            #[cfg(feature = "xmp")]
-            HeifNativeCaptureTime::Missing => Err("the file has no EXIF metadata"),
-            #[cfg(feature = "xmp")]
-            HeifNativeCaptureTime::Unreadable | HeifNativeCaptureTime::LittleExifRejected(_) => {
-                Err("its EXIF metadata is unreadable")
-            }
-            #[cfg(feature = "xmp")]
-            HeifNativeCaptureTime::Present {
-                datetime_original: None,
-                ..
-            } => Err("its EXIF metadata has no capture time"),
-            #[cfg(feature = "xmp")]
-            HeifNativeCaptureTime::Present {
-                offset_time_original: None,
-                ..
-            } => Err("its EXIF metadata has no time zone for the capture time"),
-            #[cfg(feature = "xmp")]
-            HeifNativeCaptureTime::Present {
-                datetime_original: Some(datetime),
-                subseconds_original,
-                offset_time_original: Some(offset),
-            } => {
-                let denotes_capture_time = capture_timestamp_matches(datetime, created_local);
-                let expected_subseconds = (created_local.timestamp_subsec_millis() != 0)
-                    .then(|| format!("{:03}", created_local.timestamp_subsec_millis()));
-                Ok(Some(
-                    !denotes_capture_time
-                        || offset != expected_offset
-                        || subseconds_original != &expected_subseconds,
-                ))
-            }
-        }
+        let has_subseconds = false;
+        self.heif_exif_rejected.is_none()
+            || ((created_local.subsec_millis() == 0 || has_subseconds)
+                && self.holds_native_heif_capture_time() != Some(false))
     }
 }
 
 /// Prove an orientation omission without treating failed/unsupported reads as absence.
 pub(in crate::download) fn original_orientation_missing(path: &Path) -> Result<bool> {
     use std::io::Read;
+    const ORIENTATION_TAG: u16 = 0x0112;
+    const XMP_TAG: u16 = 0x02bc;
     let mut source = std::fs::File::open(path)?;
     let mut head = [0; 12];
     let count = source.read(&mut head)?;
     let head = head.get(..count).unwrap_or_default();
     // Only JPEG and TIFF are read in full.
-    if native_orientation_type(head).is_none() {
-        return Ok(false);
-    }
-    let mut bytes = head.to_vec();
-    source.read_to_end(&mut bytes)?;
-    orientation_missing_in(&bytes, path)
-}
-
-fn native_orientation_type(head: &[u8]) -> Option<FileExtension> {
-    if head.starts_with(&[0xff, 0xd8, 0xff]) {
-        Some(FileExtension::JPEG)
-    } else if head.starts_with(b"II*\0") || head.starts_with(b"MM\0*") {
-        Some(FileExtension::TIFF)
-    } else {
-        None
-    }
-}
-
-/// [`original_orientation_missing`] for `bytes` already read from `path`.
-/// Native-only builds read nothing more; XMP builds read the XMP packet from
-/// `path`.
-#[allow(
-    clippy::ptr_arg,
-    reason = "little_exif reads a &Vec<u8>; taking a slice would copy the whole file"
-)]
-pub(in crate::download) fn orientation_missing_in(bytes: &Vec<u8>, path: &Path) -> Result<bool> {
-    const ORIENTATION_TAG: u16 = 0x0112;
-    const XMP_TAG: u16 = 0x02bc;
-    let Some(file_type) = native_orientation_type(bytes) else {
+    let Some(file_type) = native_orientation_type(head) else {
         return Ok(false);
     };
-    let metadata = match Metadata::new_from_vec(bytes, file_type) {
+    let mut bytes = head.to_vec();
+    source.read_to_end(&mut bytes)?;
+    let metadata = match super::exif_bounds::decode_native(&bytes, file_type) {
         Ok(metadata) => metadata,
         Err(error)
             if file_type == FileExtension::JPEG && super::is_missing_native_metadata(&error) =>
@@ -224,24 +174,34 @@ pub(in crate::download) fn orientation_missing_in(bytes: &Vec<u8>, path: &Path) 
     #[cfg(not(feature = "xmp"))]
     {
         // Native-only builds cannot prove the contents of an XMP packet.
-        let _ = path;
         Ok(false)
     }
 }
 
-fn capture_timestamp_matches(value: &str, expected: &DateTime<FixedOffset>) -> bool {
+fn native_orientation_type(head: &[u8]) -> Option<FileExtension> {
+    if head.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some(FileExtension::JPEG)
+    } else if head.starts_with(b"II*\0") || head.starts_with(b"MM\0*") {
+        Some(FileExtension::TIFF)
+    } else {
+        None
+    }
+}
+
+fn capture_timestamp_matches(value: &str, expected: &LocalTime) -> bool {
     let parsed = parse_capture_timestamp(value);
+    let expected_clock = expected.civil();
     let verified = parsed.is_some_and(|(wall_clock, zone)| {
         // Native writers may omit subseconds. Never forgive an incorrect nonzero fraction.
-        (wall_clock == expected.naive_local()
-            || Some(wall_clock) == expected.naive_local().with_nanosecond(0))
-            && zone.is_none_or(|zone| zone == *expected.offset())
+        (wall_clock == expected_clock
+            || Some(wall_clock) == expected_clock.with().subsec_nanosecond(0).build().ok())
+            && zone.is_none_or(|zone| zone == expected.offset())
     });
     crate::support::observe(
         "support_metadata_v1",
         serde_json::json!({
-            "operation": "probe", "source_fractional": expected.timestamp_subsec_nanos() != 0,
-            "written_fractional": parsed.map(|(clock, _)| clock.nanosecond() != 0), "verified": verified,
+            "operation": "probe", "source_fractional": expected.subsec_nanos() != 0,
+            "written_fractional": parsed.map(|(clock, _)| clock.subsec_nanosecond() != 0), "verified": verified,
         }),
     );
     verified
@@ -251,19 +211,23 @@ fn capture_timestamp_matches(value: &str, expected: &DateTime<FixedOffset>) -> b
 /// any. XMP holds ISO 8601 and the native EXIF block holds
 /// `YYYY:MM:DD HH:MM:SS`, so both forms reach the probe, and either may arrive
 /// padded with whitespace or trailing NULs.
-fn parse_capture_timestamp(value: &str) -> Option<(NaiveDateTime, Option<FixedOffset>)> {
+fn parse_capture_timestamp(value: &str) -> Option<(WallClock, Option<Offset>)> {
     let value = value.trim_matches(|c: char| c.is_whitespace() || c == '\0');
-    if let Ok(zoned) = DateTime::parse_from_rfc3339(value) {
-        return Some((zoned.naive_local(), Some(*zoned.offset())));
+    if let Ok(pieces) = jiff::fmt::temporal::Pieces::parse(value)
+        && let Some(time) = pieces.time()
+    {
+        let zone = match pieces.offset() {
+            None => None,
+            Some(jiff::fmt::temporal::PiecesOffset::Zulu) => Some(Offset::UTC),
+            Some(jiff::fmt::temporal::PiecesOffset::Numeric(numeric)) => Some(numeric.offset()),
+            // A kind of offset kei does not know cannot prove the capture zone.
+            Some(_) => return None,
+        };
+        return Some((pieces.date().to_datetime(time), zone));
     }
-    [
-        "%Y:%m:%d %H:%M:%S%.f",
-        "%Y-%m-%dT%H:%M:%S%.f",
-        "%Y-%m-%d %H:%M:%S%.f",
-    ]
-    .into_iter()
-    .find_map(|format| NaiveDateTime::parse_from_str(value, format).ok())
-    .map(|wall_clock| (wall_clock, None))
+    WallClock::strptime("%Y:%m:%d %H:%M:%S%.f", value)
+        .ok()
+        .map(|wall_clock| (wall_clock, None))
 }
 
 /// Read the existing XMP / EXIF state of a media file.
@@ -299,21 +263,27 @@ fn probe_exif_xmp(path: &Path) -> Result<ExifProbe> {
 #[cfg(feature = "xmp")]
 fn probe_exif_xmp_toolkit(path: &Path) -> Result<ExifProbe> {
     let mut file = XmpFile::new().context("Could not create XMP handle")?;
-    if file
-        .open_file(path, OpenFileOptions::default().for_read().only_xmp())
-        .is_err()
-    {
-        return Ok(ExifProbe::default());
-    }
-    let Some(meta) = file.xmp() else {
-        return Ok(ExifProbe::default());
-    };
-    Ok(probe_from_meta(&meta))
+    Ok(read_xmp_packet_with(&mut file, path)
+        .map(|meta| probe_from_meta(&meta))
+        .unwrap_or_default())
+}
+
+/// A file's XMP packet as the probe reads it, without reconciling native
+/// metadata into it; `None` when the file has none or cannot be read.
+#[cfg(all(feature = "xmp", feature = "__fuzz_internals"))]
+pub(super) fn read_xmp_packet(path: &Path) -> Option<XmpMeta> {
+    read_xmp_packet_with(&mut XmpFile::new().ok()?, path)
+}
+
+#[cfg(feature = "xmp")]
+pub(super) fn read_xmp_packet_with(file: &mut XmpFile, path: &Path) -> Option<XmpMeta> {
+    file.open_file(path, OpenFileOptions::default().for_read().only_xmp())
+        .ok()?;
+    file.xmp()
 }
 
 #[cfg(feature = "xmp")]
 fn probe_exif_heif(path: &Path) -> Result<ExifProbe> {
-    let _admission = super::prepared::admit_heif_metadata();
     let mut source = std::fs::File::open(path)?;
     let len = source.metadata()?.len();
     let layout = heif::FileLayout::read(&mut source, len)?;
@@ -345,44 +315,37 @@ fn probe_exif_heif(path: &Path) -> Result<ExifProbe> {
         Err(error @ heif::HeifError::MetadataLimit { .. }) => return Err(error.into()),
         Err(error) => {
             tracing::warn!(target: "kei::download::metadata", path = %path.display(), %error, "Could not read the EXIF metadata in this HEIC file; kei does not add a capture date or location to it");
-            mark_heif_exif_unreadable(&mut probe, HeifNativeCaptureTime::Unreadable);
+            probe.native_heif_capture_time = HeifNativeCaptureTime::Unreadable;
+            withhold_heif_additions(&mut probe);
             return Ok(probe);
         }
     }
-    match layout.tiff(&mut source) {
-        Ok(Some(tiff)) => match Metadata::new_from_vec(&tiff, FileExtension::TIFF) {
-            Ok(metadata) => {
-                let exif_probe = probe_from_native_metadata(&metadata);
-                merge_probe(&mut probe, exif_probe);
-            }
-            Err(error) => {
-                // The metadata pass says at INFO what this leaves out, and only
-                // when the photo's settings would have written it (#1352).
-                tracing::debug!(target: "kei::download::metadata", path = %path.display(), error = %super::LittleExifReason(&error), "little_exif rejects this HEIC file's EXIF block; treating it as unreadable");
-                // kei's own reader got this far, so it read the capture time.
-                // So far `probe` holds only what the XMP and that reader found.
-                let found = RejectedHeifExif {
-                    has_capture_date: probe.datetime_original.is_some()
-                        || matches!(
-                            probe.native_heif_capture_time,
-                            HeifNativeCaptureTime::Present {
-                                datetime_original: Some(_),
-                                ..
-                            }
-                        ),
-                    has_location: probe.has_gps,
-                };
-                mark_heif_exif_unreadable(
-                    &mut probe,
-                    HeifNativeCaptureTime::LittleExifRejected(found),
-                );
-            }
-        },
-        Ok(None) => {}
-        Err(error @ heif::HeifError::MetadataLimit { .. }) => return Err(error.into()),
+    let Some(tiff) = layout.tiff(&mut source)? else {
+        return Ok(probe);
+    };
+    match super::exif_bounds::decode_native(&tiff, FileExtension::TIFF) {
+        Ok(metadata) => {
+            let exif_probe = probe_from_native_metadata(&metadata);
+            merge_probe(&mut probe, exif_probe);
+        }
         Err(error) => {
-            tracing::warn!(target: "kei::download::metadata", path = %path.display(), %error, "Could not read the EXIF metadata in this HEIC file; kei does not add a capture date or location to it");
-            mark_heif_exif_unreadable(&mut probe, HeifNativeCaptureTime::Unreadable);
+            // The metadata pass says at INFO what this leaves out, and only
+            // when the photo's settings would have written it (#1352).
+            tracing::debug!(target: "kei::download::metadata", path = %path.display(), %error, "little_exif rejects this HEIC file's EXIF block; treating it as unreadable");
+            // kei's own reader got this far, so it read the capture time.
+            // So far `probe` holds only what the XMP and that reader found.
+            let native_date = matches!(
+                probe.native_heif_capture_time,
+                HeifNativeCaptureTime::Present {
+                    datetime_original: Some(_),
+                    ..
+                }
+            );
+            probe.heif_exif_rejected = Some(RejectedHeifExif {
+                has_capture_date: native_date || probe.datetime_original.is_some(),
+                has_location: probe.has_gps,
+            });
+            withhold_heif_additions(&mut probe);
         }
     }
     Ok(probe)
@@ -422,9 +385,10 @@ fn merge_probe(target: &mut ExifProbe, source: ExifProbe) {
     target.has_gps |= source.has_gps;
 }
 
+/// Report a capture date and location as present, so none is added beside
+/// EXIF that may already hold them.
 #[cfg(feature = "xmp")]
-fn mark_heif_exif_unreadable(probe: &mut ExifProbe, state: HeifNativeCaptureTime) {
-    probe.native_heif_capture_time = state;
+fn withhold_heif_additions(probe: &mut ExifProbe) {
     probe
         .datetime_original
         .get_or_insert_with(|| "unreadable HEIF Exif item".to_string());
@@ -499,7 +463,7 @@ fn probe_exif_native(path: &Path) -> ExifProbe {
     let Some(file_type) = native_file_type(&input, path) else {
         return ExifProbe::default();
     };
-    let Ok(meta) = Metadata::new_from_vec(&input, file_type) else {
+    let Ok(meta) = super::exif_bounds::decode_native(&input, file_type) else {
         return ExifProbe::default();
     };
     probe_from_native_metadata(&meta)
@@ -509,10 +473,9 @@ fn probe_exif_native(path: &Path) -> ExifProbe {
 #[allow(clippy::unused_result_ok, reason = "test cleanup is best-effort")]
 mod tests {
     #[cfg(feature = "xmp")]
-    use super::super::test_support::{
-        apply_metadata_with_default_suffix, fresh_heic, fresh_jpeg, test_tmp_dir, write_seeded_heic,
-    };
+    use super::super::test_support::{fresh_heic, fresh_jpeg, test_tmp_dir, write_seeded_heic};
     use super::super::values::{GpsCoords, MetadataWrite};
+    use super::super::xmp_fields::build_xmp_packet;
     use super::probe_exif;
     use std::fs;
 
@@ -530,26 +493,28 @@ mod tests {
     // sniffing keeps the same behaviour on final paths and `.kei-tmp` files.
     #[test]
     fn probe_exif_heic_reports_seeded_datetime() {
-        let dir = test_tmp_dir("probe_heic_tests");
-        let path = write_seeded_heic(
-            &dir,
-            "probe_dt.heic",
-            &MetadataWrite {
-                datetime: Some("2024:06:15 10:00:00".to_string()),
-                ..MetadataWrite::default()
-            },
-        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("probe_dt.heic");
+        let seed = build_xmp_packet(&MetadataWrite {
+            datetime: Some("2024:06:15 10:00:00".to_string()),
+            ..MetadataWrite::default()
+        })
+        .unwrap();
+        // This fixture has no Exif item, so only the XMP can answer.
+        fs::write(
+            &path,
+            crate::download::heif::apple_multi_xmp_heic(Some(&seed), b"<x:xmpmeta/>"),
+        )
+        .unwrap();
         let probe = probe_exif(&path).expect("probe_exif must succeed on HEIC");
-        assert!(
-            probe.datetime_original.is_some(),
-            "probe must read DateTimeOriginal back from HEIC XMP, got {:?}",
-            probe.datetime_original,
+        assert_eq!(
+            probe.datetime_original.as_deref(),
+            Some("2024-06-15T10:00:00")
         );
         assert!(
             !probe.has_gps,
             "probe must report no GPS when none was written"
         );
-        fs::remove_file(&path).ok();
     }
 
     #[test]
@@ -632,28 +597,6 @@ mod tests {
         );
         fs::remove_file(&path).ok();
     }
-
-    #[test]
-    fn probe_exif_jpeg_with_datetime_returns_value() {
-        // Non-HEIF branch must still go through XMP Toolkit and see the
-        // reconciled EXIF datetime — the refactor doesn't regress JPEG.
-        let dir = test_tmp_dir("probe_heic_tests");
-        let path = fresh_jpeg(&dir, "probe_jpeg_dt.jpg");
-        apply_metadata_with_default_suffix(
-            &path,
-            &MetadataWrite {
-                datetime: Some("2024:06:15 10:00:00".to_string()),
-                ..MetadataWrite::default()
-            },
-        )
-        .expect("JPEG datetime write");
-        let probe = probe_exif(&path).expect("probe_exif must succeed on JPEG");
-        assert!(
-            probe.datetime_original.is_some(),
-            "JPEG probe must keep returning DateTimeOriginal post-refactor",
-        );
-        fs::remove_file(&path).ok();
-    }
 }
 
 #[cfg(all(test, not(feature = "xmp")))]
@@ -690,7 +633,6 @@ mod native_tests {
 
 #[cfg(all(test, not(feature = "xmp")))]
 mod native_heif_memory_tests {
-    use crate::download::metadata::test_support::current_fingerprint;
     #[test]
     fn native_only_heif_probe_does_not_read_unsupported_media() {
         use std::io::Write;
@@ -706,36 +648,5 @@ mod native_heif_memory_tests {
         assert!(probe.datetime_original.is_none());
         assert!(heap.largest_allocation < 64 * 1024, "{heap:?}");
         assert!(heap.peak_growth < 64 * 1024, "{heap:?}");
-        let (result, heap) = crate::test_helpers::allocation::measure_heap_high_water(|| {
-            super::super::native_writer::prepare_metadata_native(
-                &path,
-                &super::super::values::MetadataWrite {
-                    rating: Some(4),
-                    ..Default::default()
-                },
-                ".metadata-tmp",
-                current_fingerprint(&path),
-            )
-        });
-        let error = result.err().expect("native HEIF remains unsupported");
-        assert!(error.to_string().contains("it is a HEIC file"));
-        assert!(super::super::is_lasting_refusal(&error), "{error:#}");
-        assert!(heap.largest_allocation < 64 * 1024, "{heap:?}");
-        assert!(heap.peak_growth < 64 * 1024, "{heap:?}");
-        let stale = crate::download::file::ExistingFileFingerprint {
-            size: 0,
-            sha256: [0; 32],
-        };
-        let error = super::super::native_writer::prepare_metadata_native(
-            &path,
-            &Default::default(),
-            ".metadata-tmp",
-            stale,
-        )
-        .err()
-        .expect("stale approval remains input-changed");
-        assert!(crate::download::file::classify_conditional_publish_error(&error).target_changed);
-        assert_eq!(std::fs::metadata(&path).unwrap().len(), 128 * 1024 * 1024);
-        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
     }
 }

@@ -2,7 +2,8 @@
 //!
 //! Measurements are local to the calling thread, so unrelated parallel tests cannot
 //! add noise. Warm up external libraries and construct inputs before measuring; keep
-//! the operation synchronous and do not move allocations between threads. The peak
+//! the operation synchronous and do not move allocations between threads. Logging is
+//! off while measuring. The peak
 //! is net live Rust heap growth above entry, not RSS or C++ toolkit allocations.
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -94,6 +95,7 @@ impl Drop for MeasurementGuard {
 }
 
 pub(crate) fn measure_heap_high_water<T>(operation: impl FnOnce() -> T) -> (T, HeapHighWater) {
+    let _no_logs = tracing::subscriber::set_default(tracing::subscriber::NoSubscriber::default());
     MEASUREMENT.with(|slot| {
         assert!(!slot.get().active, "allocation measurements cannot nest");
         slot.set(Measurement {
@@ -128,4 +130,18 @@ fn high_water_tracks_real_overlapping_allocations_and_reallocation() {
     });
     assert_eq!(measured.peak_growth, 16_384);
     assert_eq!(measured.largest_allocation, 8192);
+}
+
+/// Tests share one log buffer, and whichever line fills it pays for its
+/// growth, so a log line must not count as the operation's memory.
+#[test]
+fn log_lines_are_not_measured() {
+    let logs = tracing_subscriber::fmt()
+        .with_writer(std::io::sink)
+        .finish();
+    let line = "x".repeat(100_000);
+    let (_, measured) = tracing::subscriber::with_default(logs, || {
+        measure_heap_high_water(|| tracing::info!("{line}"))
+    });
+    assert!(measured.largest_allocation < 4096, "{measured:?}");
 }

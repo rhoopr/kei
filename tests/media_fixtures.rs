@@ -1,4 +1,4 @@
-//! Integrity checks run from both the checkout and the extracted source package.
+//! Integrity checks of the bundled media fixtures.
 
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
@@ -111,14 +111,11 @@ fn bundled_fixture_manifest_hashes_and_budget() -> Result<()> {
         "tests/data/README.md",
         "tests/data/media/encoders.json",
         "tests/data/media/sanitization.json",
-        "scripts/fixtures/sanitize_live_photo.py",
-        "scripts/fixtures/sanitize_icloud_still.py",
         "tests/data/media/icloud-sanitization.json",
-        "scripts/fixtures/check-package.sh",
     ] {
         ensure!(
             !std::fs::read(root.join(path))?.is_empty(),
-            "{path}: missing package evidence"
+            "{path}: missing fixture record"
         );
     }
     let tracked: BTreeSet<_> = manifest.files.iter().map(|f| f.path.as_str()).collect();
