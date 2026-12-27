@@ -239,7 +239,7 @@ fn write_manifest(
     format: cli::ManifestFormat,
     out: impl Write,
 ) -> anyhow::Result<()> {
-    let deletions = Deletions::new(catalog.deletions()?);
+    let deletions = catalog.deletions()?;
     let names = AlbumNames::new(catalog.album_titles()?);
     match format {
         cli::ManifestFormat::Json => write_rows(

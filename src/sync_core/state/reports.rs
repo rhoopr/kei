@@ -18,8 +18,8 @@ pub(crate) struct Catalog<'c> {
 impl Catalog<'_> {
     /// Photos deleted in iCloud, or purged since, with when iCloud says
     /// each was deleted, if it says. Shared Library stand-ins are left out.
-    pub(crate) fn deletions(&self) -> anyhow::Result<Vec<Deletion>> {
-        deletions(self.conn)
+    pub(crate) fn deletions(&self) -> anyhow::Result<Deletions> {
+        Ok(Deletions::new(deletions(self.conn)?))
     }
 
     /// Every file row, ordered by path, handed to `visit` one at a time. An
@@ -36,6 +36,16 @@ impl Catalog<'_> {
         let mut out = Vec::new();
         each_file(self.conn, |file| {
             out.push(file);
+            Ok(())
+        })?;
+        Ok(out)
+    }
+
+    /// Every carried-over copy no row has taken over, ordered by path.
+    pub(crate) fn listed_imported(&self) -> anyhow::Result<Vec<ImportedCopy>> {
+        let mut out = Vec::new();
+        self.each_imported(|copy| {
+            out.push(copy);
             Ok(())
         })?;
         Ok(out)
@@ -240,7 +250,7 @@ pub(crate) struct Deletions {
 }
 
 impl Deletions {
-    pub(crate) fn new(deletions: Vec<Deletion>) -> Self {
+    fn new(deletions: Vec<Deletion>) -> Self {
         let mut out = Self::default();
         for deletion in deletions {
             out.by_identity
@@ -451,7 +461,7 @@ impl State {
         .await
     }
 
-    /// As [`Catalog::deletions`].
+    /// The rows behind [`Catalog::deletions`].
     #[cfg(test)]
     pub(crate) async fn deletions(&self) -> anyhow::Result<Vec<Deletion>> {
         self.with(|conn| deletions(conn)).await
@@ -478,15 +488,7 @@ impl State {
     /// Copies carried over from the previous engine that no row has taken
     /// over yet.
     pub(crate) async fn list_imported(&self) -> anyhow::Result<Vec<ImportedCopy>> {
-        self.read_catalog(|catalog| {
-            let mut out = Vec::new();
-            catalog.each_imported(|copy| {
-                out.push(copy);
-                Ok(())
-            })?;
-            Ok(out)
-        })
-        .await
+        self.read_catalog(|catalog| catalog.listed_imported()).await
     }
 
     pub(crate) async fn zones(&self) -> anyhow::Result<Vec<ZoneRow>> {

@@ -613,7 +613,10 @@ fn verify_handles_a_deleted_photos_path_shared_with_another_copy() {
     delete_photo(&state, "KEPT.JPG", false);
     rusqlite::Connection::open(&state)
         .unwrap()
-        .execute("UPDATE files SET wanted = 0 WHERE path = 'album.jpg'", [])
+        .execute_batch(
+            "UPDATE files SET wanted = 0 WHERE path = 'album.jpg';
+             UPDATE files SET path_key = lower(path);",
+        )
         .unwrap();
 
     let out = stdout(&mut kei(root, &["verify", "--checksums"]));

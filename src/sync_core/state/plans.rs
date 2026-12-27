@@ -66,6 +66,22 @@ impl State {
         .await
     }
 
+    /// Whether a copy row, or a carried-over copy not yet taken over, holds
+    /// a path whose [`paths::path_key`] is `key` and recorded `sha256` for
+    /// its file.
+    pub(crate) async fn recorded_at_key(&self, key: &str, sha256: &str) -> anyhow::Result<bool> {
+        let (key, sha256) = (key.to_owned(), sha256.to_owned());
+        self.with(move |conn| {
+            Ok(conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM files WHERE path_key = ?1 AND sha256 = ?2)
+                     OR EXISTS (SELECT 1 FROM imported WHERE path_key = ?1 AND sha256 = ?2)",
+                [key, sha256],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+    }
+
     /// Whether another photo's copy with this `size` and a different iCloud
     /// `checksum` has one of the names a collision at `path` gives:
     /// `<stem>-<anything><extension>`. Two photos that left the file at
