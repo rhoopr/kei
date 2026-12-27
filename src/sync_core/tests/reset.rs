@@ -382,6 +382,43 @@ async fn a_reset_keeps_the_copy_of_a_photo_deleted_in_the_shared_library() {
     assert_eq!(snapshot(&h.photos()), before);
 }
 
+/// #1479: with the Recently Deleted folder selected, a deleted photo also has
+/// a copy there that is wanted. iCloud removes the photo for good before the
+/// next sync, so no listing says so: both copies stay on record as they were.
+#[tokio::test]
+async fn a_reset_keeps_the_recently_deleted_folders_copy_of_a_removed_photo() {
+    let h = Harness::new().await;
+    *h.tweak.lock().unwrap() = Some(|config| {
+        config.smart_folders = crate::selection::SmartFolderSelector::Named {
+            included: ["Recently Deleted".to_owned()].into(),
+            excluded: Default::default(),
+        };
+    });
+    let owner = account("reset@example.invalid");
+    saved_photo(&h, &owner).await;
+    h.push(deleted(asset("A1", "M1")));
+    assert!(h.run().await.complete());
+    let copies = row_paths(&h);
+    assert_eq!(copies.len(), 2, "{copies:?}");
+    let before = snapshot(&h.photos());
+
+    no_longer_listed(&h, "PrimarySync", &["A1", "M1"]);
+    assert_eq!(reset_state(&h, &owner).await, (0, 2));
+    for _ in 0..2 {
+        let report = h.run().await;
+        assert!(report.complete(), "{report:?}");
+        assert_eq!(downloads(&report), 0);
+        assert_eq!(
+            report.completeness.done, 1,
+            "only the folder's copy is wanted"
+        );
+        assert_eq!(leftovers_after_cleanup(&h).await, [""; 0]);
+        assert_eq!(row_paths(&h), copies);
+        assert_eq!(deleted_names(&h).await, ["A1"]);
+        assert_eq!(snapshot(&h.photos()), before);
+    }
+}
+
 /// #1479: a deleted photo's copy the user edited stays marked as edited, and
 /// one whose file the user removed is forgotten, as for any other copy.
 #[tokio::test]
