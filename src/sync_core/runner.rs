@@ -118,7 +118,8 @@ pub(crate) async fn run(run: Run<'_>) -> anyhow::Result<()> {
                     files = finished.leftovers,
                     "Some files saved before the upgrade or the state reset were not taken over, \
                      usually because kei now places them in another folder or under another \
-                     name. They stay on disk and kei no longer tracks them. \
+                     name. They stay on disk and kei no longer tracks them. One can be the only \
+                     copy of a photo, so check before you delete any. \
                      `kei status --leftovers` lists them; `kei reset leftovers` dismisses the list."
                 );
             }

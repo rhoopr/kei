@@ -175,10 +175,11 @@ pub struct StatusArgs {
     #[arg(long)]
     pub downloaded: bool,
 
-    /// Show files the previous release saved that the upgrade did not take
-    /// over, and temporary metadata files kei kept after it was stopped
-    /// during a metadata write. They stay on disk and kei no longer tracks
-    /// them.
+    /// Show files kei saved before an upgrade or `kei reset state` that it
+    /// did not take over, and temporary metadata files kei kept after it was
+    /// stopped during a metadata write. They stay on disk and kei no longer
+    /// tracks them. A file can be the only copy of a photo, so check it
+    /// before you delete it.
     #[arg(long)]
     pub leftovers: bool,
 }
@@ -365,10 +366,11 @@ pub enum ResetCommand {
         #[arg(long, short = 'y')]
         yes: bool,
     },
-    /// Dismiss the list of files the upgrade did not take over.
+    /// Dismiss the list of files an upgrade or a reset did not take over.
     ///
-    /// `kei status --leftovers` lists files the previous release saved that
-    /// this release does not track, and temporary metadata files kei kept.
+    /// `kei status --leftovers` lists files kei saved before an upgrade or
+    /// `kei reset state` and no longer tracks, and temporary metadata files
+    /// kei kept.
     /// This forgets that list; the files stay on disk.
     Leftovers,
     /// Delete the saved iCloud session so the next sign-in starts from scratch

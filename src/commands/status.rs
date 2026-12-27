@@ -102,14 +102,14 @@ pub(crate) async fn run_status(
     print_held_copies(&state).await?;
     if !carried_over.is_empty() {
         println!(
-            "  Carried over:     {} (saved by the previous kei release; the next sync takes them over)",
+            "  Carried over:     {} (saved before an upgrade or `kei reset state`; the next sync takes them over)",
             carried_over.len()
         );
     }
     if !leftovers.is_empty() {
         println!(
-            "  Leftovers:        {} (saved by the previous release, not taken over; untracked, \
-             see --leftovers)",
+            "  Leftovers:        {} (saved before an upgrade or `kei reset state`, not taken over; \
+             untracked, see --leftovers)",
             leftovers.len()
         );
     }
@@ -210,8 +210,9 @@ pub(crate) async fn run_status(
     if args.leftovers && !leftovers.is_empty() {
         println!();
         println!(
-            "Leftover files (the previous release saved these; kei no longer tracks them. \
-             `kei reset leftovers` dismisses this list):"
+            "Leftover files (kei saved these before an upgrade or `kei reset state` and no longer \
+             tracks them. One can be the only copy of a photo, so check each file before you \
+             delete it. `kei reset leftovers` dismisses this list):"
         );
         for leftover in leftovers.iter().take(LISTING_CAP) {
             println!("  {} ({} bytes)", leftover.path, leftover.size);

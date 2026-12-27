@@ -130,6 +130,8 @@ A folder with anything left in it on the same filesystem, such as empty year fol
 
 The first sync after an upgrade from an earlier release is checked too, against the copies the upgrade carried over. A new backup with no saved copies is not checked: kei creates its folder.
 
+`kei reset state` checks the folder the same way and changes nothing when it stops. It also stops for a missing or empty folder when the only copies on record are of photos you deleted in iCloud. If you deleted those files on purpose, put any other file in the folder and run the reset again.
+
 If the folder goes away while downloads run, kei creates nothing in its place. The cycle stops, and the copies not saved yet are downloaded later.
 
 A stopped cycle counts against `/healthz` and `health.json`, and the JSON report records it as `partial_failure`. A one-time sync exits with status 1, usually before signing in. Watch mode checks again on the next cycle and continues once the folder is back.
