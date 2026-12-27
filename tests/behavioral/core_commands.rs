@@ -741,7 +741,7 @@ fn status_lists_temporary_metadata_files_kei_kept_apart_from_leftovers() {
 
     let out = stdout(&mut kei(dir.path(), &["status"]));
     assert!(
-        out.contains("  Leftovers:        1 (saved by the previous release"),
+        out.contains("  Leftovers:        1 (saved before an upgrade or `kei reset state`"),
         "{out}"
     );
     assert!(

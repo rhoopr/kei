@@ -12,6 +12,7 @@ use anyhow::Context;
 use rusqlite::{Connection, OptionalExtension};
 
 mod carried_over;
+mod deleted_photos;
 mod metadata;
 mod migrate;
 mod observations;

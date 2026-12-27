@@ -203,22 +203,282 @@ async fn a_reset_keeps_the_copy_of_a_photo_deleted_in_icloud() {
     assert_eq!(only_row(&h, "A1").await, kept);
     let before = snapshot(&h.photos());
 
-    let location = harness_location(&h);
-    let reset = upgrade::reset(&location, &owner, None, reset_lock(&location))
-        .await
-        .unwrap();
-    assert_eq!(reset.carried, 1);
+    assert_eq!(reset_state(&h, &owner).await, (0, 1));
+    assert_eq!(only_row(&h, "A1").await, kept, "kept before any sync");
     let report = h.run().await;
     assert!(report.complete(), "{report:?}");
     assert_eq!(downloads(&report), 0);
     assert_eq!(only_row(&h, "A1").await, kept);
+    assert_eq!(leftovers_after_cleanup(&h).await, [""; 0]);
+    assert_eq!(snapshot(&h.photos()), before);
+
+    // Recovered from Recently Deleted: the photo takes its copy back.
+    h.push(asset("A1", "M1"));
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(downloads(&report), 0);
+    let (path, _, file_state, wanted) = only_row(&h, "A1").await;
+    assert_eq!(path, "2023/IMG_0001.JPG");
+    assert_eq!((file_state, wanted), (state::FileState::Done, true));
+    assert_eq!(snapshot(&h.photos()), before);
+}
+
+/// iCloud removes `names` for good and no longer lists them, not even as
+/// removed: a listing from the start says nothing about them.
+fn no_longer_listed(h: &Harness, zone: &str, names: &[&str]) {
+    let mut world = h.world.0.lock().unwrap();
+    let log = if zone == "PrimarySync" {
+        &mut world.log
+    } else {
+        world.other_logs.get_mut(zone).unwrap()
+    };
+    log.retain(|record| !names.contains(&record["recordName"].as_str().unwrap()));
+}
+
+/// Reset the state, naming how many copies wait for the next sync and how
+/// many of deleted photos stay on record.
+async fn reset_state(h: &Harness, owner: &AccountOwner) -> (u64, u64) {
+    let location = harness_location(h);
+    let reset = upgrade::reset(&location, owner, None, reset_lock(&location))
+        .await
+        .unwrap();
+    (reset.carried, reset.deleted)
+}
+
+/// Finish the reset as the runner does after a full listing, and list the
+/// leftovers.
+async fn leftovers_after_cleanup(h: &Harness) -> Vec<String> {
     let state = h.state().await;
-    let finished = upgrade::finish(&state, &h.photos(), &h.zone_names())
+    upgrade::finish(&state, &h.photos(), &h.zone_names())
+        .await
+        .unwrap();
+    upgrade::leftovers_on_disk(&state, Some(&h.photos()))
         .await
         .unwrap()
-        .unwrap();
-    assert_eq!(finished.leftovers, 0);
+        .into_iter()
+        .map(|leftover| leftover.path)
+        .collect()
+}
+
+/// #1479: the copy of a photo iCloud removed for good can be the last one.
+/// It stays on record as a deleted photo's through any number of resets,
+/// while the old copy of a photo that left an album becomes a leftover.
+#[tokio::test]
+async fn a_reset_keeps_the_copy_of_a_photo_icloud_removed_for_good() {
+    let h = Harness::new().await;
+    let owner = account("reset@example.invalid");
+    bind_harness(&h, &owner).await;
+    h.push(album("AL", "Trip"));
+    for index in [1, 2] {
+        let name = format!("IMG_000{index}.JPG");
+        let record = h.master(&format!("M{index}"), &name, &jpeg(&name)).await;
+        h.push(record);
+        h.push(asset(&format!("A{index}"), &format!("M{index}")));
+        h.push(member(&format!("A{index}"), "AL"));
+    }
+    assert!(h.run().await.complete());
+    // A1 is deleted, then removed for good. A2 leaves the album.
+    h.push(deleted(asset("A1", "M1")));
+    assert!(h.run().await.complete());
+    h.push(json!({"recordName": "A1", "deleted": true}));
+    h.push(json!({"recordName": "M1", "deleted": true}));
+    h.push(deleted(member("A2", "AL")));
+    assert!(h.run().await.complete());
+    assert_eq!(
+        sorted_files(&h.photos()),
+        [
+            "2023/IMG_0002.JPG",
+            "Trip/IMG_0001.JPG",
+            "Trip/IMG_0002.JPG"
+        ]
+    );
+    let kept = only_row(&h, "A1").await;
+    assert_eq!(
+        kept,
+        (
+            "Trip/IMG_0001.JPG".into(),
+            "AL".into(),
+            state::FileState::Done,
+            false
+        )
+    );
+    let recorded = row_at(&h, "Trip/IMG_0001.JPG").await;
+    let before = snapshot(&h.photos());
+
+    no_longer_listed(&h, "PrimarySync", &["A1", "M1"]);
+    assert_eq!(reset_state(&h, &owner).await, (2, 1));
+    // A second reset before any sync loses nothing either.
+    assert_eq!(reset_state(&h, &owner).await, (2, 1));
+    for round in 0..2 {
+        let report = h.run().await;
+        assert!(report.complete(), "{report:?}");
+        assert_eq!(downloads(&report), 0);
+        assert_eq!(leftovers_after_cleanup(&h).await, ["Trip/IMG_0002.JPG"]);
+        assert_eq!(only_row(&h, "A1").await, kept);
+        let row = row_at(&h, "Trip/IMG_0001.JPG").await;
+        assert_eq!(
+            (row.sha256, row.size),
+            (recorded.sha256.clone(), recorded.size)
+        );
+        assert_eq!(deleted_names(&h).await, ["A1"]);
+        assert_eq!(snapshot(&h.photos()), before);
+        let quiet = h.run().await;
+        assert_eq!(downloads(&quiet), 0);
+        assert_eq!(quiet.completeness.done, 1);
+        if round == 0 {
+            assert_eq!(reset_state(&h, &owner).await, (1, 1));
+        }
+    }
+}
+
+/// #1479: a photo moved to the Shared Library and deleted there. Its
+/// personal copy stays a deleted photo's, also when the shared photo's own
+/// copy is gone and only the linked record says so.
+#[tokio::test]
+async fn a_reset_keeps_the_copy_of_a_photo_deleted_in_the_shared_library() {
+    let h = Harness::new().await;
+    let owner = account("reset@example.invalid");
+    saved_photo(&h, &owner).await;
+    h.zones.lock().unwrap().push(SHARED.into());
+    let record = h.master("MS1", "IMG_S1.JPG", &jpeg("shared")).await;
+    h.push_to(SHARED, record);
+    h.push_to(SHARED, asset("S1", "MS1"));
+    h.push(super::selection::stand_in("A1", "S1"));
+    assert!(h.run().await.complete());
+    h.push_to(SHARED, json!({"recordName": "S1", "deleted": true}));
+    assert!(h.run().await.complete());
+    assert_eq!(deleted_names(&h).await, ["A1", "S1"]);
+    let copies = row_paths(&h);
+    let [personal, shared] = &copies[..] else {
+        panic!("{copies:?}");
+    };
+
+    // The personal library still lists its stand-in: only the linked photo's
+    // record says that the photo is gone.
+    no_longer_listed(&h, SHARED, &["S1", "MS1"]);
+    assert_eq!(reset_state(&h, &owner).await, (0, 2));
+    assert_eq!(row_paths(&h), copies);
+    std::fs::remove_file(h.photos().join(&shared.1)).unwrap();
+    assert_eq!(reset_state(&h, &owner).await, (0, 1));
+    let before = snapshot(&h.photos());
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(leftovers_after_cleanup(&h).await, [""; 0]);
+    assert_eq!(deleted_names(&h).await, ["A1", "S1"]);
+    assert_eq!(row_paths(&h), std::slice::from_ref(personal));
     assert_eq!(snapshot(&h.photos()), before);
+}
+
+/// #1479: with the Recently Deleted folder selected, a deleted photo also has
+/// a copy there. iCloud removes the photo for good before the reset's next
+/// sync, so no listing says so. As without a reset, both copies stay on
+/// record and neither is wanted, so one that was owed is not owed forever.
+#[tokio::test]
+async fn a_reset_stops_wanting_the_recently_deleted_folders_copy_of_a_removed_photo() {
+    for owed in [false, true] {
+        let h = Harness::new().await;
+        let owner = account("reset@example.invalid");
+        let copies = recently_deleted_photo(&h, &owner).await;
+        if owed {
+            edit_state(
+                &h,
+                "UPDATE files SET state = 'pending' WHERE wanted = 1",
+                [],
+            );
+        }
+        let before = snapshot(&h.photos());
+
+        no_longer_listed(&h, "PrimarySync", &["A1", "M1"]);
+        assert_eq!(reset_state(&h, &owner).await, (0, 2));
+        assert_eq!(deleted_names(&h).await, ["A1"]);
+        for _ in 0..2 {
+            let report = h.run().await;
+            assert!(report.complete(), "owed {owed}: {report:?}");
+            assert_eq!(downloads(&report), 0);
+            assert_eq!(report.completeness.done, 0, "no copy is wanted");
+            assert_eq!(leftovers_after_cleanup(&h).await, [""; 0]);
+            assert_eq!(row_paths(&h), copies);
+            assert_eq!(deleted_names(&h).await, ["A1"]);
+            assert_eq!(snapshot(&h.photos()), before);
+        }
+    }
+}
+
+/// #1479: a photo still in Recently Deleted after a reset is listed as such,
+/// so the folder's copy stays wanted.
+#[tokio::test]
+async fn a_reset_still_wants_the_recently_deleted_folders_copy_of_a_listed_photo() {
+    let h = Harness::new().await;
+    let owner = account("reset@example.invalid");
+    let copies = recently_deleted_photo(&h, &owner).await;
+    let before = snapshot(&h.photos());
+
+    assert_eq!(reset_state(&h, &owner).await, (0, 2));
+    for _ in 0..2 {
+        let report = h.run().await;
+        assert!(report.complete(), "{report:?}");
+        assert_eq!(downloads(&report), 0);
+        assert_eq!(report.completeness.done, 1, "the folder's copy is wanted");
+        assert_eq!(leftovers_after_cleanup(&h).await, [""; 0]);
+        assert_eq!(row_paths(&h), copies);
+        assert_eq!(deleted_names(&h).await, ["A1"]);
+        assert_eq!(snapshot(&h.photos()), before);
+    }
+}
+
+/// Save photo A1, then delete it with the Recently Deleted folder selected.
+/// Returns its two copies, as [`row_paths`] does.
+async fn recently_deleted_photo(h: &Harness, owner: &AccountOwner) -> Vec<(String, String)> {
+    *h.tweak.lock().unwrap() = Some(|config| {
+        config.smart_folders = crate::selection::SmartFolderSelector::Named {
+            included: ["Recently Deleted".to_owned()].into(),
+            excluded: Default::default(),
+        };
+    });
+    saved_photo(h, owner).await;
+    h.push(deleted(asset("A1", "M1")));
+    assert!(h.run().await.complete());
+    let copies = row_paths(h);
+    assert_eq!(copies.len(), 2, "{copies:?}");
+    copies
+}
+
+/// #1479: a deleted photo's copy the user edited stays marked as edited, and
+/// one whose file the user removed is forgotten, as for any other copy.
+#[tokio::test]
+async fn a_reset_keeps_an_edited_copy_of_a_deleted_photo_and_forgets_a_removed_one() {
+    let h = Harness::new().await;
+    let owner = account("reset@example.invalid");
+    saved_photo(&h, &owner).await;
+    let record = h.master("M2", "IMG_0002.JPG", &jpeg("two")).await;
+    h.push(record);
+    h.push(asset("A2", "M2"));
+    assert!(h.run().await.complete());
+    for name in ["A1", "A2"] {
+        h.push(json!({"recordName": name, "deleted": true}));
+    }
+    assert!(h.run().await.complete());
+    let edited = b"edited by hand, another size".to_vec();
+    std::fs::write(h.photos().join("2023/IMG_0001.JPG"), &edited).unwrap();
+    edit_state(
+        &h,
+        "UPDATE files SET state = 'modified', may_replace = 0 WHERE asset = 'A1'",
+        [],
+    );
+    std::fs::remove_file(h.photos().join("2023/IMG_0002.JPG")).unwrap();
+
+    no_longer_listed(&h, "PrimarySync", &["A1", "M1", "A2", "M2"]);
+    assert_eq!(reset_state(&h, &owner).await, (0, 1));
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(leftovers_after_cleanup(&h).await, [""; 0]);
+    assert_eq!(deleted_names(&h).await, ["A1"]);
+    let row = row_at(&h, "2023/IMG_0001.JPG").await;
+    assert_eq!(row.state, state::FileState::Modified);
+    assert_eq!(row.sha256, Some(sha256_hex(&jpeg("one"))));
+    assert!(!row.may_replace, "kei may still not replace it");
+    assert_eq!(h.file("2023/IMG_0001.JPG"), Some(edited));
+    assert_eq!(sorted_files(&h.photos()), ["2023/IMG_0001.JPG"]);
 }
 
 /// #1168: a reset keeps the account binding, the recorded download folder
@@ -374,6 +634,52 @@ async fn saved_photo(h: &Harness, owner: &AccountOwner) {
     h.push(record);
     h.push(asset("A1", "M1"));
     assert!(h.run().await.complete());
+}
+
+/// #1479: a deleted photo's copy can be the only one on record, and no sync
+/// expects its file. A reset with the folder unmounted keeps the record too,
+/// and one whose folder the user emptied on purpose has a way through.
+#[tokio::test]
+async fn contract_download_folder_must_hold_saved_copies_a_reset_keeps_the_only_copy_of_a_deleted_photo()
+ {
+    let h = Harness::new().await;
+    let owner = account("reset@example.invalid");
+    saved_photo(&h, &owner).await;
+    h.push(json!({"recordName": "A1", "deleted": true}));
+    assert!(h.run().await.complete());
+    no_longer_listed(&h, "PrimarySync", &["A1", "M1"]);
+    let location = harness_location(&h);
+    let refused = async || {
+        let error = upgrade::reset(&location, &owner, None, reset_lock(&location))
+            .await
+            .unwrap_err();
+        let error = format!("{error:#}");
+        assert!(error.contains("1 saved cop"), "{error}");
+        assert!(
+            error.contains("put any other file in the folder"),
+            "{error}"
+        );
+        assert!(!error.contains("kei reconcile"), "{error}");
+        assert_eq!(deleted_names(&h).await, ["A1"]);
+        error
+    };
+    let away = h.photos().with_file_name("unmounted");
+
+    // Before the first reset, and before a later one.
+    for _ in 0..2 {
+        std::fs::rename(h.photos(), &away).unwrap();
+        assert!(refused().await.contains("is missing"));
+        std::fs::create_dir(h.photos()).unwrap();
+        assert!(refused().await.contains("is empty"));
+        std::fs::remove_dir(h.photos()).unwrap();
+        std::fs::rename(&away, h.photos()).unwrap();
+        assert_eq!(reset_state(&h, &owner).await, (0, 1));
+    }
+
+    std::fs::remove_dir_all(h.photos().join("2023")).unwrap();
+    assert!(refused().await.contains("is empty"));
+    std::fs::write(h.photos().join("note.txt"), "emptied").unwrap();
+    assert_eq!(reset_state(&h, &owner).await, (0, 0));
 }
 
 /// `kei reset state` right after a stopped metadata write forgets the

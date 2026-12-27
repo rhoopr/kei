@@ -300,6 +300,8 @@ pub(crate) struct ResetReport {
     /// Copies handed to the new state. The next sync takes over each one
     /// still in its photo's planned folder, as after an upgrade.
     pub(crate) carried: u64,
+    /// Copies of photos deleted in iCloud, kept on record with their photos.
+    pub(crate) deleted: u64,
     /// Files already listed as leftovers, still listed.
     pub(crate) leftovers: u64,
 }
@@ -307,13 +309,18 @@ pub(crate) struct ResetReport {
 /// Start the account's state over, keeping the record of saved copies
 /// (#1168).
 ///
-/// Everything iCloud reported, every saved position and every album
+/// Everything else iCloud reported, every saved position and every album
 /// folder is forgotten, so the next sync lists every library again. The
 /// copies kei recorded, and the leftover list, go into the new state as
 /// carried-over copies, the way an upgrade hands over the previous
 /// release's. The next sync takes over a copy still in its photo's planned
 /// folder whatever its name, and after a cycle that lists every zone, the
 /// rest are listed as leftovers.
+///
+/// A copy whose photo kei recorded as deleted is not carried over that way.
+/// Its row and its photo's records are copied into the new state: iCloud
+/// never lists a photo again once it removed it for good, so nothing would
+/// take over the copy, which can be the last one (#1479).
 ///
 /// Each saved copy is carried with the size of its file in the download
 /// folder (`directory`, or the one the last sync recorded), since a
@@ -353,13 +360,20 @@ pub(crate) async fn reset(
     let folder = directory
         .map(Path::to_path_buf)
         .or(recorded_directory.clone());
+    // Only a deletion kei recorded counts, never absence.
+    let deletions = old.read_catalog(|catalog| catalog.deletions()).await?;
+    let is_deleted = |copy: &ImportedCopy| deletions.of_row(&copy.zone, &copy.master).is_some();
     if let Some(folder) = &folder {
+        let saved = old.saved_copies().await?;
+        let of_deleted = u64::try_from(saved.iter().filter(|copy| is_deleted(copy)).count())?;
         // CONTRACT: DOWNLOAD_FOLDER_MUST_HOLD_SAVED_COPIES
         // A copy whose file is not found is not carried, so a folder that
         // looks unmounted would lose the record of every saved copy, and
         // the next sync would download the library again. Nothing has been
         // changed yet.
-        if let Some(problem) = super::unmounted_folder_before_reset(&old, folder).await? {
+        if let Some(problem) =
+            super::unmounted_folder_before_reset(&old, folder, of_deleted).await?
+        {
             old.close().await?;
             anyhow::bail!(problem);
         }
@@ -382,6 +396,7 @@ pub(crate) async fn reset(
         }
         copies = present;
     }
+    let (of_deleted, mut copies): (Vec<_>, Vec<_>) = copies.into_iter().partition(is_deleted);
     // A saved copy comes first: its path cannot also be a carried-over one,
     // and the insert keeps the first copy of a path.
     copies.extend(old.list_imported().await?);
@@ -389,12 +404,14 @@ pub(crate) async fn reset(
     // An upgrade still waiting for its first full listing leaves the
     // previous release's schema backups for that listing to remove.
     let legacy_pending = old.get_kv(LEGACY_KEY).await?;
-    old.close().await?;
 
     let building = resetting_path(&location.current);
     remove_sqlite_files(&building).await?;
     let state = State::open(&building).await?;
     super::access::bind(&state, owner.key(), provider.as_deref()).await?;
+    let of_deleted = of_deleted.into_iter().map(|copy| copy.path).collect();
+    let deleted = state.copy_deleted_photos(&old, of_deleted).await?;
+    old.close().await?;
     let carried = state.insert_imported(copies).await?;
     let leftovers = state.insert_leftovers(leftovers).await?;
     if let Some(recorded) = recorded_directory {
@@ -431,7 +448,11 @@ pub(crate) async fn reset(
             )
         })?;
     crate::fs_util::fsync_parent_dir_async(&location.current).await?;
-    Ok(ResetReport { carried, leftovers })
+    Ok(ResetReport {
+        carried,
+        deleted,
+        leftovers,
+    })
 }
 
 /// Why a reset of a previous release's state needs the download folder.

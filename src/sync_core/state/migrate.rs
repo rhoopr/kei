@@ -15,6 +15,8 @@
 //! of each `ADD COLUMN` in the file's schema, so a step's SQL is never
 //! reworded or reindented once released. A step that rebuilds a table keeps
 //! its own copy of the table as of its version, never the current definition.
+//! For a new column of `assets`, `masters` or `files`, decide in
+//! `deleted_photos.rs` whether `kei reset state` hands it over.
 //!
 //! Some additions stay outside the numbered steps on purpose: the
 //! `leftovers` table, `imported.meta_fields`, `imported.meta_hash` and the

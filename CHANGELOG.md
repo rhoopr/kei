@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Linux downloads, also through Homebrew, now start on Ubuntu 22.04 and Debian 12 instead of stopping with `GLIBC_2.39 not found`. Systems with glibc older than 2.35 need the Docker image or a build from source.
 - `kei verify` no longer says you can remove kei's copy of a photo that was deleted in iCloud, which may be the only copy left. These copies have their own line. With `--checksums`, `kei verify` now checks them too. It exits with an error when one is damaged or cannot be read, so a scheduled check that passed before may fail ([#1457](https://github.com/rhoopr/kei/issues/1457)).
 - `kei manifest` now sets `is_deleted` for a copy whose photo was moved to the Shared Library and then deleted there ([#1457](https://github.com/rhoopr/kei/issues/1457)).
+- `kei reset state` now keeps its record of copies whose photos were deleted in iCloud, so `kei verify` and `kei manifest` still cover them. Before, they could end up as untracked leftovers after the next sync ([#1479](https://github.com/rhoopr/kei/issues/1479)).
+- If you ran `kei reset state` before, a file listed by `kei status --leftovers` can be the only copy of a photo. Check it before you delete it ([#1479](https://github.com/rhoopr/kei/issues/1479)).
 
 ## [0.31.0] - 2026-12-26
 
