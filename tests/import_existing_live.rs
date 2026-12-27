@@ -30,6 +30,7 @@
 //! paths an import of the original files must match.
 
 #![allow(
+    clippy::disallowed_methods,
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,

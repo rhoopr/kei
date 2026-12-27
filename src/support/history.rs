@@ -177,7 +177,12 @@ fn start(path: PathBuf, configuration: Value) -> Option<Guard> {
             let Some(parent) = path.parent() else {
                 return;
             };
-            if std::fs::create_dir_all(parent).is_err() {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "kei's data folder, not the download folder"
+            )]
+            let created = std::fs::create_dir_all(parent);
+            if created.is_err() {
                 return;
             }
             let lock_path = path.with_extension("support-lock");

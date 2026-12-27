@@ -14,7 +14,7 @@
 
 ## Regression proof
 
-<!-- For a bug fix or safety-contract change, name the focused test and how you confirmed it fails with the defect present. Write "Not applicable" when it is not a regression. -->
+<!-- For a bug fix or safety-contract change, name the focused test and how you confirmed it fails with the defect present. For a bug fix, also name the earliest check that could have caught this kind of bug, and say whether you added it or why not (see "Fix the check too" in AGENTS.md). Write "Not applicable" when it is not a regression. -->
 
 ## State transition proof
 

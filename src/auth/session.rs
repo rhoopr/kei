@@ -171,6 +171,10 @@ impl SessionStateGuard {
         expected_generation: Option<SessionGeneration>,
     ) -> Result<Arc<Self>, SignInError> {
         let cookie_dir = cookie_dir.to_path_buf();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "kei's data folder, not the download folder"
+        )]
         fs::create_dir_all(&cookie_dir)
             .await
             .with_context(|| {

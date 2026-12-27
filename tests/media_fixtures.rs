@@ -1,5 +1,10 @@
 //! Integrity checks of the bundled media fixtures.
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests create their own folders with create_dir_all"
+)]
+
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 

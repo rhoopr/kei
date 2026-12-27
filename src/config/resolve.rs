@@ -326,6 +326,10 @@ impl Config {
     /// commands that just read the config, such as `config show` and
     /// `status`, change nothing on disk. Sync calls this before it writes
     /// anything. Blocking: call through the blocking pool from async code.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "kei's data folder, not the download folder"
+    )]
     pub(crate) fn create_data_folder(&self) -> anyhow::Result<()> {
         let cookie_directory = &self.auth.cookie_directory;
         std::fs::create_dir_all(cookie_directory).map_err(|e| {

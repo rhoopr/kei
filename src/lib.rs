@@ -11,6 +11,8 @@
 // numeric-cast lints that prod code enforces: unwrap/expect/panic are
 // idiomatic in tests, a few tests write to stderr for failure diagnostics,
 // and test fixtures commonly use `as` casts on values known to fit.
+// Tests also create their own folders with `create_dir_all`, which
+// clippy.toml refuses in production code.
 #![cfg_attr(
     test,
     allow(
@@ -23,6 +25,7 @@
         clippy::cast_precision_loss,
         clippy::cast_sign_loss,
         clippy::indexing_slicing,
+        clippy::disallowed_methods,
     )
 )]
 

@@ -309,6 +309,10 @@ fn open_unchanged(path: &Path) -> anyhow::Result<rusqlite::Connection> {
 pub(crate) async fn create(location: &Location, owner: &AccountOwner) -> anyhow::Result<State> {
     ensure_none(location).await?;
     if let Some(parent) = location.current.parent() {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "kei's data folder, not the download folder"
+        )]
         tokio::fs::create_dir_all(parent).await?;
     }
     let building = creating_path(&location.current);

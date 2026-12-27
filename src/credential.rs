@@ -201,6 +201,10 @@ impl CredentialStore {
     }
 
     fn file_store(&self, password: &str) -> Result<()> {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "kei's data folder, not the download folder"
+        )]
         std::fs::create_dir_all(&self.config_dir).with_context(|| {
             format!(
                 "Could not create kei's data folder {}",
