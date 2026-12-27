@@ -29,7 +29,7 @@ pub(crate) use self::observations::{AlbumRow, BURST_KEPT, BURST_KEY, DirtyAsset,
 use self::open::owner_only;
 pub(crate) use self::plans::{GivenUpClaim, WantedFile};
 pub(crate) use self::reports::{
-    Catalog, CatalogFile, Completeness, Deletion, ListedFile, RunRow, ZoneRow, saved_copy_sample,
+    Catalog, CatalogFile, Completeness, Deletions, ListedFile, RunRow, ZoneRow, saved_copy_sample,
     saved_or_held_count,
 };
 pub(crate) use self::work::{Granted, HeldCopies, Hold};

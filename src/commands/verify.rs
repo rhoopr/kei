@@ -8,7 +8,7 @@ use crate::cli;
 use crate::config;
 use crate::download;
 use crate::download::paths::path_key;
-use crate::sync_core::state::FileState;
+use crate::sync_core::state::{Deletions, FileState, ListedFile};
 
 use super::{LISTING_CAP, print_truncation_tail};
 
@@ -27,19 +27,42 @@ pub(crate) async fn run_verify(
     let directory = super::state_directory(toml, &state)
         .await?
         .context("Set [download].directory in the config file to verify downloaded files.")?;
-    let files = state.list_files(&[]).await?;
-    let imported = state.list_imported().await?;
+    // One snapshot: with separate reads, a photo a running sync records as
+    // deleted in between could look like one the user can remove.
+    let (files, imported, deletions) = state
+        .read_catalog(|catalog| {
+            let mut imported = Vec::new();
+            catalog.each_imported(|copy| {
+                imported.push(copy);
+                Ok(())
+            })?;
+            Ok((
+                catalog.listed_files()?,
+                imported,
+                Deletions::new(catalog.deletions()?),
+            ))
+        })
+        .await?;
 
     // Path keys of the files kei still keeps for a copy. Two paths that
     // differ by case or Unicode form share a key: they are one file on most
     // Mac and Windows disks and two on Linux. A copy the selection no longer
     // wants whose key is here may be a kept copy's file, so it is never
-    // listed for removal (#1229).
+    // listed for removal (#1229). Neither is one that may be the file of a
+    // photo deleted in iCloud, which can be its last copy (#1457).
     let kept: HashSet<String> = files
         .iter()
-        .filter(|file| owns_its_file(file))
+        .filter(|file| owns_its_file(file) || Standing::of(file, &deletions) == Standing::Deleted)
         .map(|file| path_key(&file.path))
         .chain(imported.iter().map(|copy| path_key(&copy.path)))
+        .collect();
+    // The SHA-256 recorded for each path key. When two copies' paths are one
+    // file on this disk, it holds the bytes recorded for only one of them.
+    let recorded: HashSet<(String, String)> = files
+        .iter()
+        .map(|file| (&file.path, &file.sha256))
+        .chain(imported.iter().map(|copy| (&copy.path, &copy.sha256)))
+        .filter_map(|(path, sha256)| Some((path_key(path), sha256.clone()?)))
         .collect();
 
     // A copy kept as it was for a hold is a saved file too, not a locally
@@ -50,7 +73,7 @@ pub(crate) async fn run_verify(
         .filter(|file| saved.contains(&file.state))
         .map(|file| Target {
             modified: file.state == FileState::Modified.as_str() && !file.held,
-            selected: file.wanted,
+            standing: Standing::of(&file, &deletions),
             path: file.path,
             asset: file.asset,
             sha256: file.sha256,
@@ -61,18 +84,31 @@ pub(crate) async fn run_verify(
         asset: copy.master,
         sha256: copy.sha256,
         modified: false,
-        selected: true,
+        standing: Standing::Selected,
     }));
 
-    let unselected_count = targets.iter().filter(|target| !target.selected).count();
-    if unselected_count == 0 {
-        println!("Verifying {} saved copies...", targets.len());
-    } else {
-        println!(
-            "Verifying {} saved copies and {unselected_count} copies no longer selected...",
-            targets.len() - unselected_count
-        );
-    }
+    let count = |standing| {
+        targets
+            .iter()
+            .filter(|target| target.standing == standing)
+            .count()
+    };
+    let saved = format!("{} saved copies", count(Standing::Selected));
+    let deleted = format!(
+        "{} copies of photos deleted in iCloud",
+        count(Standing::Deleted)
+    );
+    let unselected = format!("{} copies no longer selected", count(Standing::Unselected));
+    let checking = match (
+        count(Standing::Deleted) > 0,
+        count(Standing::Unselected) > 0,
+    ) {
+        (false, false) => saved,
+        (true, false) => format!("{saved} and {deleted}"),
+        (false, true) => format!("{saved} and {unselected}"),
+        (true, true) => format!("{saved}, {deleted} and {unselected}"),
+    };
+    println!("Verifying {checking}...");
     println!();
 
     let mut missing: usize = 0;
@@ -82,6 +118,7 @@ pub(crate) async fn run_verify(
     let mut unreadable: usize = 0;
     let mut modified = Modified::default();
     let mut unselected = Unselected::default();
+    let mut deleted = Deleted::default();
     let mut printed_issues: usize = 0;
     let mut report = |line: String| {
         if printed_issues < LISTING_CAP {
@@ -96,18 +133,25 @@ pub(crate) async fn run_verify(
         if target.modified {
             modified.total += 1;
         }
-        if !target.selected {
-            unselected.total += 1;
-            if target.modified {
-                unselected.modified += 1;
+        match target.standing {
+            Standing::Selected => {}
+            Standing::Deleted => {
+                deleted.total += 1;
+                deleted.modified += usize::from(target.modified);
+            }
+            Standing::Unselected => {
+                unselected.total += 1;
+                unselected.modified += usize::from(target.modified);
             }
         }
+        let gone_from_icloud = target.standing == Standing::Deleted;
+        let no_longer_selected = target.standing == Standing::Unselected;
         match inspect_local_path(&path).await {
             // A copy the selection no longer wants is not part of the
             // backup, so nothing found for it fails the check (#1229). A
             // file still there is listed for the user to remove, unless it
             // may be the file of a copy kei keeps.
-            LocalPathState::File if !target.modified && !target.selected => {
+            LocalPathState::File if !target.modified && no_longer_selected => {
                 if kept.contains(&path_key(&target.path)) {
                     unselected.shared += 1;
                 } else {
@@ -126,12 +170,26 @@ pub(crate) async fn run_verify(
                 modified.unreadable += 1;
                 continue;
             }
-            LocalPathState::Missing if !target.selected => {
+            LocalPathState::Missing if no_longer_selected => {
                 unselected.removed += 1;
                 continue;
             }
-            LocalPathState::Unreadable(_) if !target.selected => {
+            LocalPathState::Unreadable(_) if no_longer_selected => {
                 unselected.unreadable += 1;
+                continue;
+            }
+            // Some users remove these files on purpose, and kei cannot
+            // download them again, so a missing one does not fail the check.
+            LocalPathState::Missing if gone_from_icloud => {
+                deleted.missing += 1;
+                continue;
+            }
+            LocalPathState::Unreadable(error) if gone_from_icloud => {
+                report(format!(
+                    "UNREADABLE: {} ({asset}) - deleted in iCloud; {error}",
+                    path.display()
+                ));
+                deleted.unreadable += 1;
                 continue;
             }
             LocalPathState::Missing => {
@@ -148,24 +206,45 @@ pub(crate) async fn run_verify(
                 continue;
             }
         }
-        if !args.checksums {
-            if !target.modified {
-                present_unchecked += 1;
-            }
-            continue;
-        }
-        let Some(expected) = &target.sha256 else {
-            if !target.modified {
+        let Some(expected) = target.sha256.as_ref().filter(|_| args.checksums) else {
+            if gone_from_icloud && !target.modified {
+                deleted.unchecked += 1;
+            } else if !target.modified {
                 present_unchecked += 1;
             }
             continue;
         };
-        match verify_local_checksum(&path, expected).await {
-            Ok(true) if target.modified => modified.matching += 1,
-            Ok(true) => checksum_verified += 1,
-            Ok(false) if target.modified => modified.different += 1,
+        let actual = download::file::compute_sha256(&path).await;
+        match actual.map(|actual| (actual == *expected, actual)) {
+            Ok((true, _)) if target.modified => modified.matching += 1,
+            Ok((true, _)) if gone_from_icloud => deleted.verified += 1,
+            Ok((true, _)) => checksum_verified += 1,
+            Ok((false, _)) if target.modified => modified.different += 1,
             Err(_) if target.modified => modified.unreadable += 1,
-            Ok(false) => {
+            // The path is another copy's file on this disk, and that copy
+            // is intact.
+            Ok((false, actual))
+                if gone_from_icloud
+                    && recorded.contains(&(path_key(&target.path), actual.clone())) =>
+            {
+                deleted.shared += 1;
+            }
+            Ok((false, _)) if gone_from_icloud => {
+                report(format!(
+                    "DIFFERENT: {} ({asset}) - deleted in iCloud; does not match the SHA-256 kei \
+                     recorded",
+                    path.display()
+                ));
+                deleted.different += 1;
+            }
+            Err(error) if gone_from_icloud => {
+                report(format!(
+                    "UNREADABLE: {} ({asset}) - deleted in iCloud; {error}",
+                    path.display()
+                ));
+                deleted.unreadable += 1;
+            }
+            Ok((false, _)) => {
                 report(format!(
                     "DIFFERENT: {} ({asset}) - does not match the SHA-256 kei recorded",
                     path.display()
@@ -182,7 +261,7 @@ pub(crate) async fn run_verify(
         }
     }
 
-    let total_issues = missing + different + unreadable;
+    let total_issues = missing + different + unreadable + deleted.damaged();
     if total_issues > printed_issues {
         println!();
         print_truncation_tail(total_issues, printed_issues);
@@ -200,7 +279,8 @@ pub(crate) async fn run_verify(
         if unselected.on_disk.len() > LISTING_CAP {
             print_truncation_tail(unselected.on_disk.len(), LISTING_CAP);
             println!(
-                "`{}` lists every copy; those with `selected` false are no longer selected.",
+                "`{}` lists every copy; those with `selected` false and `is_deleted` false are no \
+                 longer selected.",
                 cli::command_for_config(
                     "manifest --format csv",
                     globals.config_source.recovery_path()
@@ -236,6 +316,13 @@ pub(crate) async fn run_verify(
             modified.total, modified.missing, modified.unreadable
         );
     }
+    if deleted.total > 0 {
+        println!(
+            "  Deleted in iCloud, kept by kei: {} (may be your only copies: {})",
+            deleted.total,
+            deleted.breakdown(args.checksums)
+        );
+    }
     if unselected.total > 0 {
         println!(
             "  No longer selected:             {} (not part of the backup: {})",
@@ -255,16 +342,26 @@ pub(crate) async fn run_verify(
         );
     }
 
+    let mut problems = Vec::new();
+    let inspect = cli::command_for_config(
+        "reconcile --inspect-path PATH",
+        globals.config_source.recovery_path(),
+    );
     if missing > 0 || different > 0 || unreadable > 0 {
-        anyhow::bail!(
-            "Verification found {missing} missing files, {different} files with a different checksum, and {unreadable} unreadable paths. Run `{}` to download missing files again, or `{}` to inspect one file.",
+        problems.push(format!(
+            "Verification found {missing} missing files, {different} files with a different checksum, and {unreadable} unreadable paths. Run `{}` to download missing files again, or `{inspect}` to inspect one file.",
             cli::command_for_config("reconcile", globals.config_source.recovery_path()),
-            cli::command_for_config(
-                "reconcile --inspect-path PATH",
-                globals.config_source.recovery_path()
-            )
-        );
+        ));
     }
+    if deleted.damaged() > 0 {
+        problems.push(format!(
+            "Verification found {} files with a different checksum and {} unreadable paths among the photos deleted in iCloud. kei cannot download a photo again while it is deleted. If it is still in Recently Deleted, recover it in Photos, run `{}`, then use `{inspect}` to replace the damaged file. Otherwise restore the file from another backup.",
+            deleted.different,
+            deleted.unreadable,
+            cli::command_for_config("sync", globals.config_source.recovery_path()),
+        ));
+    }
+    anyhow::ensure!(problems.is_empty(), problems.join("\n"));
 
     Ok(())
 }
@@ -276,14 +373,37 @@ struct Target {
     sha256: Option<String>,
     /// Recorded as locally modified: kept as the user changed it.
     modified: bool,
-    /// Still wanted by the current selection.
-    selected: bool,
+    standing: Standing,
+}
+
+/// Why kei has a copy on record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Standing {
+    /// Wanted by the current selection.
+    Selected,
+    /// Not wanted because its photo was deleted in iCloud. Once iCloud
+    /// removes the photo for good, this can be the last copy.
+    Deleted,
+    /// Not wanted for another reason, such as a photo that left an album.
+    Unselected,
+}
+
+impl Standing {
+    fn of(file: &ListedFile, deletions: &Deletions) -> Self {
+        if file.wanted {
+            Self::Selected
+        } else if deletions.of_row(&file.zone, &file.asset).is_some() {
+            Self::Deleted
+        } else {
+            Self::Unselected
+        }
+    }
 }
 
 /// Whether kei still keeps a row's file: the row is selected, locally
 /// modified, or found in place and waiting to be taken over. A copy the
 /// selection no longer wants that is none of these is not kept for anyone.
-fn owns_its_file(file: &crate::sync_core::state::ListedFile) -> bool {
+fn owns_its_file(file: &ListedFile) -> bool {
     file.wanted
         || (file.state == FileState::Modified.as_str() && !file.held)
         || file.state == FileState::Adopt.as_str()
@@ -332,6 +452,56 @@ impl Unselected {
     }
 }
 
+/// Copies of photos deleted in iCloud, by what the check found. Damaged and
+/// unreadable ones fail the check; missing ones do not. Locally modified
+/// ones are checked with the other locally modified copies.
+#[derive(Default)]
+struct Deleted {
+    total: usize,
+    verified: usize,
+    /// On disk, but not compared with a checksum.
+    unchecked: usize,
+    different: usize,
+    missing: usize,
+    unreadable: usize,
+    /// Paths that are another copy's file on this disk.
+    shared: usize,
+    modified: usize,
+}
+
+impl Deleted {
+    /// Copies that fail the check.
+    fn damaged(&self) -> usize {
+        self.different + self.unreadable
+    }
+
+    /// The summary line's parts, leaving out zero counts.
+    fn breakdown(&self, checksums: bool) -> String {
+        let unchecked = if checksums {
+            "with no checksum recorded"
+        } else {
+            "on disk"
+        };
+        [
+            (self.verified, "verified"),
+            (self.unchecked, unchecked),
+            (self.different, "different"),
+            (self.unreadable, "unreadable"),
+            (self.missing, "no longer on disk"),
+            (
+                self.shared,
+                "not checked because another copy has the same file",
+            ),
+            (self.modified, "locally modified, counted on that line"),
+        ]
+        .iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, label)| format!("{count} {label}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+    }
+}
+
 /// Locally modified copies, by what the check found.
 #[derive(Default)]
 struct Modified {
@@ -359,10 +529,4 @@ async fn inspect_local_path(path: &Path) -> LocalPathState {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => LocalPathState::Missing,
         Err(error) => LocalPathState::Unreadable(error),
     }
-}
-
-/// Verify a file's SHA-256 hash against a hex-encoded expected value.
-async fn verify_local_checksum(path: &Path, expected_hex: &str) -> anyhow::Result<bool> {
-    let actual = download::file::compute_sha256(path).await?;
-    Ok(actual == expected_hex)
 }

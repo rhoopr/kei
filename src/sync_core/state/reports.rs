@@ -1,5 +1,7 @@
 //! Read-only views of the state for status, verify and reconcile, and the run log.
 
+use std::collections::HashMap;
+
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::icloud::photos::enc::decode_stored_entry;
@@ -27,6 +29,16 @@ impl Catalog<'_> {
         visit: impl FnMut(CatalogFile) -> anyhow::Result<()>,
     ) -> anyhow::Result<()> {
         each_catalog_file(self.conn, visit)
+    }
+
+    /// Every file row without its photo's stored records, ordered by path.
+    pub(crate) fn listed_files(&self) -> anyhow::Result<Vec<ListedFile>> {
+        let mut out = Vec::new();
+        each_file(self.conn, |file| {
+            out.push(file);
+            Ok(())
+        })?;
+        Ok(out)
     }
 
     /// Every album's name, deleted albums included, as `(zone, record name,
@@ -215,6 +227,47 @@ pub(crate) struct Deletion {
     pub(crate) master: Option<String>,
     /// iCloud's `dateExpunged`, when the record carries one.
     pub(crate) deleted_at: Option<crate::dates::Timestamp>,
+}
+
+/// Photos deleted in iCloud, by the identities copies carry.
+#[derive(Debug, Default)]
+pub(crate) struct Deletions {
+    /// By `(zone, asset record name)`, as copy rows name their photo.
+    by_asset: HashMap<(String, String), Option<crate::dates::Timestamp>>,
+    /// By asset or master record name, as the previous release recorded a
+    /// carried-over copy's photo, possibly under another zone.
+    by_identity: HashMap<String, Option<crate::dates::Timestamp>>,
+}
+
+impl Deletions {
+    pub(crate) fn new(deletions: Vec<Deletion>) -> Self {
+        let mut out = Self::default();
+        for deletion in deletions {
+            out.by_identity
+                .insert(deletion.name.clone(), deletion.deleted_at);
+            if let Some(master) = deletion.master {
+                out.by_identity.insert(master, deletion.deleted_at);
+            }
+            out.by_asset
+                .insert((deletion.zone, deletion.name), deletion.deleted_at);
+        }
+        out
+    }
+
+    /// `Some` when the row's photo was deleted, with its date if known.
+    pub(crate) fn of_row(
+        &self,
+        zone: &str,
+        asset: &str,
+    ) -> Option<Option<crate::dates::Timestamp>> {
+        self.by_asset
+            .get(&(zone.to_owned(), asset.to_owned()))
+            .copied()
+    }
+
+    pub(crate) fn of_identity(&self, identity: &str) -> Option<Option<crate::dates::Timestamp>> {
+        self.by_identity.get(identity).copied()
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

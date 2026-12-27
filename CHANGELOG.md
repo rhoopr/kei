@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- `kei verify` no longer says you can remove kei's copy of a photo that was deleted in iCloud, which may be the only copy left. These copies have their own line. With `--checksums`, `kei verify` now checks them too. It exits with an error when one is damaged or cannot be read, so a scheduled check that passed before may fail ([#1457](https://github.com/rhoopr/kei/issues/1457)).
+
 ## [0.31.0] - 2026-12-26
 
 kei v0.31 fixes many problems in v0.30, and stops more safely when a drive is missing or full. If you run v0.26 or earlier, or a v0.30 beta before beta.5, read the [upgrade checklist](docs/upgrade.md) before you update.

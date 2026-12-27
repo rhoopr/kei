@@ -416,7 +416,8 @@ async fn an_upgrade_lists_the_copies_of_expunged_photos_as_leftovers() {
 }
 
 /// A photo deleted in iCloud after its copy was saved keeps the copy's row,
-/// not wanted, and the catalog records the deletion with iCloud's date.
+/// not wanted, and the catalog records the deletion with iCloud's date, also
+/// after iCloud removes the photo for good.
 #[tokio::test]
 async fn a_photo_deleted_after_its_copy_was_saved_is_recorded_as_deleted() {
     let h = Harness::new().await;
@@ -450,6 +451,18 @@ async fn a_photo_deleted_after_its_copy_was_saved_is_recorded_as_deleted() {
     assert_eq!(snapshot(&h.photos()), before);
     let quiet = h.run().await;
     assert_eq!(downloads(&quiet), 0);
+    assert_eq!(snapshot(&h.photos()), before);
+
+    // #1457: once iCloud removes the photo for good, the copy is still
+    // recorded as a deleted photo's.
+    h.push(json!({"recordName": "A1", "deleted": true}));
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    let (_, _, file_state, wanted) = only_row(&h, "A1").await;
+    assert_eq!((file_state, wanted), (state::FileState::Done, false));
+    let deletions = h.state().await.deletions().await.unwrap();
+    assert_eq!(deletions.len(), 1, "{deletions:?}");
+    assert_eq!(deletions[0].name, "A1");
     assert_eq!(snapshot(&h.photos()), before);
 }
 
