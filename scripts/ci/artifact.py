@@ -21,6 +21,17 @@ ARCHIVES = {
     "kei-windows-x86_64": "x86_64-pc-windows-msvc",
 }
 CONTAINERS = {"container-amd64": "linux/amd64", "container-arm64": "linux/arm64"}
+# The systems docs/install.md says the Linux archives run on, oldest first, and
+# how to install the D-Bus library kei needs, which their images leave out.
+APT = "apt-get update -qq && apt-get install -y -qq libdbus-1-3"
+DISTRIBUTIONS = {
+    "ubuntu:22.04": APT,
+    "debian:12-slim": APT,
+    "debian:13-slim": APT,
+    "ubuntu:24.04": APT,
+    "ubuntu:26.04": APT,
+    "fedora:45": "dnf install -y -q dbus-libs",
+}
 OUT = Path("candidate")
 DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
 MAX_JSON_BYTES = 8 * 1024 * 1024
@@ -76,8 +87,10 @@ def package(target: str, name: str) -> None:
             with zipfile.ZipFile(archive) as bundle:
                 bundle.extractall(work)
         else:
+            # No filter: Debian 12's Python does not have it, and this archive
+            # was written a few lines up.
             with tarfile.open(archive) as bundle:
-                bundle.extractall(work, filter="data")
+                bundle.extractall(work)
         extracted = str(Path(work) / binary)
         if run(extracted, "--version") != f"kei {version}":
             raise ValueError("extracted binary version mismatch")
@@ -88,6 +101,28 @@ def package(target: str, name: str) -> None:
         if digest(Path(extracted)) != digest(source):
             raise ValueError("packaged bytes differ from tested executable")
     record(name, target, archive)
+
+
+def distributions(name: str) -> None:
+    """Start the packaged Linux program on every system it is meant to run on."""
+    if "linux" not in ARCHIVES.get(name, ""):
+        raise ValueError("unknown Linux archive")
+    _, version = identity()
+    failed = []
+    with tempfile.TemporaryDirectory() as work:
+        with tarfile.open(OUT / f"{name}.tar.gz") as bundle:
+            bundle.extractall(work, filter="data")
+        for image, install in DISTRIBUTIONS.items():
+            script = f"({install}) >/tmp/install.log 2>&1 || {{ cat /tmp/install.log >&2; exit 1; }}; " \
+                     "/work/kei --help >/dev/null && /work/kei --version"
+            result = subprocess.run(["docker", "run", "--rm", "--volume", f"{work}:/work:ro", image, "sh", "-c", script],
+                                    stdout=subprocess.PIPE, text=True, check=False)
+            started = result.returncode == 0 and result.stdout.strip() == f"kei {version}"
+            print(f"{image}: {'started' if started else 'FAILED'}", flush=True)
+            if not started:
+                failed.append(image)
+    if failed:
+        raise ValueError(f"{name} does not start on {', '.join(failed)}")
 
 
 def container(arch: str) -> None:
@@ -309,6 +344,8 @@ if __name__ == "__main__":
         command, *arguments = sys.argv[1:]
         if command == "package":
             package(*arguments)
+        elif command == "distributions":
+            distributions(*arguments)
         elif command == "container":
             container(*arguments)
         elif command == "verify":
@@ -316,6 +353,6 @@ if __name__ == "__main__":
         elif command == "verify-loaded-container":
             verify_loaded_container(*arguments)
         else:
-            raise ValueError("expected package, container, verify, or verify-loaded-container")
+            raise ValueError("expected package, distributions, container, verify, or verify-loaded-container")
     except (TypeError, ValueError, OSError, subprocess.CalledProcessError) as error:
         sys.exit(str(error))

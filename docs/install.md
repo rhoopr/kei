@@ -56,7 +56,9 @@ xattr -d com.apple.quarantine /usr/local/bin/kei
 
 Use the path where you put `kei`. Homebrew installs don't need this.
 
-The Linux programs are built for glibc-based distributions such as Debian, Ubuntu and Fedora. They don't run on Alpine or other musl-based systems; use the [Docker image](#docker-image) or [build from source](#build-from-source) there.
+The Linux programs need glibc 2.35 or newer: Ubuntu 22.04, Debian 12, a current Fedora, or later. `ldd --version` shows your version. On an older system, such as Debian 11, kei stops with `GLIBC_2.xx not found`. They also need the D-Bus library, which a minimal server may not have. If kei says `libdbus-1.so.3` is missing, install `libdbus-1-3` on Debian or Ubuntu, or `dbus-libs` on Fedora.
+
+They don't run on Alpine or other musl-based systems. There, and on older systems, use the [Docker image](#docker-image) or [build from source](#build-from-source).
 
 ## Docker image
 
