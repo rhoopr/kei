@@ -1,9 +1,12 @@
 """Executable gate and artifact contract tests. Run with unittest discovery."""
 
+import contextlib
 import hashlib
 import io
 import json
 import os
+import re
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -173,6 +176,37 @@ class ArtifactTests(unittest.TestCase):
             artifact.package("x86_64-unknown-linux-gnu", "kei-linux-x86_64")
             record = json.loads((artifact.OUT / "kei-linux-x86_64.json").read_text())
             self.assertEqual(record["sha256"], artifact.digest(artifact.OUT / record["file"]))
+
+    @patch.object(artifact, "identity", return_value=("a" * 40, "1.2.3"))
+    def test_a_linux_archive_must_start_on_every_supported_distribution(self, _identity):
+        def docker(refusing=None, version="1.2.3"):
+            def start(command, **_kwargs):
+                refused = refusing in command
+                return subprocess.CompletedProcess(command, int(refused), "" if refused else f"kei {version}\n")
+            return patch.object(artifact.subprocess, "run", side_effect=start)
+
+        with workspace(), contextlib.redirect_stdout(io.StringIO()):
+            artifact.OUT.mkdir()
+            with tarfile.open(artifact.OUT / "kei-linux-x86_64.tar.gz", "w:gz") as bundle:
+                bundle.addfile(tarfile.TarInfo("kei"))
+            with docker() as run:
+                artifact.distributions("kei-linux-x86_64")
+            self.assertEqual(run.call_count, len(artifact.DISTRIBUTIONS))
+            with docker(refusing="debian:12-slim") as run, self.assertRaisesRegex(ValueError, "debian:12-slim$"):
+                artifact.distributions("kei-linux-x86_64")
+            self.assertEqual(run.call_count, len(artifact.DISTRIBUTIONS))
+            with docker(version="1.2.2"), self.assertRaises(ValueError):
+                artifact.distributions("kei-linux-x86_64")
+            with self.assertRaises(ValueError):
+                artifact.distributions("kei-macos-x86_64")
+
+    def test_linux_archives_are_built_on_an_old_distribution_and_started_on_older_ones(self):
+        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/artifacts.yml").read_text()
+        rust = re.search(r'RUST_STABLE_TOOLCHAIN: "([^"]+)"', workflow).group(1)
+        # Bookworm is Debian 12. Both Linux archives, and only those, use it.
+        self.assertEqual(re.findall(r"(?m)^            container: (.*)$", workflow), [f"rust:{rust}-bookworm"] * 2)
+        self.assertLessEqual({"ubuntu:22.04", "debian:12-slim"}, artifact.DISTRIBUTIONS.keys())
+        self.assertIn("scripts/ci/artifact.py distributions", workflow)
 
     @patch.object(artifact, "identity", return_value=("a" * 40, "1.2.3"))
     def test_verify_loaded_container_accepts_backend_independent_layout(self, _identity):

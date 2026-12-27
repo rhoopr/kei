@@ -100,6 +100,8 @@ It covers **PR baseline**, **Rust CI**, **Heavy qualification** and **Release**.
 
 **Heavy qualification** runs on release tags and on manual dispatch, for example to qualify a feature branch before merging. On top of the shared checks it runs the nightly-toolchain `cargo-udeps` analysis instead of `cargo-machete`, a [fuzz corpus replay](#fuzz-corpus-replay), optimized tests, the [released upgrade](#the-released-upgrade), five release archives and two container architectures. It has no timer, because the push suite and nightly already cover the same commits. Release tags always rerun it on the release commit and also need [local evidence](#local-release-prerequisites) before publishing. Neither a nightly result nor a manual rehearsal qualifies a different commit.
 
+The Linux archives are built in a Debian 12 container, because a Linux program can need a glibc as new as the one it was built with. The **Distributions** jobs then start each archive on every system `DISTRIBUTIONS` lists in [`scripts/ci/artifact.py`](../../scripts/ci/artifact.py), and a system it does not start on blocks the release. Keep that list and [the install guide](../install.md#release-archives) the same.
+
 Coverage is a local diagnostic (`just cov`); CI does not run or gate on it.
 
 ### The released upgrade
