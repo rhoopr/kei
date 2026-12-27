@@ -11,4 +11,6 @@ disallowed-methods = [
     { path = "tokio::sync::Mutex::blocking_lock", reason = "panics inside a tokio runtime; see PR #249. Restructure to async or take the value at construction." },
     { path = "tokio::sync::RwLock::blocking_read", reason = "panics inside a tokio runtime. Restructure to async or take the value at construction." },
     { path = "tokio::sync::RwLock::blocking_write", reason = "panics inside a tokio runtime. Restructure to async or take the value at construction." },
+    { path = "std::fs::create_dir_all", reason = "follows links, so it can create folders outside the download folder. Use fs_util::create_dir_below_async there. For any other folder, expect this lint and name the folder." },
+    { path = "tokio::fs::create_dir_all", reason = "follows links, so it can create folders outside the download folder. Use fs_util::create_dir_below_async there. For any other folder, expect this lint and name the folder." },
 ]

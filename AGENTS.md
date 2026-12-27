@@ -16,6 +16,14 @@ kei syncs iCloud Photos media and metadata to local storage.
 
 Before filing an issue or adding a guard or test for an unusual case, write one sentence saying how a real user reaches it: a report, a real photo, something iCloud does, or an ordinary crash, full disk or unplugged drive. If you can't, leave it out. If the harm is trivial, leave it out too. Rare is fine when photos could be lost.
 
+## Fix the check too
+
+When you fix a bug, ask what could have caught it before a person did.
+
+- Add a check for that kind of bug when it has happened twice, or when it could lose photos or leak a secret. Otherwise the focused test for the fix is enough.
+- Use the earliest check that works: a type, then a lint, then a test. Write a rule here only for what no check can decide, and delete the rule once a check covers it.
+- Show that the check fails without the fix, and say so under "Regression proof" in the pull request.
+
 ## Changelog and release notes
 
 Each `CHANGELOG.md` section becomes the GitHub release notes. Write for users, in plain language.

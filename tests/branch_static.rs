@@ -10,6 +10,7 @@
 #![cfg(target_os = "linux")]
 #![allow(
     clippy::panic,
+    clippy::disallowed_methods,
     clippy::unwrap_used,
     reason = "tooling fixtures and assertions fail the test on setup or dispatch errors"
 )]

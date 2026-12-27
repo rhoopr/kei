@@ -474,6 +474,10 @@ fn write_setup_files_with_store(
 ) -> anyhow::Result<SetupWriteResult> {
     let config_dir = credential_store_dir(answers, env_data_dir)?;
     if let Some(parent) = config_path.parent() {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the config file's folder, not the download folder"
+        )]
         std::fs::create_dir_all(parent)
             .with_context(|| format!("Could not create directory {}", parent.display()))?;
     }

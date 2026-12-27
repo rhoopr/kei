@@ -52,6 +52,10 @@ fn scratch(target: &str) -> PathBuf {
     if dir.exists() {
         fs::remove_dir_all(&dir).expect("empty the fuzz scratch folder");
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a fuzz run's own temporary folder"
+    )]
     fs::create_dir_all(&dir).expect("create the fuzz scratch folder");
     dir
 }

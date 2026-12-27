@@ -8,6 +8,7 @@
 //! local server as the CloudKit endpoint, so no login is attempted.
 
 #![allow(
+    clippy::disallowed_methods,
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,

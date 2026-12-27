@@ -237,6 +237,10 @@ pub(crate) async fn adopt_legacy(
         let parent = destination
             .parent()
             .ok_or(StateError::AccountOwnerMismatch)?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "kei's data folder, not the download folder"
+        )]
         std::fs::create_dir_all(parent).map_err(|source| StateError::ParentDir {
             path: parent.to_path_buf(),
             source,
