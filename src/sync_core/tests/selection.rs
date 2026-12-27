@@ -307,7 +307,7 @@ async fn contract_unknown_provider_identity_remains_pending_until_its_master_arr
     assert!(files.contains(&"2023/IMG_0001.JPG".to_owned()));
 }
 
-fn stand_in(name: &str, target: &str) -> Value {
+pub(super) fn stand_in(name: &str, target: &str) -> Value {
     json!({
         "recordName": name, "recordType": "CPLAsset",
         "fields": {

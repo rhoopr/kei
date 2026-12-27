@@ -300,20 +300,30 @@ pub(crate) struct ResetReport {
     /// Copies handed to the new state. The next sync takes over each one
     /// still in its photo's planned folder, as after an upgrade.
     pub(crate) carried: u64,
+    /// Copies of photos deleted in iCloud, kept on record with their photos.
+    pub(crate) deleted: u64,
     /// Files already listed as leftovers, still listed.
     pub(crate) leftovers: u64,
 }
 
+/// How many copies of deleted photos a reset hands over at once: their
+/// photos' records are held in memory meanwhile.
+const DELETED_BATCH: usize = 256;
+
 /// Start the account's state over, keeping the record of saved copies
 /// (#1168).
 ///
-/// Everything iCloud reported, every saved position and every album
+/// Everything else iCloud reported, every saved position and every album
 /// folder is forgotten, so the next sync lists every library again. The
 /// copies kei recorded, and the leftover list, go into the new state as
 /// carried-over copies, the way an upgrade hands over the previous
 /// release's. The next sync takes over a copy still in its photo's planned
 /// folder whatever its name, and after a cycle that lists every zone, the
 /// rest are listed as leftovers.
+///
+/// A copy whose photo kei recorded as deleted is not carried over that way.
+/// Its row and its photo's records go into the new state as they are, so it
+/// stays in the catalog also when iCloud no longer lists the photo (#1479).
 ///
 /// Each saved copy is carried with the size of its file in the download
 /// folder (`directory`, or the one the last sync recorded), since a
@@ -382,6 +392,14 @@ pub(crate) async fn reset(
         }
         copies = present;
     }
+    // iCloud never lists a photo again once it removed it for good, so
+    // nothing would take over the copy of a deleted photo, which can be its
+    // last one (#1479). Such copies keep their rows and their photos' records.
+    // Only a deletion kei recorded counts, never absence.
+    let deletions = old.read_catalog(|catalog| catalog.deletions()).await?;
+    let (of_deleted, mut copies): (Vec<_>, Vec<_>) = copies
+        .into_iter()
+        .partition(|copy| deletions.of_row(&copy.zone, &copy.master).is_some());
     // A saved copy comes first: its path cannot also be a carried-over one,
     // and the insert keeps the first copy of a path.
     copies.extend(old.list_imported().await?);
@@ -389,12 +407,18 @@ pub(crate) async fn reset(
     // An upgrade still waiting for its first full listing leaves the
     // previous release's schema backups for that listing to remove.
     let legacy_pending = old.get_kv(LEGACY_KEY).await?;
-    old.close().await?;
 
     let building = resetting_path(&location.current);
     remove_sqlite_files(&building).await?;
     let state = State::open(&building).await?;
     super::access::bind(&state, owner.key(), provider.as_deref()).await?;
+    let mut deleted = 0;
+    for batch in of_deleted.chunks(DELETED_BATCH) {
+        let paths = batch.iter().map(|copy| copy.path.clone()).collect();
+        let photos = old.deleted_photos(paths).await?;
+        deleted += state.insert_deleted_photos(photos).await?;
+    }
+    old.close().await?;
     let carried = state.insert_imported(copies).await?;
     let leftovers = state.insert_leftovers(leftovers).await?;
     if let Some(recorded) = recorded_directory {
@@ -431,7 +455,11 @@ pub(crate) async fn reset(
             )
         })?;
     crate::fs_util::fsync_parent_dir_async(&location.current).await?;
-    Ok(ResetReport { carried, leftovers })
+    Ok(ResetReport {
+        carried,
+        deleted,
+        leftovers,
+    })
 }
 
 /// Why a reset of a previous release's state needs the download folder.

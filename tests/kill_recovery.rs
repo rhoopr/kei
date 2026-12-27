@@ -722,6 +722,67 @@ async fn contract_restart_resumes_owed_work_killed_while_resetting_before_the_re
         .unwrap();
 }
 
+/// #1479: the copy of a photo iCloud removed for good survives `kei reset
+/// state`, also when the reset is killed first. `kei verify` still checks it
+/// and `kei manifest` still lists it as a deleted photo's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reset_keeps_the_copy_of_a_removed_photo_for_verify_and_the_manifest() {
+    let fixture = two_photos().await;
+    tokio::task::spawn_blocking(move || {
+        fixture.sync();
+        fixture.fake.remove("one");
+        fixture.sync();
+        let (media, files) = (fixture.media_requests(), fixture.files());
+        let row = |manifest: &str| {
+            manifest
+                .lines()
+                .find(|line| line.contains("IMG_0001.JPG"))
+                .map(ToOwned::to_owned)
+        };
+        let listed = row(&fixture.run(&["manifest", "--format", "csv"])).unwrap();
+        assert!(listed.contains(",saved,false,true,"), "{listed}");
+        let verified = "Deleted in iCloud, kept by kei: 1 (may be your only copies: 1 verified)";
+        let out = fixture.run(&["verify", "--checksums"]);
+        assert!(out.contains(verified), "{out}");
+
+        fixture.fake.forget("one");
+        for point in ["reset-built-before-installed", "reset-previous-removed"] {
+            fixture.kill_running(&["reset", "state", "--yes"], point, |_| true);
+        }
+        let out = fixture.run(&["reset", "state", "--yes"]);
+        assert!(out.contains("1 saved file is kept"), "{out}");
+        assert!(
+            out.contains("record of 1 saved file of photos deleted in iCloud"),
+            "{out}"
+        );
+        for _ in 0..2 {
+            fixture.sync();
+            let out = fixture.run(&["verify", "--checksums"]);
+            assert!(out.contains(verified), "{out}");
+            let manifest = fixture.run(&["manifest", "--format", "csv"]);
+            assert_eq!(row(&manifest).as_ref(), Some(&listed), "{manifest}");
+            let out = fixture.run(&["status", "--leftovers"]);
+            assert!(!out.contains("Leftover"), "{out}");
+        }
+        assert_eq!(fixture.media_requests(), media);
+        assert_eq!(fixture.files(), files);
+
+        // Damage to it no longer goes unnoticed after a reset.
+        let path = files
+            .keys()
+            .find(|path| path.ends_with("IMG_0001.JPG"))
+            .unwrap();
+        std::fs::write(fixture.photos_dir.join(path), b"damaged").unwrap();
+        let output = fixture
+            .command_for(&["verify", "--checksums"])
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{output:?}");
+    })
+    .await
+    .unwrap();
+}
+
 /// Killed inside a schema step, before it committed: the file keeps its
 /// earlier version, and the next run takes the step again and syncs quietly.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

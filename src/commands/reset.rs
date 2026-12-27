@@ -90,6 +90,13 @@ pub(crate) async fn run_reset_state(
         if report.carried == 1 { " is" } else { "s are" },
         cli::command_for_config("status --leftovers", globals.config_source.recovery_path())
     );
+    if report.deleted > 0 {
+        println!(
+            "kei also keeps its record of {} saved file{} of photos deleted in iCloud.",
+            report.deleted,
+            if report.deleted == 1 { "" } else { "s" }
+        );
+    }
     Ok(())
 }
 

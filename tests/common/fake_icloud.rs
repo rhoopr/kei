@@ -35,6 +35,8 @@ pub struct Photo {
     pub filename: String,
     pub item_type: &'static str,
     pub bytes: Vec<u8>,
+    /// iCloud removed the photo for good: its page only says so.
+    pub removed: bool,
 }
 
 pub fn corpus(file: &str) -> Vec<u8> {
@@ -57,6 +59,7 @@ pub fn photo(name: &str, filename: &str, file: &str) -> Photo {
         filename: filename.to_owned(),
         item_type,
         bytes: corpus(file),
+        removed: false,
     }
 }
 
@@ -72,6 +75,7 @@ pub fn jpeg_of_size(name: &str, filename: &str, size: usize) -> Photo {
         filename: filename.to_owned(),
         item_type: "public.jpeg",
         bytes,
+        removed: false,
     }
 }
 
@@ -152,8 +156,31 @@ impl FakeICloud {
         self.photos.lock().unwrap().push(photo);
     }
 
+    /// Remove `name` for good: the next page says so.
+    pub fn remove(&self, name: &str) {
+        let mut photo = self.latest(name).unwrap();
+        photo.removed = true;
+        self.photos.lock().unwrap().push(photo);
+    }
+
+    /// List `name` no more, not even as removed, as iCloud does in a later
+    /// listing from the start.
+    pub fn forget(&self, name: &str) {
+        self.photos
+            .lock()
+            .unwrap()
+            .retain(|photo| photo.name != name);
+    }
+
     pub fn records(&self, photo: &Photo) -> [Value; 2] {
         let zone = json!({"zoneName": ZONE, "ownerRecordName": "_defaultOwner"});
+        if photo.removed {
+            let gone = |name: String| json!({"recordName": name, "zoneID": zone, "deleted": true});
+            return [
+                gone(format!("{}-master", photo.name)),
+                gone(photo.name.clone()),
+            ];
+        }
         let checksum =
             base64::engine::general_purpose::STANDARD.encode(Sha256::digest(&photo.bytes));
         [
