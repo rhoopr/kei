@@ -17,7 +17,8 @@ pub(crate) struct Catalog<'c> {
 
 impl Catalog<'_> {
     /// Photos deleted in iCloud, or purged since, with when iCloud says
-    /// each was deleted, if it says. Shared Library stand-ins are left out.
+    /// each was deleted, if it says. A Shared Library stand-in is left out
+    /// unless it has a copy, saved before its photo moved there.
     pub(crate) fn deletions(&self) -> anyhow::Result<Deletions> {
         Ok(Deletions::new(deletions(self.conn)?))
     }
@@ -202,6 +203,9 @@ fn stored_date(row: &rusqlite::Row<'_>, idx: usize) -> Option<crate::dates::Time
 
 fn deletions(conn: &Connection) -> anyhow::Result<Vec<Deletion>> {
     // A master is named only when no photo still in iCloud uses it.
+    // A photo saved before it moved to the Shared Library left a stand-in
+    // with a copy, which can be the last one (#1457). The linked photo says
+    // whether it was deleted, or the stand-in when kei never saw that photo.
     let mut stmt = conn.prepare(
         "SELECT a.zone, a.name,
                 CASE WHEN COALESCE(m.purged, 0) = 1 OR NOT EXISTS (
@@ -212,7 +216,16 @@ fn deletions(conn: &Connection) -> anyhow::Result<Vec<Deletion>> {
                 json_extract(a.body, '$.fields.dateExpunged.value')
          FROM assets a LEFT JOIN masters m ON m.zone = a.zone AND m.name = a.master
          WHERE a.sparse = 0
-           AND (a.deleted = 1 OR a.purged = 1 OR COALESCE(m.purged, 0) = 1)",
+           AND (a.deleted = 1 OR a.purged = 1 OR COALESCE(m.purged, 0) = 1)
+         UNION ALL
+         SELECT a.zone, a.name, NULL, json_extract(a.body, '$.fields.dateExpunged.value')
+         FROM assets a
+         LEFT JOIN assets l ON l.zone = a.link_zone AND l.name = a.link_name
+         LEFT JOIN masters lm ON lm.zone = l.zone AND lm.name = l.master
+         WHERE a.sparse = 1
+           AND EXISTS (SELECT 1 FROM files f WHERE f.zone = a.zone AND f.asset = a.name)
+           AND CASE WHEN l.name IS NULL THEN a.deleted = 1 OR a.purged = 1
+                    ELSE l.deleted = 1 OR l.purged = 1 OR COALESCE(lm.purged, 0) = 1 END",
     )?;
     let rows = stmt
         .query_map([], |row| {

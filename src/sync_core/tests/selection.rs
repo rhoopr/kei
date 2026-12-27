@@ -757,6 +757,53 @@ async fn stand_ins_for_an_unselected_shared_library_are_counted() {
     );
 }
 
+/// #1457: a photo saved from the personal library and then moved to the
+/// Shared Library keeps its copy, not wanted. Once the photo is deleted, that
+/// copy may be the last one, so it is recorded as a deleted photo's. While
+/// the photo is still in iCloud it is not.
+#[tokio::test]
+async fn a_copy_of_a_photo_moved_to_the_shared_library_and_deleted_is_recorded_as_deleted() {
+    let h = Harness::new().await;
+    for (master, name, asset_name) in [("M1", "IMG_1.JPG", "A1"), ("M2", "IMG_2.JPG", "A2")] {
+        let record = h.master(master, name, &jpeg(name)).await;
+        h.push(record);
+        h.push(asset(asset_name, master));
+    }
+    assert!(h.run().await.complete());
+    let deleted_names = async || -> Vec<String> {
+        let deletions = h.state().await.deletions().await.unwrap();
+        deletions
+            .into_iter()
+            .map(|deletion| deletion.name)
+            .collect()
+    };
+
+    h.push(stand_in("A1", "S1"));
+    h.push(stand_in("A2", "S2"));
+    h.run().await;
+    assert!(!only_row(&h, "A1").await.3, "the copy is not wanted");
+    assert!(deleted_names().await.is_empty());
+
+    // The Shared Library is not selected: only the stand-in says so.
+    h.push(json!({"recordName": "A1", "deleted": true}));
+    h.run().await;
+    assert_eq!(deleted_names().await, ["A1"]);
+
+    // It is selected: the linked photo decides.
+    h.zones.lock().unwrap().push(SHARED.into());
+    let record = h.master("MS2", "IMG_S2.JPG", &jpeg("shared")).await;
+    h.push_to(SHARED, record);
+    h.push_to(SHARED, asset("S2", "MS2"));
+    h.push(json!({"recordName": "A2", "deleted": true}));
+    h.run().await;
+    assert_eq!(deleted_names().await, ["A1"]);
+    h.push_to(SHARED, json!({"recordName": "S2", "deleted": true}));
+    h.run().await;
+    let mut names = deleted_names().await;
+    names.sort();
+    assert_eq!(names, ["A1", "A2", "S2"]);
+}
+
 /// A slash in an album's name is part of the name, not a folder of its own.
 #[tokio::test]
 async fn an_album_with_a_slash_in_its_name_is_one_folder() {
