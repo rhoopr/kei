@@ -15,7 +15,7 @@ WORKFLOWS = Path(__file__).resolve().parents[2] / ".github/workflows"
 LOST = "The job was not acquired by Runner of type hosted even after multiple attempts"
 CAPACITY = "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times."
 SUPERSEDED = "Canceling since a higher priority waiting request for pr-baseline-1 exists"
-MACOS = "Tests / Test (macos-latest)"
+MACOS = "macOS (not required) / Test (macos-latest)"
 
 
 def job(name: str, conclusion: str = "success", *, runner: int = 7, notes: tuple[str, ...] = ()) -> dict:
@@ -95,6 +95,9 @@ class LostRunnerTests(unittest.TestCase):
     def test_a_job_that_never_got_a_machine_is_rerun_until_it_runs(self):
         self.assertEqual(GitHub(LOST_RUN, PASSED).retry(), 1)
         self.assertEqual(GitHub(LOST_RUN, LOST_RUN, LOST_RUN, PASSED).retry(), 3)
+
+    def test_a_lost_macos_job_is_rerun_when_the_required_check_passed(self):
+        self.assertEqual(GitHub([LINUX, waiting(), job("CI")], PASSED).retry(), 1)
 
     def test_a_rerun_that_really_fails_is_not_rerun(self):
         self.assertEqual(GitHub(LOST_RUN, [LINUX, job(MACOS, "failure"), GATE]).retry(), 1)
