@@ -300,7 +300,7 @@ kei verify --checksums
 |---|---|
 | `--checksums` | Also compare each file with its recorded checksum. Files with no recorded checksum are counted separately. This reads every file, so it takes a while on a large library. |
 
-Checksums are compared with what kei recorded, not with iCloud. A different checksum can mean you edited the file. Locally modified copies are counted on their own line and never fail the check. Copies your selection no longer wants are counted separately, and the files still on disk for them are listed. `verify` exits with an error when files are missing, different or unreadable. To download missing files again, run [`reconcile`](#reconcile). [Backup maintenance](backup-maintenance.md#unfinished-work-and-health) has the details.
+Checksums are compared with what kei recorded, not with iCloud. A different checksum can mean you edited the file. Locally modified copies are counted on their own line and never fail the check. Copies your selection no longer wants are counted separately, and the files still on disk for them are listed. Copies of photos deleted in iCloud may be the only ones left, so they have their own line and are never listed for removal; a damaged or unreadable one fails the check, a missing one does not. `verify` exits with an error when files are missing, different or unreadable. To download missing files again, run [`reconcile`](#reconcile). [Backup maintenance](backup-maintenance.md#unfinished-work-and-health) has the details.
 
 What it changes: nothing, apart from upgrading an older release's state database on first use.
 

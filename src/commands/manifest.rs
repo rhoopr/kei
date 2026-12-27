@@ -8,7 +8,7 @@ use serde::Serialize;
 use crate::cli;
 use crate::config;
 use crate::sync_core::plan::SMART_KEY_PREFIX;
-use crate::sync_core::state::{Catalog, CatalogFile, Deletion, ImportedCopy};
+use crate::sync_core::state::{Catalog, CatalogFile, Deletions, ImportedCopy};
 use crate::types::{AssetItemType, AssetVersionSize};
 
 /// One local copy in the catalog.
@@ -189,43 +189,6 @@ impl AlbumNames {
     }
 }
 
-/// Photos deleted in iCloud, by the identities manifest rows carry.
-#[derive(Default)]
-struct Deletions {
-    /// By `(zone, asset record name)`, as copy rows name their photo.
-    by_asset: HashMap<(String, String), Option<crate::dates::Timestamp>>,
-    /// By asset or master record name, as the previous release recorded a
-    /// carried-over copy's photo, possibly under another zone.
-    by_identity: HashMap<String, Option<crate::dates::Timestamp>>,
-}
-
-impl Deletions {
-    fn new(deletions: Vec<Deletion>) -> Self {
-        let mut out = Self::default();
-        for deletion in deletions {
-            out.by_identity
-                .insert(deletion.name.clone(), deletion.deleted_at);
-            if let Some(master) = deletion.master {
-                out.by_identity.insert(master, deletion.deleted_at);
-            }
-            out.by_asset
-                .insert((deletion.zone, deletion.name), deletion.deleted_at);
-        }
-        out
-    }
-
-    /// `Some` when the row's photo was deleted, with its date if known.
-    fn of_row(&self, zone: &str, asset: &str) -> Option<Option<crate::dates::Timestamp>> {
-        self.by_asset
-            .get(&(zone.to_owned(), asset.to_owned()))
-            .copied()
-    }
-
-    fn of_identity(&self, identity: &str) -> Option<Option<crate::dates::Timestamp>> {
-        self.by_identity.get(identity).copied()
-    }
-}
-
 /// The `kei status` word for a recorded copy state: `saved`, `owed`,
 /// `failed`, `locally_modified` or `needs_you`. A file waiting to be checked
 /// and taken over is owed, as `kei status` counts it. A copy kept from a new
@@ -276,7 +239,7 @@ fn write_manifest(
     format: cli::ManifestFormat,
     out: impl Write,
 ) -> anyhow::Result<()> {
-    let deletions = Deletions::new(catalog.deletions()?);
+    let deletions = catalog.deletions()?;
     let names = AlbumNames::new(catalog.album_titles()?);
     match format {
         cli::ManifestFormat::Json => write_rows(

@@ -1,5 +1,7 @@
 //! Read-only views of the state for status, verify and reconcile, and the run log.
 
+use std::collections::HashMap;
+
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::icloud::photos::enc::decode_stored_entry;
@@ -15,9 +17,10 @@ pub(crate) struct Catalog<'c> {
 
 impl Catalog<'_> {
     /// Photos deleted in iCloud, or purged since, with when iCloud says
-    /// each was deleted, if it says. Shared Library stand-ins are left out.
-    pub(crate) fn deletions(&self) -> anyhow::Result<Vec<Deletion>> {
-        deletions(self.conn)
+    /// each was deleted, if it says. A Shared Library stand-in is left out
+    /// unless it has a copy, saved before its photo moved there.
+    pub(crate) fn deletions(&self) -> anyhow::Result<Deletions> {
+        Ok(Deletions::new(deletions(self.conn)?))
     }
 
     /// Every file row, ordered by path, handed to `visit` one at a time. An
@@ -27,6 +30,26 @@ impl Catalog<'_> {
         visit: impl FnMut(CatalogFile) -> anyhow::Result<()>,
     ) -> anyhow::Result<()> {
         each_catalog_file(self.conn, visit)
+    }
+
+    /// Every file row without its photo's stored records, ordered by path.
+    pub(crate) fn listed_files(&self) -> anyhow::Result<Vec<ListedFile>> {
+        let mut out = Vec::new();
+        each_file(self.conn, |file| {
+            out.push(file);
+            Ok(())
+        })?;
+        Ok(out)
+    }
+
+    /// Every carried-over copy no row has taken over, ordered by path.
+    pub(crate) fn listed_imported(&self) -> anyhow::Result<Vec<ImportedCopy>> {
+        let mut out = Vec::new();
+        self.each_imported(|copy| {
+            out.push(copy);
+            Ok(())
+        })?;
+        Ok(out)
     }
 
     /// Every album's name, deleted albums included, as `(zone, record name,
@@ -180,6 +203,9 @@ fn stored_date(row: &rusqlite::Row<'_>, idx: usize) -> Option<crate::dates::Time
 
 fn deletions(conn: &Connection) -> anyhow::Result<Vec<Deletion>> {
     // A master is named only when no photo still in iCloud uses it.
+    // A photo saved before it moved to the Shared Library left a stand-in
+    // with a copy, which can be the last one (#1457). The linked photo says
+    // whether it was deleted, or the stand-in when kei never saw that photo.
     let mut stmt = conn.prepare(
         "SELECT a.zone, a.name,
                 CASE WHEN COALESCE(m.purged, 0) = 1 OR NOT EXISTS (
@@ -190,7 +216,16 @@ fn deletions(conn: &Connection) -> anyhow::Result<Vec<Deletion>> {
                 json_extract(a.body, '$.fields.dateExpunged.value')
          FROM assets a LEFT JOIN masters m ON m.zone = a.zone AND m.name = a.master
          WHERE a.sparse = 0
-           AND (a.deleted = 1 OR a.purged = 1 OR COALESCE(m.purged, 0) = 1)",
+           AND (a.deleted = 1 OR a.purged = 1 OR COALESCE(m.purged, 0) = 1)
+         UNION ALL
+         SELECT a.zone, a.name, NULL, json_extract(a.body, '$.fields.dateExpunged.value')
+         FROM assets a
+         LEFT JOIN assets l ON l.zone = a.link_zone AND l.name = a.link_name
+         LEFT JOIN masters lm ON lm.zone = l.zone AND lm.name = l.master
+         WHERE a.sparse = 1
+           AND EXISTS (SELECT 1 FROM files f WHERE f.zone = a.zone AND f.asset = a.name)
+           AND CASE WHEN l.name IS NULL THEN a.deleted = 1 OR a.purged = 1
+                    ELSE l.deleted = 1 OR l.purged = 1 OR COALESCE(lm.purged, 0) = 1 END",
     )?;
     let rows = stmt
         .query_map([], |row| {
@@ -215,6 +250,47 @@ pub(crate) struct Deletion {
     pub(crate) master: Option<String>,
     /// iCloud's `dateExpunged`, when the record carries one.
     pub(crate) deleted_at: Option<crate::dates::Timestamp>,
+}
+
+/// Photos deleted in iCloud, by the identities copies carry.
+#[derive(Debug, Default)]
+pub(crate) struct Deletions {
+    /// By `(zone, asset record name)`, as copy rows name their photo.
+    by_asset: HashMap<(String, String), Option<crate::dates::Timestamp>>,
+    /// By asset or master record name, as the previous release recorded a
+    /// carried-over copy's photo, possibly under another zone.
+    by_identity: HashMap<String, Option<crate::dates::Timestamp>>,
+}
+
+impl Deletions {
+    fn new(deletions: Vec<Deletion>) -> Self {
+        let mut out = Self::default();
+        for deletion in deletions {
+            out.by_identity
+                .insert(deletion.name.clone(), deletion.deleted_at);
+            if let Some(master) = deletion.master {
+                out.by_identity.insert(master, deletion.deleted_at);
+            }
+            out.by_asset
+                .insert((deletion.zone, deletion.name), deletion.deleted_at);
+        }
+        out
+    }
+
+    /// `Some` when the row's photo was deleted, with its date if known.
+    pub(crate) fn of_row(
+        &self,
+        zone: &str,
+        asset: &str,
+    ) -> Option<Option<crate::dates::Timestamp>> {
+        self.by_asset
+            .get(&(zone.to_owned(), asset.to_owned()))
+            .copied()
+    }
+
+    pub(crate) fn of_identity(&self, identity: &str) -> Option<Option<crate::dates::Timestamp>> {
+        self.by_identity.get(identity).copied()
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -398,7 +474,7 @@ impl State {
         .await
     }
 
-    /// As [`Catalog::deletions`].
+    /// The rows behind [`Catalog::deletions`].
     #[cfg(test)]
     pub(crate) async fn deletions(&self) -> anyhow::Result<Vec<Deletion>> {
         self.with(|conn| deletions(conn)).await
@@ -425,15 +501,7 @@ impl State {
     /// Copies carried over from the previous engine that no row has taken
     /// over yet.
     pub(crate) async fn list_imported(&self) -> anyhow::Result<Vec<ImportedCopy>> {
-        self.read_catalog(|catalog| {
-            let mut out = Vec::new();
-            catalog.each_imported(|copy| {
-                out.push(copy);
-                Ok(())
-            })?;
-            Ok(out)
-        })
-        .await
+        self.read_catalog(|catalog| catalog.listed_imported()).await
     }
 
     pub(crate) async fn zones(&self) -> anyhow::Result<Vec<ZoneRow>> {

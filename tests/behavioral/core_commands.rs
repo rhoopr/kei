@@ -319,6 +319,19 @@ fn verify_never_fails_on_locally_modified_copies() {
     );
 }
 
+/// The file names `kei verify` says the user can remove.
+fn listed_for_removal(out: &str) -> Vec<String> {
+    out.lines()
+        .skip_while(|line| !line.starts_with("No longer selected, still on disk"))
+        .skip(1)
+        .take_while(|line| !line.is_empty())
+        .map(|line| {
+            let path = std::path::Path::new(line.trim_start());
+            path.file_name().unwrap().to_string_lossy().into_owned()
+        })
+        .collect()
+}
+
 /// A copy the selection no longer wants is not part of the backup: whether
 /// its file is still there, removed, unreadable or changed, `kei verify`
 /// passes. Files still on disk are listed so the user can remove them,
@@ -417,17 +430,7 @@ fn verify_lists_unselected_copies_and_never_fails_on_them() {
                 && !out.contains("DIFFERENT:"),
             "{out}"
         );
-        let listed: Vec<String> = out
-            .lines()
-            .skip_while(|line| !line.starts_with("No longer selected, still on disk"))
-            .skip(1)
-            .take_while(|line| !line.is_empty())
-            .map(|line| {
-                let path = std::path::Path::new(line.trim_start());
-                path.file_name().unwrap().to_string_lossy().into_owned()
-            })
-            .collect();
-        assert_eq!(listed, ["dup.jpg"], "{out}");
+        assert_eq!(listed_for_removal(&out), ["dup.jpg"], "{out}");
     }
     let out = stdout(&mut kei(root, &["verify", "--checksums"]));
     assert!(out.contains("Checksum verified:              2"), "{out}");
@@ -440,6 +443,200 @@ fn verify_lists_unselected_copies_and_never_fails_on_them() {
     // A selected copy's missing file still fails the check.
     std::fs::remove_file(root.join("kept.jpg")).unwrap();
     kei(root, &["verify"]).assert().failure();
+}
+
+/// Record `asset` in the catalog as deleted in iCloud, or as removed for good
+/// (`purged`), and its copy as no longer wanted.
+fn delete_photo(state: &std::path::Path, asset: &str, purged: bool) {
+    let conn = rusqlite::Connection::open(state).unwrap();
+    conn.execute(
+        "INSERT INTO assets (zone, name, master, body, deleted, hidden, purged, dirty)
+         VALUES ('PrimarySync', ?1, 'M-' || ?1, '{}', ?2, 0, ?3, 0)",
+        rusqlite::params![asset, i64::from(!purged), i64::from(purged)],
+    )
+    .unwrap();
+    let copies = conn
+        .execute("UPDATE files SET wanted = 0 WHERE asset = ?1", [asset])
+        .unwrap();
+    assert_eq!(copies, 1, "{asset}");
+}
+
+/// The output of a `kei verify` that fails, and its error.
+fn failed(cmd: &mut assert_cmd::Command) -> (String, String) {
+    let assert = cmd.assert().failure().code(1);
+    let output = assert.get_output();
+    (
+        String::from_utf8(output.stdout.clone()).unwrap(),
+        String::from_utf8(output.stderr.clone()).unwrap(),
+    )
+}
+
+/// #1457: a copy of a photo deleted in iCloud, also one iCloud has removed
+/// for good, may be the last one. `kei verify` never lists it for removal,
+/// and passes while it is intact, missing, without a checksum or locally
+/// modified.
+#[test]
+fn verify_keeps_copies_of_photos_deleted_in_icloud_apart() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let state = core_state(root);
+    for (path, state_name, sha256, on_disk) in [
+        ("deleted.jpg", "done", Some(sha256_hex(b"good")), true),
+        ("purged.jpg", "done", Some(sha256_hex(b"good")), true),
+        ("gone.jpg", "done", Some(sha256_hex(b"good")), false),
+        ("nosum.jpg", "done", None, true),
+        ("edited.jpg", "modified", Some(sha256_hex(b"kei!")), true),
+        // A merged duplicate or an old album copy: iCloud still has its photo.
+        ("dup.jpg", "done", Some(sha256_hex(b"good")), true),
+    ] {
+        if on_disk {
+            std::fs::write(root.join(path), b"good").unwrap();
+        }
+        add_file(&state, path, state_name, sha256.as_deref(), None);
+    }
+    for path in ["deleted.jpg", "gone.jpg", "nosum.jpg", "edited.jpg"] {
+        delete_photo(&state, path, false);
+    }
+    delete_photo(&state, "purged.jpg", true);
+    rusqlite::Connection::open(&state)
+        .unwrap()
+        .execute_batch(
+            "UPDATE files SET wanted = 0 WHERE path = 'dup.jpg';
+             INSERT INTO assets (zone, name, master, body, deleted, hidden, dirty)
+                 VALUES ('PrimarySync', 'dup.jpg', 'M-dup', '{}', 0, 0, 0);",
+        )
+        .unwrap();
+
+    for (args, breakdown) in [
+        (
+            &["verify"][..],
+            "3 on disk, 1 no longer on disk, 1 locally modified, counted on that line",
+        ),
+        (
+            &["verify", "--checksums"],
+            "2 verified, 1 with no checksum recorded, 1 no longer on disk, 1 locally modified, \
+             counted on that line",
+        ),
+    ] {
+        let out = stdout(&mut kei(root, args));
+        for expected in [
+            "Verifying 0 saved copies, 5 copies of photos deleted in iCloud and 1 copies no \
+             longer selected...",
+            &format!("Deleted in iCloud, kept by kei: 5 (may be your only copies: {breakdown})\n"),
+            "No longer selected:             1 (not part of the backup: 1 still on disk, 0 removed)",
+            "Missing:                        0",
+        ] {
+            assert!(out.contains(expected), "missing {expected:?} in:\n{out}");
+        }
+        assert_eq!(listed_for_removal(&out), ["dup.jpg"], "{out}");
+    }
+}
+
+/// #1457: a damaged or unreadable copy of a photo deleted in iCloud fails the
+/// check, and the error does not suggest a download kei cannot do.
+#[test]
+fn verify_fails_on_a_damaged_copy_of_a_photo_deleted_in_icloud() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let state = core_state(root);
+    std::fs::write(root.join("deleted.jpg"), b"bad!").unwrap();
+    std::fs::write(root.join("purged.jpg"), b"bad!").unwrap();
+    for (path, purged) in [("deleted.jpg", false), ("purged.jpg", true)] {
+        add_file(&state, path, "done", Some(&sha256_hex(b"good")), None);
+        delete_photo(&state, path, purged);
+    }
+
+    // Without --checksums the damage is not looked for.
+    let out = stdout(&mut kei(root, &["verify"]));
+    assert!(
+        out.contains("Deleted in iCloud, kept by kei: 2 (may be your only copies: 2 on disk)"),
+        "{out}"
+    );
+    let (out, error) = failed(&mut kei(root, &["verify", "--checksums"]));
+    for path in ["deleted.jpg", "purged.jpg"] {
+        let line = format!(
+            "DIFFERENT: {} ({path}) - deleted in iCloud; does not match the SHA-256 kei recorded",
+            root.join(path).display()
+        );
+        assert!(out.contains(&line), "missing {line:?} in:\n{out}");
+    }
+    assert!(
+        out.contains("(may be your only copies: 2 different)"),
+        "{out}"
+    );
+    assert!(listed_for_removal(&out).is_empty(), "{out}");
+    assert!(
+        error.contains("2 files with a different checksum and 0 unreadable paths among the photos deleted in iCloud"),
+        "{error}"
+    );
+    assert!(error.contains("Recently Deleted"), "{error}");
+    assert!(!error.contains("download missing files"), "{error}");
+
+    // A folder at the path cannot be the photo, with or without checksums.
+    for path in ["deleted.jpg", "purged.jpg"] {
+        std::fs::remove_file(root.join(path)).unwrap();
+    }
+    std::fs::create_dir(root.join("deleted.jpg")).unwrap();
+    for args in [&["verify"][..], &["verify", "--checksums"]] {
+        let (out, error) = failed(&mut kei(root, args));
+        assert!(
+            out.contains("(deleted.jpg) - deleted in iCloud; not a regular file"),
+            "{out}"
+        );
+        assert!(
+            out.contains("(may be your only copies: 1 unreadable, 1 no longer on disk)"),
+            "{out}"
+        );
+        assert!(error.contains("1 unreadable paths among"), "{error}");
+    }
+}
+
+/// #1457: two copies whose paths differ only by case are one file on most Mac
+/// and Windows disks. An old album copy is not listed for removal while it
+/// may be a deleted photo's file, and a deleted photo's copy whose path holds
+/// another copy's intact bytes is not reported as damaged.
+#[test]
+fn verify_handles_a_deleted_photos_path_shared_with_another_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let state = core_state(root);
+    for (path, on_disk, recorded) in [
+        ("album.jpg", b"last", b"last"),
+        ("ALBUM.JPG", b"last", b"last"),
+        ("kept.jpg", b"kept", b"kept"),
+        ("KEPT.JPG", b"kept", b"mine"),
+    ] {
+        std::fs::write(root.join(path), on_disk).unwrap();
+        add_file(&state, path, "done", Some(&sha256_hex(recorded)), None);
+    }
+    delete_photo(&state, "ALBUM.JPG", false);
+    delete_photo(&state, "KEPT.JPG", false);
+    rusqlite::Connection::open(&state)
+        .unwrap()
+        .execute_batch(
+            "UPDATE files SET wanted = 0 WHERE path = 'album.jpg';
+             UPDATE files SET path_key = lower(path);",
+        )
+        .unwrap();
+
+    let out = stdout(&mut kei(root, &["verify", "--checksums"]));
+    assert!(listed_for_removal(&out).is_empty(), "{out}");
+    assert!(
+        out.contains("1 not listed because they may be the file of a copy kei keeps"),
+        "{out}"
+    );
+    assert!(
+        out.contains("1 verified, 1 not checked because another copy has the same file"),
+        "{out}"
+    );
+
+    // Bytes neither copy recorded are damage.
+    std::fs::write(root.join("KEPT.JPG"), b"bad!").unwrap();
+    let (out, _) = failed(&mut kei(root, &["verify", "--checksums"]));
+    assert!(
+        out.contains("(KEPT.JPG) - deleted in iCloud; does not match"),
+        "{out}"
+    );
 }
 
 /// Past the listing cap, `kei verify` points to the manifest, which lists
@@ -467,7 +664,10 @@ fn verify_points_to_the_manifest_past_the_unselected_listing_cap() {
         "{out}"
     );
     assert!(
-        out.contains("manifest --format csv` lists every copy"),
+        out.contains(
+            "manifest --format csv` lists every copy; those with `selected` false and \
+             `is_deleted` false are no longer selected."
+        ),
         "{out}"
     );
     assert!(

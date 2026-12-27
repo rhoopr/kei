@@ -158,9 +158,19 @@ Changing `folder_structure`, naming or `edited_as_primary` does not rename exist
 These are counted on their own lines and never fail the check:
 
 - **Locally modified copies.**
-- **Copies the selection no longer wants**, such as album copies of a photo that left the album. They are not part of the backup. kei lists up to 200 that are still on disk; you can remove them with their `.xmp` sidecars. [`kei manifest`](manifest.md) has every one, with `selected` false.
+- **Copies the selection no longer wants**, such as album copies of a photo that left the album. They are not part of the backup. kei lists up to 200 that are still on disk; you can remove them with their `.xmp` sidecars. [`kei manifest`](manifest.md) has every one, with `selected` and `is_deleted` both false.
 
-A file is not listed when a copy kei keeps has the same path, or one that differs only by case or Unicode form, because on most Mac and Windows disks those are one file. kei keeps the record of a copy whose file you removed. If the selection wants that copy again, the next sync downloads it.
+**Copies of photos deleted in iCloud** are counted on their own line. iCloud removes a deleted photo for good after about 30 days, and then kei's file may be the only one left. kei never lists these for removal. The extra photo left after you merge duplicates in Photos can be one of them.
+
+- A copy that is damaged (with `--checksums`) or cannot be read fails the check.
+- A missing one does not, because you may have removed it on purpose.
+
+kei cannot download a photo again while it is deleted. If one of these copies is damaged:
+
+1. If the photo is still in Recently Deleted, recover it in the Photos app and run `kei sync`. Then follow [Repair a confirmed damaged copy](#repair-a-confirmed-damaged-copy).
+2. Otherwise, restore the file from another backup.
+
+A file is not listed for removal when a copy kei keeps, or a copy of a photo deleted in iCloud, has the same path, or one that differs only by case or Unicode form, because on most Mac and Windows disks those are one file. kei keeps the record of a copy whose file you removed. If the selection wants that copy again, the next sync downloads it.
 
 ### Reporting a problem
 

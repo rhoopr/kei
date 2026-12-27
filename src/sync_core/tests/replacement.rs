@@ -274,6 +274,40 @@ async fn confirmed_damage_is_replaced_by_the_next_sync_only_while_unchanged() {
     assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("one"));
 }
 
+/// #1457: what `kei verify` tells the user to do about a damaged copy of a
+/// photo in Recently Deleted. Recovering the photo alone does not repair the
+/// file; confirming the damage afterwards does.
+#[tokio::test]
+async fn a_damaged_copy_of_a_recovered_photo_is_replaced_once_confirmed() {
+    let h = Harness::new().await;
+    let record = h.master("M1", "IMG_0001.JPG", &jpeg("one")).await;
+    h.push(record);
+    h.push(asset("A1", "M1"));
+    assert!(h.run().await.complete());
+    h.push(deleted(asset("A1", "M1")));
+    assert!(h.run().await.complete());
+    assert!(!only_row(&h, "A1").await.3, "the copy is not wanted");
+    let path = h.photos().join("2023/IMG_0001.JPG");
+    let damaged = b"\xFF\xD8\xFF\xE0damaged";
+    std::fs::write(&path, damaged).unwrap();
+
+    h.push(asset("A1", "M1"));
+    let recovered = h.run().await;
+    assert!(recovered.complete(), "{recovered:?}");
+    assert!(only_row(&h, "A1").await.3, "the copy is wanted again");
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), damaged);
+
+    let state = h.state().await;
+    let token = format!("{}:{}", sha256_hex(damaged), damaged.len());
+    crate::commands::reconcile::inspect(&state, &h.photos(), &path, Some(&token))
+        .await
+        .unwrap();
+    drop(state);
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("one"));
+}
+
 #[tokio::test]
 async fn contract_temp_file_delete_requires_durable_ownership_a_replacement_published_before_a_crash_settles_its_displaced_copy()
  {
