@@ -132,17 +132,29 @@ jobs:
       - run: cargo test --locked --no-default-features
 
   # The complete all-feature offline suite main runs: on Linux for every code
-  # change, and on macOS and Windows too for PRs that change file
-  # publication, metadata writers, platform cfg code or build inputs.
+  # change, and on Windows too for PRs that change file publication, metadata
+  # writers, platform cfg code or build inputs.
   tests:
     name: Tests
     needs: route
     if: needs.route.outputs.build == 'true'
     uses: ./.github/workflows/platform-tests.yml
     with:
-      platforms: ${{ needs.route.outputs.platform == 'true' && '["ubuntu-latest", "macos-latest", "windows-latest"]' || '["ubuntu-latest"]' }}
+      platforms: ${{ needs.route.outputs.platform == 'true' && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest"]' }}
 
-  # Single required check. Fails unless every job the route selected succeeded.
+  # The same suite on macOS, for the same PRs as Windows. GitHub is often short
+  # of macOS machines, so the CI check below does not wait for this job. Main
+  # runs it again after the merge.
+  macos:
+    name: macOS (not required)
+    needs: route
+    if: needs.route.outputs.platform == 'true'
+    uses: ./.github/workflows/platform-tests.yml
+    with:
+      platforms: '["macos-latest"]'
+
+  # Single required check. Fails unless every job the route selected succeeded,
+  # except macOS.
   ci:
     name: CI
     if: always()
