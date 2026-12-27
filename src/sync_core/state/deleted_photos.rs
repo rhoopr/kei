@@ -63,7 +63,8 @@ const PHOTOS: &str = "(SELECT f.zone AS photo_zone, f.asset AS photo_name
 
 impl State {
     /// Copy the copy rows at `paths`, with the records of their photos, from
-    /// `old` as they are. Returns how many copies were stored.
+    /// `old`, whose photos count as removed for good until a listing reports
+    /// them. `self` holds no photo yet. Returns how many copies were stored.
     pub(crate) async fn copy_deleted_photos(
         &self,
         old: &Self,
@@ -82,6 +83,11 @@ impl State {
             copy("INSERT OR IGNORE INTO assets", ASSET_COLUMNS, PHOTOS)?;
             copy("INSERT OR IGNORE INTO masters", MASTER_COLUMNS, &masters)?;
             let copies = copy("INSERT INTO files", FILE_COLUMNS, "files WHERE path = ?1")?;
+            // iCloud may have removed the photo for good since, which no
+            // listing would say, and a copy in the Recently Deleted folder
+            // would stay wanted forever. The next listing clears this for a
+            // photo iCloud still has.
+            tx.execute("UPDATE assets SET purged = 1 WHERE deleted = 1", [])?;
             tx.commit()?;
             Ok(copies)
         })

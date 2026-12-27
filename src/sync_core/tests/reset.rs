@@ -370,40 +370,77 @@ async fn a_reset_keeps_the_copy_of_a_photo_deleted_in_the_shared_library() {
 }
 
 /// #1479: with the Recently Deleted folder selected, a deleted photo also has
-/// a copy there that is wanted. iCloud removes the photo for good before the
-/// next sync, so no listing says so: both copies stay on record as they were.
+/// a copy there. iCloud removes the photo for good before the reset's next
+/// sync, so no listing says so. As without a reset, both copies stay on
+/// record and neither is wanted, so one that was owed is not owed forever.
 #[tokio::test]
-async fn a_reset_keeps_the_recently_deleted_folders_copy_of_a_removed_photo() {
+async fn a_reset_stops_wanting_the_recently_deleted_folders_copy_of_a_removed_photo() {
+    for owed in [false, true] {
+        let h = Harness::new().await;
+        let owner = account("reset@example.invalid");
+        let copies = recently_deleted_photo(&h, &owner).await;
+        if owed {
+            edit_state(
+                &h,
+                "UPDATE files SET state = 'pending' WHERE wanted = 1",
+                [],
+            );
+        }
+        let before = snapshot(&h.photos());
+
+        no_longer_listed(&h, "PrimarySync", &["A1", "M1"]);
+        assert_eq!(reset_state(&h, &owner).await, (0, 2));
+        assert_eq!(deleted_names(&h).await, ["A1"]);
+        for _ in 0..2 {
+            let report = h.run().await;
+            assert!(report.complete(), "owed {owed}: {report:?}");
+            assert_eq!(downloads(&report), 0);
+            assert_eq!(report.completeness.done, 0, "no copy is wanted");
+            assert_eq!(leftovers_after_cleanup(&h).await, [""; 0]);
+            assert_eq!(row_paths(&h), copies);
+            assert_eq!(deleted_names(&h).await, ["A1"]);
+            assert_eq!(snapshot(&h.photos()), before);
+        }
+    }
+}
+
+/// #1479: a photo still in Recently Deleted after a reset is listed as such,
+/// so the folder's copy stays wanted.
+#[tokio::test]
+async fn a_reset_still_wants_the_recently_deleted_folders_copy_of_a_listed_photo() {
     let h = Harness::new().await;
+    let owner = account("reset@example.invalid");
+    let copies = recently_deleted_photo(&h, &owner).await;
+    let before = snapshot(&h.photos());
+
+    assert_eq!(reset_state(&h, &owner).await, (0, 2));
+    for _ in 0..2 {
+        let report = h.run().await;
+        assert!(report.complete(), "{report:?}");
+        assert_eq!(downloads(&report), 0);
+        assert_eq!(report.completeness.done, 1, "the folder's copy is wanted");
+        assert_eq!(leftovers_after_cleanup(&h).await, [""; 0]);
+        assert_eq!(row_paths(&h), copies);
+        assert_eq!(deleted_names(&h).await, ["A1"]);
+        assert_eq!(snapshot(&h.photos()), before);
+    }
+}
+
+/// Save photo A1, then delete it with the Recently Deleted folder selected.
+/// Returns its two copies, as [`row_paths`] does.
+async fn recently_deleted_photo(h: &Harness, owner: &AccountOwner) -> Vec<(String, String)> {
     *h.tweak.lock().unwrap() = Some(|config| {
         config.smart_folders = crate::selection::SmartFolderSelector::Named {
             included: ["Recently Deleted".to_owned()].into(),
             excluded: Default::default(),
         };
     });
-    let owner = account("reset@example.invalid");
-    saved_photo(&h, &owner).await;
+    saved_photo(h, owner).await;
     h.push(deleted(asset("A1", "M1")));
     assert!(h.run().await.complete());
-    let copies = row_paths(&h);
+    let copies = row_paths(h);
     assert_eq!(copies.len(), 2, "{copies:?}");
-    let before = snapshot(&h.photos());
-
-    no_longer_listed(&h, "PrimarySync", &["A1", "M1"]);
-    assert_eq!(reset_state(&h, &owner).await, (0, 2));
-    for _ in 0..2 {
-        let report = h.run().await;
-        assert!(report.complete(), "{report:?}");
-        assert_eq!(downloads(&report), 0);
-        assert_eq!(
-            report.completeness.done, 1,
-            "only the folder's copy is wanted"
-        );
-        assert_eq!(leftovers_after_cleanup(&h).await, [""; 0]);
-        assert_eq!(row_paths(&h), copies);
-        assert_eq!(deleted_names(&h).await, ["A1"]);
-        assert_eq!(snapshot(&h.photos()), before);
-    }
+    copies
 }
 
 /// #1479: a deleted photo's copy the user edited stays marked as edited, and
@@ -597,6 +634,52 @@ async fn saved_photo(h: &Harness, owner: &AccountOwner) {
     h.push(record);
     h.push(asset("A1", "M1"));
     assert!(h.run().await.complete());
+}
+
+/// #1479: a deleted photo's copy can be the only one on record, and no sync
+/// expects its file. A reset with the folder unmounted keeps the record too,
+/// and one whose folder the user emptied on purpose has a way through.
+#[tokio::test]
+async fn contract_download_folder_must_hold_saved_copies_a_reset_keeps_the_only_copy_of_a_deleted_photo()
+ {
+    let h = Harness::new().await;
+    let owner = account("reset@example.invalid");
+    saved_photo(&h, &owner).await;
+    h.push(json!({"recordName": "A1", "deleted": true}));
+    assert!(h.run().await.complete());
+    no_longer_listed(&h, "PrimarySync", &["A1", "M1"]);
+    let location = harness_location(&h);
+    let refused = async || {
+        let error = upgrade::reset(&location, &owner, None, reset_lock(&location))
+            .await
+            .unwrap_err();
+        let error = format!("{error:#}");
+        assert!(error.contains("1 saved cop"), "{error}");
+        assert!(
+            error.contains("put any other file in the folder"),
+            "{error}"
+        );
+        assert!(!error.contains("kei reconcile"), "{error}");
+        assert_eq!(deleted_names(&h).await, ["A1"]);
+        error
+    };
+    let away = h.photos().with_file_name("unmounted");
+
+    // Before the first reset, and before a later one.
+    for _ in 0..2 {
+        std::fs::rename(h.photos(), &away).unwrap();
+        assert!(refused().await.contains("is missing"));
+        std::fs::create_dir(h.photos()).unwrap();
+        assert!(refused().await.contains("is empty"));
+        std::fs::remove_dir(h.photos()).unwrap();
+        std::fs::rename(&away, h.photos()).unwrap();
+        assert_eq!(reset_state(&h, &owner).await, (0, 1));
+    }
+
+    std::fs::remove_dir_all(h.photos().join("2023")).unwrap();
+    assert!(refused().await.contains("is empty"));
+    std::fs::write(h.photos().join("note.txt"), "emptied").unwrap();
+    assert_eq!(reset_state(&h, &owner).await, (0, 0));
 }
 
 /// `kei reset state` right after a stopped metadata write forgets the

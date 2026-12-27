@@ -318,7 +318,7 @@ pub(crate) struct ResetReport {
 /// rest are listed as leftovers.
 ///
 /// A copy whose photo kei recorded as deleted is not carried over that way.
-/// Its row and its photo's records go into the new state as they are: iCloud
+/// Its row and its photo's records are copied into the new state: iCloud
 /// never lists a photo again once it removed it for good, so nothing would
 /// take over the copy, which can be the last one (#1479).
 ///
@@ -360,13 +360,20 @@ pub(crate) async fn reset(
     let folder = directory
         .map(Path::to_path_buf)
         .or(recorded_directory.clone());
+    // Only a deletion kei recorded counts, never absence.
+    let deletions = old.read_catalog(|catalog| catalog.deletions()).await?;
+    let is_deleted = |copy: &ImportedCopy| deletions.of_row(&copy.zone, &copy.master).is_some();
     if let Some(folder) = &folder {
+        let saved = old.saved_copies().await?;
+        let of_deleted = u64::try_from(saved.iter().filter(|copy| is_deleted(copy)).count())?;
         // CONTRACT: DOWNLOAD_FOLDER_MUST_HOLD_SAVED_COPIES
         // A copy whose file is not found is not carried, so a folder that
         // looks unmounted would lose the record of every saved copy, and
         // the next sync would download the library again. Nothing has been
         // changed yet.
-        if let Some(problem) = super::unmounted_folder_before_reset(&old, folder).await? {
+        if let Some(problem) =
+            super::unmounted_folder_before_reset(&old, folder, of_deleted).await?
+        {
             old.close().await?;
             anyhow::bail!(problem);
         }
@@ -389,11 +396,7 @@ pub(crate) async fn reset(
         }
         copies = present;
     }
-    // Only a deletion kei recorded counts, never absence.
-    let deletions = old.read_catalog(|catalog| catalog.deletions()).await?;
-    let (of_deleted, mut copies): (Vec<_>, Vec<_>) = copies
-        .into_iter()
-        .partition(|copy| deletions.of_row(&copy.zone, &copy.master).is_some());
+    let (of_deleted, mut copies): (Vec<_>, Vec<_>) = copies.into_iter().partition(is_deleted);
     // A saved copy comes first: its path cannot also be a carried-over one,
     // and the insert keeps the first copy of a path.
     copies.extend(old.list_imported().await?);

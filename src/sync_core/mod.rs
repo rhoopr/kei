@@ -909,11 +909,17 @@ async fn recorded_folder_problem(
 /// [`unmounted_folder`] for `kei reset state`, which keeps only the saved
 /// copies whose file it finds in `directory`. Run on the folder the reset
 /// reads, whether or not the setting changed, so a reset never takes an
-/// unmounted folder's copies for deleted ones.
+/// unmounted folder's copies for deleted ones. `of_deleted` counts the copies
+/// of photos deleted in iCloud, which can be the only ones left (#1479). No
+/// sync expects their files and `kei reconcile` does not forget them, so
+/// they only stop a reset that finds the folder missing, empty or
+/// unreadable, and the message has its own way past that.
 pub(crate) async fn unmounted_folder_before_reset(
     state: &State,
     directory: &Path,
+    of_deleted: u64,
 ) -> anyhow::Result<Option<String>> {
+    const UNCHANGED: &str = "The state database was not changed.";
     let recorded = state.get_kv(DIRECTORY_KEY).await?;
     // The filesystem the last cycle saw says nothing about another folder.
     let device = if same_directory(recorded.as_deref(), directory) {
@@ -921,13 +927,16 @@ pub(crate) async fn unmounted_folder_before_reset(
     } else {
         None
     };
-    sampled_folder_problem(
-        state,
-        directory,
-        device,
-        "The state database was not changed.",
-    )
-    .await
+    if let Some(problem) = sampled_folder_problem(state, directory, device, UNCHANGED).await? {
+        return Ok(Some(problem));
+    }
+    let directory = directory.to_path_buf();
+    Ok(tokio::task::spawn_blocking(move || {
+        let emptied = "If you deleted the files on purpose, put any other file in the folder \
+                       and run the reset again.";
+        folder_problem(&directory, of_deleted, None, &[], emptied, UNCHANGED)
+    })
+    .await?)
 }
 
 /// [`folder_problem`] for the copies `state` records, with a sample of
@@ -941,7 +950,7 @@ async fn sampled_folder_problem(
     let (saved, sample) = state.saved_copy_sample(FOLDER_SAMPLE).await?;
     let directory = directory.to_path_buf();
     Ok(tokio::task::spawn_blocking(move || {
-        folder_problem(&directory, saved, device, &sample, outcome)
+        folder_problem(&directory, saved, device, &sample, RECONCILE, outcome)
     })
     .await?)
 }
@@ -994,10 +1003,15 @@ pub(crate) async fn unmounted_folder_before_start(
         }
         let device = parse_device(kv(DEVICE_KEY)?.as_deref());
         let (saved, sample) = state::saved_copy_sample(&conn, FOLDER_SAMPLE)?;
-        Ok(
-            folder_problem(&directory, saved, device, &sample, NOTHING_DOWNLOADED)
-                .map_or(FolderAtStart::Ready, FolderAtStart::Stop),
+        Ok(folder_problem(
+            &directory,
+            saved,
+            device,
+            &sample,
+            RECONCILE,
+            NOTHING_DOWNLOADED,
         )
+        .map_or(FolderAtStart::Ready, FolderAtStart::Stop))
     };
     match tokio::task::spawn_blocking(read).await {
         Ok(Ok(found)) => found,
@@ -1057,20 +1071,27 @@ fn unreadable_folder(error: &std::io::Error) -> (String, String) {
     }
 }
 
+/// What to do about a folder emptied on purpose when a sync expects files
+/// in it.
+const RECONCILE: &str = "If you deleted it, run `kei reconcile` so the next sync downloads the \
+                         missing copies again.";
+
 fn folder_problem(
     directory: &Path,
     saved: u64,
     device: Option<u64>,
     sample: &[String],
+    emptied: &str,
     outcome: &str,
 ) -> Option<String> {
     if saved == 0 {
         return None;
     }
     let mount = "Check that the drive or share is mounted.";
-    let moved = "If you moved the backup on purpose, set [download].directory to its new \
-                 location. If you deleted it, run `kei reconcile` so the next sync downloads \
-                 the missing copies again.";
+    let moved = format!(
+        "If you moved the backup on purpose, set [download].directory to its new location. \
+         {emptied}"
+    );
     let folder = directory.display();
     let (problem, advice) = match std::fs::read_dir(directory) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => (
