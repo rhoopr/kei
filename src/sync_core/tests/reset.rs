@@ -203,11 +203,7 @@ async fn a_reset_keeps_the_copy_of_a_photo_deleted_in_icloud() {
     assert_eq!(only_row(&h, "A1").await, kept);
     let before = snapshot(&h.photos());
 
-    let location = harness_location(&h);
-    let reset = upgrade::reset(&location, &owner, None, reset_lock(&location))
-        .await
-        .unwrap();
-    assert_eq!((reset.carried, reset.deleted), (0, 1));
+    assert_eq!(reset_state(&h, &owner).await, (0, 1));
     assert_eq!(only_row(&h, "A1").await, kept, "kept before any sync");
     let report = h.run().await;
     assert!(report.complete(), "{report:?}");
@@ -264,13 +260,6 @@ async fn leftovers_after_cleanup(h: &Harness) -> Vec<String> {
         .collect()
 }
 
-async fn deleted_names(h: &Harness) -> Vec<String> {
-    let deletions = h.state().await.deletions().await.unwrap();
-    let mut names: Vec<String> = deletions.into_iter().map(|photo| photo.name).collect();
-    names.sort();
-    names
-}
-
 /// #1479: the copy of a photo iCloud removed for good can be the last one.
 /// It stays on record as a deleted photo's through any number of resets,
 /// while the old copy of a photo that left an album becomes a leftover.
@@ -293,9 +282,7 @@ async fn a_reset_keeps_the_copy_of_a_photo_icloud_removed_for_good() {
     assert!(h.run().await.complete());
     h.push(json!({"recordName": "A1", "deleted": true}));
     h.push(json!({"recordName": "M1", "deleted": true}));
-    let mut left = member("A2", "AL");
-    left["fields"]["isDeleted"] = json!({"value": 1});
-    h.push(left);
+    h.push(deleted(member("A2", "AL")));
     assert!(h.run().await.complete());
     assert_eq!(
         sorted_files(&h.photos()),

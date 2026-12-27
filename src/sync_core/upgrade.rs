@@ -322,8 +322,9 @@ const DELETED_BATCH: usize = 256;
 /// rest are listed as leftovers.
 ///
 /// A copy whose photo kei recorded as deleted is not carried over that way.
-/// Its row and its photo's records go into the new state as they are, so it
-/// stays in the catalog also when iCloud no longer lists the photo (#1479).
+/// Its row and its photo's records go into the new state as they are: iCloud
+/// never lists a photo again once it removed it for good, so nothing would
+/// take over the copy, which can be the last one (#1479).
 ///
 /// Each saved copy is carried with the size of its file in the download
 /// folder (`directory`, or the one the last sync recorded), since a
@@ -392,9 +393,6 @@ pub(crate) async fn reset(
         }
         copies = present;
     }
-    // iCloud never lists a photo again once it removed it for good, so
-    // nothing would take over the copy of a deleted photo, which can be its
-    // last one (#1479). Such copies keep their rows and their photos' records.
     // Only a deletion kei recorded counts, never absence.
     let deletions = old.read_catalog(|catalog| catalog.deletions()).await?;
     let (of_deleted, mut copies): (Vec<_>, Vec<_>) = copies

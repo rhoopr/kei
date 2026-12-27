@@ -904,6 +904,14 @@ fn deleted(record: Value) -> Value {
     with_fields(record, json!({"isDeleted": {"value": 1}}))
 }
 
+/// Names of the photos the catalog records as deleted, sorted.
+async fn deleted_names(h: &Harness) -> Vec<String> {
+    let deletions = h.state().await.deletions().await.unwrap();
+    let mut names: Vec<String> = deletions.into_iter().map(|photo| photo.name).collect();
+    names.sort();
+    names
+}
+
 /// The one row of `asset`, as `(path, album, state, wanted)`.
 async fn only_row(h: &Harness, asset: &str) -> (String, String, state::FileState, bool) {
     let state = h.state().await;

@@ -23,6 +23,7 @@ const ASSET_COLUMNS: &[&str] = &[
     "link_name",
 ];
 
+/// `masters` columns a reset hands over: all of them.
 const MASTER_COLUMNS: &[&str] = &["zone", "name", "body", "purged"];
 
 /// `files` columns a reset hands over: what the copy is and what kei may do
@@ -164,4 +165,53 @@ fn insert(
         inserted += u64::try_from(stmt.execute(params_from_iter(row))?)?;
     }
     Ok(inserted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A reset would silently lose a column missing here, for the copies of
+    /// deleted photos only, so a new column has to be listed as handed over
+    /// or left out.
+    #[tokio::test]
+    async fn every_column_is_handed_over_or_left_out_on_purpose() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = State::open(&dir.path().join("state.sync.db"))
+            .await
+            .unwrap();
+        let tables: [(&str, &[&str], &[&str]); 3] = [
+            ("assets", ASSET_COLUMNS, &["dirty"]),
+            ("masters", MASTER_COLUMNS, &[]),
+            (
+                "files",
+                FILE_COLUMNS,
+                &[
+                    "id",
+                    "attempts",
+                    "last_error",
+                    "retry_at",
+                    "pending_sha",
+                    "pending_fields",
+                    "meta_temp",
+                ],
+            ),
+        ];
+        for (table, handed_over, left_out) in tables {
+            let mut columns = state
+                .with(move |conn| {
+                    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+                    let names = stmt
+                        .query_map([], |row| row.get::<_, String>(1))?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Ok(names)
+                })
+                .await
+                .unwrap();
+            columns.sort();
+            let mut listed = [handed_over, left_out].concat();
+            listed.sort_unstable();
+            assert_eq!(columns, listed, "{table}");
+        }
+    }
 }
