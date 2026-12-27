@@ -1,10 +1,10 @@
 //! Copies of photos deleted in iCloud, and the photos' records, handed from
 //! one state to the next by `kei reset state` (#1479).
 
-use std::collections::HashSet;
+use std::sync::Arc;
 
 use rusqlite::types::Value;
-use rusqlite::{Connection, params, params_from_iter};
+use rusqlite::{Connection, params_from_iter};
 
 use super::State;
 
@@ -50,86 +50,38 @@ const FILE_COLUMNS: &[&str] = &[
     "path_key",
 ];
 
-type Row = Vec<Value>;
-
-/// Stored rows of deleted photos and their copies, as they are.
-#[derive(Debug, Default)]
-pub(crate) struct DeletedPhotos {
-    assets: Vec<Row>,
-    masters: Vec<Row>,
-    files: Vec<Row>,
-}
+/// Zone and name of the photo of the copy at `?1`. A Shared Library stand-in
+/// comes with the photo it links to, which says whether that photo was deleted
+/// (#1457).
+const PHOTOS: &str = "(SELECT f.zone AS photo_zone, f.asset AS photo_name
+      FROM files f WHERE f.path = ?1
+      UNION ALL
+      SELECT a.link_zone, a.link_name FROM files f
+      JOIN assets a ON a.zone = f.zone AND a.name = f.asset
+      WHERE f.path = ?1 AND a.link_name IS NOT NULL)
+     JOIN assets ON zone = photo_zone AND name = photo_name";
 
 impl State {
-    /// The copy rows at `paths` with the records of their photos. A Shared
-    /// Library stand-in comes with the photo it links to, which says whether
-    /// that photo was deleted (#1457).
-    pub(crate) async fn deleted_photos(&self, paths: Vec<String>) -> anyhow::Result<DeletedPhotos> {
+    /// Copy the copy rows at `paths`, with the records of their photos, from
+    /// `old` as they are. Returns how many copies were stored.
+    pub(crate) async fn copy_deleted_photos(
+        &self,
+        old: &Self,
+        paths: Vec<String>,
+    ) -> anyhow::Result<u64> {
+        let old = Arc::clone(&old.conn);
         self.with(move |conn| {
-            let mut out = DeletedPhotos::default();
-            let mut photos = HashSet::new();
-            {
-                let mut file = conn.prepare(&format!(
-                    "SELECT {} FROM files WHERE path = ?1",
-                    FILE_COLUMNS.join(", ")
-                ))?;
-                let mut photo = conn.prepare(
-                    "SELECT f.zone, f.asset FROM files f WHERE f.path = ?1
-                     UNION ALL
-                     SELECT a.link_zone, a.link_name FROM files f
-                     JOIN assets a ON a.zone = f.zone AND a.name = f.asset
-                     WHERE f.path = ?1 AND a.link_name IS NOT NULL",
-                )?;
-                for path in &paths {
-                    out.files.extend(rows(&mut file, FILE_COLUMNS, [path])?);
-                    for found in photo.query_map([path], |row| {
-                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                    })? {
-                        photos.insert(found?);
-                    }
-                }
-            }
-            let mut asset = conn.prepare(&format!(
-                "SELECT {} FROM assets WHERE zone = ?1 AND name = ?2",
-                ASSET_COLUMNS.join(", ")
-            ))?;
-            let mut master = conn.prepare(&format!(
-                "SELECT {} FROM masters WHERE zone = ?1
-                 AND name = (SELECT master FROM assets WHERE zone = ?1 AND name = ?2)",
-                MASTER_COLUMNS.join(", ")
-            ))?;
-            for (zone, name) in &photos {
-                out.assets
-                    .extend(rows(&mut asset, ASSET_COLUMNS, params![zone, name])?);
-                out.masters
-                    .extend(rows(&mut master, MASTER_COLUMNS, params![zone, name])?);
-            }
-            Ok(out)
-        })
-        .await
-    }
-
-    /// Store what [`Self::deleted_photos`] read from another state. A record
-    /// already here is kept: two photos can share one. Returns how many
-    /// copies were stored.
-    pub(crate) async fn insert_deleted_photos(&self, photos: DeletedPhotos) -> anyhow::Result<u64> {
-        self.with(move |conn| {
+            let old = old
+                .lock()
+                .map_err(|_poisoned| anyhow::anyhow!("Sync state lock was poisoned"))?;
             let tx = conn.transaction()?;
-            insert(
-                &tx,
-                "INSERT OR IGNORE",
-                "assets",
-                ASSET_COLUMNS,
-                photos.assets,
-            )?;
-            insert(
-                &tx,
-                "INSERT OR IGNORE",
-                "masters",
-                MASTER_COLUMNS,
-                photos.masters,
-            )?;
-            let copies = insert(&tx, "INSERT", "files", FILE_COLUMNS, photos.files)?;
+            let masters =
+                format!("masters WHERE (zone, name) IN (SELECT zone, master FROM {PHOTOS})");
+            // Two copies can share a record, so one already here is kept.
+            let copy = |insert, columns, from| copy_rows(&old, &tx, insert, columns, from, &paths);
+            copy("INSERT OR IGNORE INTO assets", ASSET_COLUMNS, PHOTOS)?;
+            copy("INSERT OR IGNORE INTO masters", MASTER_COLUMNS, &masters)?;
+            let copies = copy("INSERT INTO files", FILE_COLUMNS, "files WHERE path = ?1")?;
             tx.commit()?;
             Ok(copies)
         })
@@ -137,34 +89,31 @@ impl State {
     }
 }
 
-fn rows(
-    stmt: &mut rusqlite::Statement<'_>,
+/// Copy `columns` of the rows `from` finds in `old` for each of `paths`, one
+/// row in memory at a time. Returns how many rows were stored.
+fn copy_rows(
+    old: &Connection,
+    new: &Connection,
+    insert: &str,
     columns: &[&str],
-    params: impl rusqlite::Params,
-) -> rusqlite::Result<Vec<Row>> {
-    stmt.query_map(params, |row| {
-        (0..columns.len()).map(|column| row.get(column)).collect()
-    })?
-    .collect()
-}
-
-fn insert(
-    conn: &Connection,
-    verb: &str,
-    table: &str,
-    columns: &[&str],
-    rows: Vec<Row>,
+    from: &str,
+    paths: &[String],
 ) -> anyhow::Result<u64> {
     let values = vec!["?"; columns.len()].join(", ");
-    let mut stmt = conn.prepare(&format!(
-        "{verb} INTO {table} ({}) VALUES ({values})",
-        columns.join(", ")
-    ))?;
-    let mut inserted = 0;
-    for row in rows {
-        inserted += u64::try_from(stmt.execute(params_from_iter(row))?)?;
+    let columns = columns.join(", ");
+    let mut read = old.prepare(&format!("SELECT {columns} FROM {from}"))?;
+    let mut write = new.prepare(&format!("{insert} ({columns}) VALUES ({values})"))?;
+    let mut stored = 0;
+    for path in paths {
+        let mut rows = read.query([path])?;
+        while let Some(row) = rows.next()? {
+            let values = (0..row.as_ref().column_count())
+                .map(|column| row.get(column))
+                .collect::<rusqlite::Result<Vec<Value>>>()?;
+            stored += u64::try_from(write.execute(params_from_iter(values))?)?;
+        }
     }
-    Ok(inserted)
+    Ok(stored)
 }
 
 #[cfg(test)]
@@ -176,10 +125,7 @@ mod tests {
     /// or left out.
     #[tokio::test]
     async fn every_column_is_handed_over_or_left_out_on_purpose() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = State::open(&dir.path().join("state.sync.db"))
-            .await
-            .unwrap();
+        let state = State::open_in_memory().unwrap();
         let tables: [(&str, &[&str], &[&str]); 3] = [
             ("assets", ASSET_COLUMNS, &["dirty"]),
             ("masters", MASTER_COLUMNS, &[]),

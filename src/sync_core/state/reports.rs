@@ -206,6 +206,8 @@ fn deletions(conn: &Connection) -> anyhow::Result<Vec<Deletion>> {
     // A photo saved before it moved to the Shared Library left a stand-in
     // with a copy, which can be the last one (#1457). The linked photo says
     // whether it was deleted, or the stand-in when kei never saw that photo.
+    // `kei reset state` must hand over every record read here: see
+    // `deleted_photos.rs`.
     let mut stmt = conn.prepare(
         "SELECT a.zone, a.name,
                 CASE WHEN COALESCE(m.purged, 0) = 1 OR NOT EXISTS (

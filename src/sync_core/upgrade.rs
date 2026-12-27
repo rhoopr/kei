@@ -306,10 +306,6 @@ pub(crate) struct ResetReport {
     pub(crate) leftovers: u64,
 }
 
-/// How many copies of deleted photos a reset hands over at once: their
-/// photos' records are held in memory meanwhile.
-const DELETED_BATCH: usize = 256;
-
 /// Start the account's state over, keeping the record of saved copies
 /// (#1168).
 ///
@@ -410,12 +406,8 @@ pub(crate) async fn reset(
     remove_sqlite_files(&building).await?;
     let state = State::open(&building).await?;
     super::access::bind(&state, owner.key(), provider.as_deref()).await?;
-    let mut deleted = 0;
-    for batch in of_deleted.chunks(DELETED_BATCH) {
-        let paths = batch.iter().map(|copy| copy.path.clone()).collect();
-        let photos = old.deleted_photos(paths).await?;
-        deleted += state.insert_deleted_photos(photos).await?;
-    }
+    let of_deleted = of_deleted.into_iter().map(|copy| copy.path).collect();
+    let deleted = state.copy_deleted_photos(&old, of_deleted).await?;
     old.close().await?;
     let carried = state.insert_imported(copies).await?;
     let leftovers = state.insert_leftovers(leftovers).await?;
