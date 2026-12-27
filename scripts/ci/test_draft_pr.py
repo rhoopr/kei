@@ -36,9 +36,9 @@ class PullRequestTests(unittest.TestCase):
         self.assertNotRegex(workflow, r"(?m)^\s+(?:paths(?:-ignore)?|branches(?:-ignore)?|ref):")
         self.assertNotRegex(workflow, r"pull_request\.(?:draft|labels)|CI_LIGHT_PR_ENABLED|ci:full")
         self.assertEqual(set(re.findall(r"(?m)^  ([\w-]+):$", jobs)),
-                         {"route", "quality", "clippy", "no_default", "tests", "ci"})
+                         {"route", "quality", "clippy", "no_default", "tests", "macos", "ci"})
         body = {job: re.split(r"(?m)^  [\w-]+:\n", jobs.split(f"  {job}:\n")[1], maxsplit=1)[0]
-                for job in ("route", "quality", "clippy", "no_default", "tests")}
+                for job in ("route", "quality", "clippy", "no_default", "tests", "macos", "ci")}
         # Changed paths select work only through scripts/ci/routing.py, never
         # trigger filters (the required CI check must always report) or
         # path lists in the workflow.
@@ -47,10 +47,15 @@ class PullRequestTests(unittest.TestCase):
         for job in ("clippy", "no_default", "tests"):
             self.assertRegex(body[job], r"(?m)^    needs: route$")
             self.assertRegex(body[job], r"(?m)^    if: needs\.route\.outputs\.build == 'true'$")
-        # Linux always; macOS and Windows only when the route says so.
+        # Linux always; Windows and macOS only when the route says so.
         self.assertIn("uses: ./.github/workflows/platform-tests.yml", body["tests"])
-        self.assertIn("needs.route.outputs.platform == 'true' && '[\"ubuntu-latest\", \"macos-latest\", "
-                      "\"windows-latest\"]' || '[\"ubuntu-latest\"]'", body["tests"])
+        self.assertIn("needs.route.outputs.platform == 'true' && '[\"ubuntu-latest\", \"windows-latest\"]' "
+                      "|| '[\"ubuntu-latest\"]'", body["tests"])
+        # macOS runs on the same PRs, but the required check does not wait for it.
+        self.assertRegex(body["macos"], r"(?m)^    if: needs\.route\.outputs\.platform == 'true'$")
+        self.assertIn("uses: ./.github/workflows/platform-tests.yml", body["macos"])
+        self.assertIn("platforms: '[\"macos-latest\"]'", body["macos"])
+        self.assertIn("    needs: [route, quality, clippy, no_default, tests]\n", body["ci"])
         self.assertIn("cargo test --locked --no-default-features", body["no_default"])
         self.assertIn("run: typos", body["quality"])
         self.assertIn("run: python3 scripts/ci/routing.py route", body["route"])

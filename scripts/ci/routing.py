@@ -6,7 +6,8 @@ one that edits a doc a Rust test reads, also runs Clippy, the
 no-default-features job and the complete offline suite on Linux; a PR that
 changes platform-sensitive code runs that suite on macOS and Windows too.
 This file is the only place the rule lives; pr.yml reads its outputs and the
-CI gate below requires the jobs it selected.
+CI gate below requires the jobs it selected, except macOS, whose machines are
+often short.
 
   routing.py route   write build=/platform= to $GITHUB_OUTPUT (PR merge commit)
   routing.py gate    check the PR baseline results in $NEEDS
@@ -191,7 +192,8 @@ def required(needs: dict) -> list[str]:
         raise ValueError("platform tests were selected without the build jobs")
     jobs = ["route", "quality"]
     if flags["build"] == "true":
-        # The tests job runs macOS and Windows as well when platform is true.
+        # The tests job runs Windows as well when platform is true. macOS has
+        # a job of its own, which is not required.
         jobs += ["clippy", "no_default", "tests"]
     return jobs
 

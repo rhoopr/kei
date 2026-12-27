@@ -3,7 +3,8 @@ name: Platform tests
 # The complete offline suite on each platform. Main pushes and heavy
 # qualification run it on Linux, macOS and Windows through checks.yml. The PR
 # baseline runs it on Linux for every code change, and adds macOS and Windows
-# when scripts/ci/routing.py finds platform-sensitive changes.
+# when scripts/ci/routing.py finds platform-sensitive changes. Its required
+# check does not wait for macOS.
 on:
   workflow_call:
     inputs:
