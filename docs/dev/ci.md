@@ -20,7 +20,7 @@ Lint and helper tool versions live in `mise.toml`; every workflow installs from 
 | Route | When | Jobs |
 |-------|------|------|
 | Docs-only | Every changed file is Markdown, under `docs/` or `assets/`, or `LICENSE`; none was deleted; and none is a doc a Rust test reads. | Quality only. |
-| Platform-sensitive | The PR changes [platform-sensitive files](#platform-sensitive-changes). | All jobs, with **Tests** on Linux, macOS and Windows. |
+| Platform-sensitive | The PR changes [platform-sensitive files](#platform-sensitive-changes). | All jobs, with **Tests** on Linux and Windows, and **macOS (not required)**. |
 | Anything else | | All jobs, with **Tests** on Linux only. |
 
 No trigger filter, label or repository variable selects work, so `CI` reports on every PR. Clippy, No default features and Tests start after Route, which only reads two commits.
@@ -31,8 +31,11 @@ No trigger filter, label or repository variable selects work, so `CI` reports on
 | Clippy | `cargo clippy --locked --all-targets --all-features -- -D warnings`, then `cargo check --locked --release`. The release check catches code that only debug and test builds use, which a release build under `-Dwarnings` rejects. Main runs the same check. |
 | No default features | `cargo clippy --locked --all-targets --no-default-features -- -D warnings`, then `cargo test --locked --no-default-features`, as on `main`. This is the build for platforms without the C++ toolchain the XMP library needs. |
 | Tests | The complete offline suite, `cargo test --locked --all-features`, from [platform-tests.yml](../../.github/workflows/platform-tests.yml). It includes the process-kill recovery target, `tests/kill_recovery.rs`, and the tests that read docs. Some tests run `just`, so the job installs it. On Linux, the [required tests check](#required-tests) follows. |
+| macOS (not required) | The same suite on macOS, for platform-sensitive changes. `CI` does not wait for it. |
 
-Branch protection requires `CI`. It passes only when Route and every job Route selected succeed for the PR merge commit; a failed or missing Route fails it. New runs supersede old runs for the same PR. The target is seven minutes from PR update to the required result for 90% of updates without platform-sensitive changes. PRs with them also wait for the macOS and Windows suites. Track cold and warm builds, code-changing PRs and platform-routed PRs separately.
+Branch protection requires `CI`. It passes only when Route and every job Route selected, except macOS, succeed for the PR merge commit; a failed or missing Route fails it. New runs supersede old runs for the same PR. The target is seven minutes from PR update to the required result for 90% of updates without platform-sensitive changes. PRs with them also wait for the Windows suite. Track cold and warm builds, code-changing PRs and platform-routed PRs separately.
+
+GitHub is often short of macOS machines, so a PR can be merged before its macOS result arrives. Look at that result first when the PR changes how files are published or replaced. The push to `main` runs the macOS suite again, so a macOS-only failure merged early shows up there.
 
 ### Docs that tests read
 
@@ -87,7 +90,7 @@ Two pins cover what the file cannot. `sync_core::tests::paths::the_planning_fing
 
 ### Jobs that never got a machine
 
-When hosted machines are short, mostly macOS on Apple silicon, GitHub cancels a job that has waited 15 minutes for one. The job ran nothing, but `CI` fails. [Lost runner retry](../../.github/workflows/lost-runner-retry.yml) then re-runs it on the same machine type, up to five attempts in all, and waits for each. The rule is in [`scripts/ci/lost_runners.py`](../../scripts/ci/lost_runners.py). It does nothing when any job failed or was cancelled for another reason, or when the PR has a newer push or is closed. After the fifth attempt, re-run the failed jobs by hand.
+When hosted machines are short, mostly macOS on Apple silicon, GitHub cancels a job that has waited 15 minutes for one. The job ran nothing. On `main` and in release runs the result check then fails; on a PR only the macOS job does. [Lost runner retry](../../.github/workflows/lost-runner-retry.yml) then re-runs it on the same machine type, up to five attempts in all, and waits for each. The rule is in [`scripts/ci/lost_runners.py`](../../scripts/ci/lost_runners.py). It does nothing when any job failed or was cancelled for another reason, or when the PR has a newer push or is closed. After the fifth attempt, re-run the failed jobs by hand.
 
 It covers **PR baseline**, **Rust CI**, **Heavy qualification** and **Release**. A release run whose lost jobs pass on a re-run goes on to publish, as it would after a re-run by hand. GitHub starts the workflow only from `main`, so a change to it takes effect once merged there.
 
