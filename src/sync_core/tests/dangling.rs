@@ -359,3 +359,54 @@ async fn an_album_that_arrives_late_gets_its_copy() {
         ["2023/IMG_0001.JPG", "Trip/IMG_0001.JPG"]
     );
 }
+
+/// The folder an album is in moves out of a folder iCloud never sent, into
+/// one kei knows: the album can be placed now, so its photo gets its copy.
+#[tokio::test]
+async fn an_album_whose_folder_moves_out_of_a_missing_one_gets_its_copy() {
+    let h = Harness::new().await;
+    let mut records = photo_in_album(&h).await;
+    records.push(album_in_folder());
+    records.push(folder("G", "Years"));
+    let inside = |parent: &str| {
+        with_fields(
+            folder("F", "Travel"),
+            json!({"parentId": {"value": parent}}),
+        )
+    };
+    records.push(inside("TOP"));
+    let missing = folder("TOP", "Old");
+    let report = settle(&h, all_albums, missing, Target::NeverSent, records).await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(sorted_files(&h.photos()), UNFILED);
+
+    h.push(inside("G"));
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(
+        sorted_files(&h.photos()),
+        ["2023/IMG_0001.JPG", "Years/Travel/Trip/IMG_0001.JPG"]
+    );
+}
+
+/// An album without its folder still has a name. When that name is selected,
+/// a photo with no other place is reported, also when another album has the
+/// same name.
+#[tokio::test]
+async fn an_album_with_a_selected_name_is_reported_while_its_folder_is_missing() {
+    let h = Harness::new().await;
+    let mut records = photo_in_album(&h).await;
+    records.push(with_fields(
+        album("AL", "Home"),
+        json!({"parentId": {"value": "F"}}),
+    ));
+    records.push(album("AH", "Home"));
+    let missing = folder("F", "Travel");
+    let report = settle(&h, named_album, missing.clone(), Target::NeverSent, records).await;
+    assert_eq!(backup_reasons(&report), [("waiting_for_album", 1)]);
+
+    h.push(missing);
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(sorted_files(&h.photos()), ["Travel/Home/IMG_0001.JPG"]);
+}

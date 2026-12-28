@@ -757,6 +757,7 @@ fn placements(
     // excluded still gets its unfiled copy (#1150).
     let mut in_selected_album = false;
     let mut unknown_album = false;
+    let mut may_be_selected = false;
     // An album that cannot place the photo must not hold it either (#1485).
     let memberships = if in_library && !matches!(config.albums, AlbumSelector::None) {
         asset.albums.as_slice()
@@ -775,6 +776,7 @@ fn placements(
             // without the album.
             AlbumFact::Missing => {
                 unknown_album = true;
+                may_be_selected |= albums.may_select_missing(album_zone, album);
                 continue;
             }
         };
@@ -818,7 +820,7 @@ fn placements(
     }
     // The settings may select the missing album, and nothing else takes the
     // photo. Leaving it out would report a complete backup without it.
-    if unknown_album && placements.is_empty() && albums.may_select_unknown() {
+    if may_be_selected && placements.is_empty() {
         return Err(Wait::Album);
     }
     Ok(Placements {

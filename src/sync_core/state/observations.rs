@@ -684,6 +684,31 @@ fn mark_linked_dirty(tx: &rusqlite::Transaction<'_>, zone: &str, name: &str) -> 
     Ok(())
 }
 
+/// Whether kei knows the name of an album or folder and of every folder
+/// above it, as planning needs to place an album.
+fn has_known_place(tx: &rusqlite::Transaction<'_>, zone: &str, name: &str) -> anyhow::Result<bool> {
+    let mut seen = std::collections::HashSet::new();
+    let mut next = Some(name.to_owned());
+    while let Some(name) = next {
+        let row = tx
+            .query_row(
+                "SELECT title IS NOT NULL, parent FROM albums WHERE zone = ?1 AND name = ?2",
+                params![zone, name],
+                |row| Ok((row.get::<_, bool>(0)?, row.get::<_, Option<String>>(1)?)),
+            )
+            .optional()?;
+        let Some((true, parent)) = row else {
+            return Ok(false);
+        };
+        // A loop of folders has no top.
+        if !seen.insert(name) {
+            return Ok(false);
+        }
+        next = parent;
+    }
+    Ok(true)
+}
+
 /// Mark the photos in every album below `folder` for planning.
 fn mark_albums_below_dirty(
     tx: &rusqlite::Transaction<'_>,
@@ -788,19 +813,7 @@ fn apply_observation(
             is_folder,
             deleted,
         } => {
-            // Photos below a folder whose name was missing were placed
-            // without their album (#1485). Now the album can take them.
-            let named_before = tx
-                .query_row(
-                    "SELECT title IS NOT NULL FROM albums WHERE zone = ?1 AND name = ?2",
-                    params![zone, name],
-                    |row| row.get::<_, bool>(0),
-                )
-                .optional()?
-                .unwrap_or(false);
-            if title.is_some() && !named_before {
-                mark_albums_below_dirty(tx, zone, &name)?;
-            }
+            let placed_before = has_known_place(tx, zone, &name)?;
             tx.execute(
                 "INSERT INTO albums (zone, name, parent, title, is_folder, deleted)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -812,6 +825,12 @@ fn apply_observation(
                 params![zone, name, parent, title, i64::from(is_folder), i64::from(deleted)],
             )?;
             mark_members_dirty(tx, zone, &name)?;
+            // Photos below a folder that had no name, or was itself below a
+            // missing one, were placed without their album (#1485). Now the
+            // album can take them.
+            if !placed_before && has_known_place(tx, zone, &name)? {
+                mark_albums_below_dirty(tx, zone, &name)?;
+            }
         }
         Observation::Membership {
             relation,

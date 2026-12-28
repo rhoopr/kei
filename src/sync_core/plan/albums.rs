@@ -17,6 +17,8 @@ pub(super) struct Albums {
     /// An album kei cannot name could be one the settings select: every
     /// album is, or a named one matches no album kei knows.
     may_select_unknown: bool,
+    /// Albums the settings name, without those they also exclude.
+    named: HashSet<String>,
     /// Folders chosen this plan for selected albums that have none fixed
     /// yet. Each is fixed when the album's first copy is planned.
     assigned: HashMap<(String, String), Vec<String>>,
@@ -81,10 +83,19 @@ impl Albums {
                     .all(|name| known.iter().any(|components| names(name, components)))
             }
         };
+        let named = match selector {
+            AlbumSelector::Named { included, excluded } => included
+                .iter()
+                .filter(|name| !excluded.contains(*name))
+                .cloned()
+                .collect(),
+            AlbumSelector::None | AlbumSelector::All { .. } => HashSet::new(),
+        };
         Self {
             rows,
             selected,
             may_select_unknown,
+            named,
             unfinished: unfinished.clone(),
             assigned: HashMap::new(),
         }
@@ -244,9 +255,17 @@ impl Albums {
         }
     }
 
-    /// See the field.
-    pub(super) fn may_select_unknown(&self) -> bool {
+    /// Whether the settings may select an album whose fact is
+    /// [`AlbumFact::Missing`]. One that lacks only a folder above it still
+    /// has its own name, which may be a named one even when another album
+    /// has that name too.
+    pub(super) fn may_select_missing(&self, zone: &str, album: &str) -> bool {
         self.may_select_unknown
+            || self
+                .rows
+                .get(&(zone.to_owned(), album.to_owned()))
+                .and_then(|row| row.title.as_ref())
+                .is_some_and(|title| self.named.contains(title))
     }
 
     pub(super) fn selected(&self, zone: &str, album: &str) -> bool {
