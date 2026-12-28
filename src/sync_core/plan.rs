@@ -814,9 +814,12 @@ fn placements(
                 album: None,
                 config: unfiled_config(config, zone),
             });
-        } else if may_be_selected {
+        } else if may_be_selected
+            && !expected_files(photo, &unfiled_config(config, zone)).is_empty()
+        {
             // The settings may select the missing album. Leaving the photo
-            // out would report a complete backup without it.
+            // out would report a complete backup without it. A photo that
+            // [filters] leaves out has no copy in any album.
             return Err(Wait::AlbumMissing);
         }
     }

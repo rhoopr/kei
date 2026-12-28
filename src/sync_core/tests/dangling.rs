@@ -486,3 +486,20 @@ async fn a_shared_photo_whose_album_may_still_arrive_asks_for_no_setting() {
     assert!(report.complete(), "{report:?}");
     assert_eq!(sorted_files(&h.photos()), ["Trip/IMG_0001.JPG"]);
 }
+
+/// A photo the settings leave out has no copy to wait for, whatever album it
+/// is in.
+#[tokio::test]
+async fn a_photo_the_settings_leave_out_does_not_wait_for_a_missing_album() {
+    fn only_albums_without_photos(config: &mut CoreConfig) {
+        config.unfiled = false;
+        config.paths.media.photos = false;
+    }
+    let h = Harness::new().await;
+    let records = photo_in_album(&h).await;
+    let target = album("AL", "Trip");
+    let tweak = only_albums_without_photos;
+    let report = settle(&h, tweak, target, Target::NeverSent, records).await;
+    assert!(report.complete(), "{report:?}");
+    assert!(sorted_files(&h.photos()).is_empty());
+}
