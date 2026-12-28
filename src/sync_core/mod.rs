@@ -284,7 +284,7 @@ impl CycleReport {
     /// The backup is complete when the cycle ran to the end, every zone
     /// finished its listing without an error and is not waiting on iCloud's
     /// index, no photo still in iCloud waits to be planned, such as one whose
-    /// master record iCloud has not sent, no record iCloud sent was skipped as malformed
+    /// master record or album iCloud has not sent, no record iCloud sent was skipped as malformed
     /// since, and no wanted copy is owed, failed or kept from an iCloud
     /// update (a newer version, or an edit that would take over its plain
     /// filename with `edited_as_primary`) until the user acts. A copy whose metadata rewrite was held
@@ -300,7 +300,14 @@ impl CycleReport {
             ("indexing", count(|zone| zone.indexing)),
             (
                 "waiting",
-                self.zones.iter().map(|zone| zone.plan.waiting_live).sum(),
+                self.zones
+                    .iter()
+                    .map(|zone| zone.plan.waits.not_for_album())
+                    .sum(),
+            ),
+            (
+                "waiting_for_album",
+                self.zones.iter().map(|zone| zone.plan.waits.album).sum(),
             ),
             ("skipped_records", self.skipped_records),
             ("owed", self.completeness.pending),
@@ -568,6 +575,14 @@ async fn cycle(
         // frame is left out only while another saved record, possibly in
         // another library, holds its photo.
         let mut ready = vec![false; libraries.len()];
+        // An album missing from one of these may still arrive. Its photos
+        // wait, since a copy saved without the album would stay on disk.
+        let unfinished: std::collections::HashSet<String> = report
+            .zones
+            .iter()
+            .filter(|zone| !zone.caught_up || zone.indexing)
+            .map(|zone| zone.zone.clone())
+            .collect();
         for ((library, zone_report), ready) in libraries
             .iter()
             .zip(report.zones.iter_mut())
@@ -583,8 +598,15 @@ async fn cycle(
                 );
                 continue;
             }
-            zone_report.plan =
-                plan::plan_zone(state, zone, config, plan::Pass::Ordinary, unreadable).await?;
+            zone_report.plan = plan::plan_zone(
+                state,
+                zone,
+                config,
+                plan::Pass::Ordinary,
+                unreadable,
+                &unfinished,
+            )
+            .await?;
             *ready = true;
         }
         let planned: std::collections::HashSet<String> = libraries
@@ -617,9 +639,14 @@ async fn cycle(
                 view: view.as_ref(),
                 planned: &planned,
             };
-            let stats = plan::plan_zone(state, zone, config, pass, unreadable).await?;
+            let stats = plan::plan_zone(state, zone, config, pass, unreadable, &unfinished).await?;
             zone_report.indexing |= stats.deferred > 0;
             zone_report.plan.add(stats);
+        }
+        for zone in &report.zones {
+            if !unfinished.contains(&zone.zone) {
+                zone.plan.waits.warn(&zone.zone);
+            }
         }
     }
 

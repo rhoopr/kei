@@ -85,7 +85,7 @@ A cycle can be healthy while copies are still owed. The backup is complete when 
 
 - the cycle ran to the end;
 - every library finished its listing and is not waiting on iCloud's index;
-- no photo waits for details iCloud has not sent yet, and no item was skipped as unreadable;
+- no photo waits for details iCloud has not sent yet, such as its original or an album it is in, and no item was skipped as unreadable;
 - no copy is owed, failed, or kept from an iCloud update until you act.
 
 `kei status` and `backup` in the JSON report say which. See [Unfinished work and health](backup-maintenance.md#unfinished-work-and-health).

@@ -9,11 +9,33 @@ use std::path::{Path, PathBuf};
 
 /// Album rows with their resolved selection, keyed by `(zone, album)`.
 pub(super) struct Albums {
-    pub(super) rows: HashMap<(String, String), AlbumRow>,
+    rows: HashMap<(String, String), AlbumRow>,
     selected: HashSet<(String, String)>,
+    /// Zones kei has not read to the end this cycle, so an album in one may
+    /// still arrive.
+    unfinished: HashSet<String>,
     /// Folders chosen this plan for selected albums that have none fixed
     /// yet. Each is fixed when the album's first copy is planned.
     assigned: HashMap<(String, String), Vec<String>>,
+}
+
+/// What kei knows about an album a photo is in. A photo's membership can
+/// name an album iCloud never sends, so each case needs its own answer.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum AlbumFact {
+    /// iCloud has not sent the album, and its zone is still being read.
+    Expected,
+    /// iCloud has not sent the album although its zone was read to the end,
+    /// as when it was deleted for good and its memberships were left behind.
+    Missing,
+    /// iCloud sent the album without its name, or not every folder above it.
+    Unnamed,
+    Deleted,
+    /// A folder that holds albums, not photos.
+    Folder,
+    Live {
+        folder: Vec<String>,
+    },
 }
 
 /// An album without a fixed folder, and the ` (N)` variant it is given.
@@ -25,7 +47,11 @@ struct Claimant {
 }
 
 impl Albums {
-    pub(super) fn new(rows: Vec<AlbumRow>, selector: &AlbumSelector) -> Self {
+    pub(super) fn new(
+        rows: Vec<AlbumRow>,
+        selector: &AlbumSelector,
+        unfinished: &HashSet<String>,
+    ) -> Self {
         let rows: HashMap<_, _> = rows
             .into_iter()
             .map(|row| ((row.zone.clone(), row.name.clone()), row))
@@ -41,6 +67,7 @@ impl Albums {
         Self {
             rows,
             selected,
+            unfinished: unfinished.clone(),
             assigned: HashMap::new(),
         }
     }
@@ -178,22 +205,23 @@ impl Albums {
         Ok(())
     }
 
-    /// The album has a fixed folder, or a name for it and every parent.
-    pub(super) fn resolved(&self, zone: &str, album: &str) -> bool {
-        self.folder(zone, album).is_some()
-    }
-
-    /// Live albums whose name or parent iCloud has not reported.
-    pub(super) fn unresolved(&self) -> usize {
-        self.rows
-            .iter()
-            .filter(|(key, row)| {
-                !row.deleted
-                    && !row.is_folder
-                    && row.folder.is_none()
-                    && components(&self.rows, key).is_none()
-            })
-            .count()
+    /// What kei knows about an album a photo is in.
+    pub(super) fn fact(&self, zone: &str, album: &str) -> AlbumFact {
+        let Some(row) = self.rows.get(&(zone.to_owned(), album.to_owned())) else {
+            return if self.unfinished.contains(zone) {
+                AlbumFact::Expected
+            } else {
+                AlbumFact::Missing
+            };
+        };
+        if row.deleted {
+            AlbumFact::Deleted
+        } else if row.is_folder {
+            AlbumFact::Folder
+        } else {
+            self.folder(zone, album)
+                .map_or(AlbumFact::Unnamed, |folder| AlbumFact::Live { folder })
+        }
     }
 
     pub(super) fn selected(&self, zone: &str, album: &str) -> bool {

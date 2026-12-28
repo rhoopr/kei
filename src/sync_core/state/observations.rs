@@ -684,6 +684,28 @@ fn mark_linked_dirty(tx: &rusqlite::Transaction<'_>, zone: &str, name: &str) -> 
     Ok(())
 }
 
+/// Mark the photos in an album for planning, also those that stand-ins put
+/// there.
+fn mark_members_dirty(
+    tx: &rusqlite::Transaction<'_>,
+    zone: &str,
+    album: &str,
+) -> anyhow::Result<()> {
+    tx.execute(
+        "UPDATE assets SET dirty = 1 WHERE zone = ?1 AND name IN
+             (SELECT asset FROM memberships WHERE zone = ?1 AND album = ?2)",
+        params![zone, album],
+    )?;
+    tx.execute(
+        "UPDATE assets SET dirty = 1 WHERE (zone, name) IN
+             (SELECT a.link_zone, a.link_name FROM assets a
+              JOIN memberships ms ON ms.zone = a.zone AND ms.asset = a.name
+              WHERE ms.zone = ?1 AND ms.album = ?2)",
+        params![zone, album],
+    )?;
+    Ok(())
+}
+
 fn apply_observation(
     tx: &rusqlite::Transaction<'_>,
     zone: &str,
@@ -752,18 +774,7 @@ fn apply_observation(
                      deleted = excluded.deleted",
                 params![zone, name, parent, title, i64::from(is_folder), i64::from(deleted)],
             )?;
-            tx.execute(
-                "UPDATE assets SET dirty = 1 WHERE zone = ?1 AND name IN
-                     (SELECT asset FROM memberships WHERE zone = ?1 AND album = ?2)",
-                params![zone, name],
-            )?;
-            tx.execute(
-                "UPDATE assets SET dirty = 1 WHERE (zone, name) IN
-                     (SELECT a.link_zone, a.link_name FROM assets a
-                      JOIN memberships ms ON ms.zone = a.zone AND ms.asset = a.name
-                      WHERE ms.zone = ?1 AND ms.album = ?2)",
-                params![zone, name],
-            )?;
+            mark_members_dirty(tx, zone, &name)?;
         }
         Observation::Membership {
             relation,
@@ -796,6 +807,15 @@ fn apply_observation(
                 "UPDATE assets SET dirty = 1 WHERE zone = ?1 AND master = ?2",
                 params![zone, name],
             )?;
+            // iCloud sends no type with a purged record, so it can be an
+            // album too.
+            let albums = tx.execute(
+                "UPDATE albums SET deleted = 1 WHERE zone = ?1 AND name = ?2 AND deleted = 0",
+                params![zone, name],
+            )?;
+            if albums > 0 {
+                mark_members_dirty(tx, zone, &name)?;
+            }
         }
     }
     Ok(())

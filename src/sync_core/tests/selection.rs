@@ -93,7 +93,7 @@ async fn a_photo_in_an_album_without_a_name_waits_instead_of_vanishing() {
     assert_eq!(report.zones[0].plan.waiting, 1, "{report:?}");
     assert!(sorted_files(&h.photos()).is_empty());
     assert!(logs_contain(
-        "Some albums arrived without a name; their photos wait until iCloud reports it"
+        "Some photos are not backed up yet, because iCloud has not sent an album they are in"
     ));
 
     // The name arrives: the photo is saved in its album.
@@ -114,7 +114,7 @@ async fn contract_sync_never_deletes_album_paths_are_stable_and_departed_copies_
     h.push(m4);
     h.push(asset("A4", "M4"));
     h.push(member("A4", "AL"));
-    h.push(json!({"recordName": "A2-IN-AL", "deleted": true}));
+    h.push(purged("A2-IN-AL"));
     let report = h.run().await;
     assert!(report.complete(), "{report:?}");
     assert_eq!(
@@ -141,7 +141,7 @@ async fn an_album_copy_wanted_again_after_its_file_was_removed_is_downloaded_aga
     let h = Harness::new().await;
     library_with_album(&h).await;
     h.run().await;
-    h.push(json!({"recordName": "A2-IN-AL", "deleted": true}));
+    h.push(purged("A2-IN-AL"));
     let left = h.run().await;
     assert!(left.complete(), "{left:?}");
     std::fs::remove_file(h.photos().join("Trip/IMG_0002.JPG")).unwrap();
@@ -226,7 +226,7 @@ async fn a_copy_wanted_again_at_a_path_that_cannot_be_checked_stays_saved() {
     let h = Harness::new().await;
     library_with_album(&h).await;
     h.run().await;
-    h.push(json!({"recordName": "A2-IN-AL", "deleted": true}));
+    h.push(purged("A2-IN-AL"));
     h.run().await;
     // The album folder is replaced by a file, so checking the copy's path
     // fails with "not a directory" rather than "not found".
@@ -351,7 +351,7 @@ async fn shared_library_photos_follow_their_personal_library_albums() {
 
     // The stand-in leaves the album: its shared photo becomes unfiled and
     // the album copy stays.
-    h.push(json!({"recordName": "P1-IN-AL", "deleted": true}));
+    h.push(purged("P1-IN-AL"));
     let report = h.run().await;
     assert!(report.complete(), "{report:?}");
     assert_eq!(
@@ -402,7 +402,7 @@ async fn a_shared_photo_with_two_stand_ins_in_one_album_gets_one_album_copy() {
     );
 
     // One stand-in leaving keeps the photo in the album through the other.
-    h.push(json!({"recordName": "P1-IN-AL", "deleted": true}));
+    h.push(purged("P1-IN-AL"));
     let report = h.run().await;
     assert!(report.complete(), "{report:?}");
     assert_eq!(sorted_files(&h.photos()), ["Trip/IMG_S1.JPG"]);
@@ -778,7 +778,7 @@ async fn a_copy_of_a_photo_moved_to_the_shared_library_and_deleted_is_recorded_a
     assert!(deleted_names(&h).await.is_empty());
 
     // The Shared Library is not selected: only the stand-in says so.
-    h.push(json!({"recordName": "A1", "deleted": true}));
+    h.push(purged("A1"));
     h.run().await;
     assert_eq!(deleted_names(&h).await, ["A1"]);
 
@@ -787,10 +787,10 @@ async fn a_copy_of_a_photo_moved_to_the_shared_library_and_deleted_is_recorded_a
     let record = h.master("MS2", "IMG_S2.JPG", &jpeg("shared")).await;
     h.push_to(SHARED, record);
     h.push_to(SHARED, asset("S2", "MS2"));
-    h.push(json!({"recordName": "A2", "deleted": true}));
+    h.push(purged("A2"));
     h.run().await;
     assert_eq!(deleted_names(&h).await, ["A1"]);
-    h.push_to(SHARED, json!({"recordName": "S2", "deleted": true}));
+    h.push_to(SHARED, purged("S2"));
     h.run().await;
     assert_eq!(deleted_names(&h).await, ["A1", "A2", "S2"]);
 }

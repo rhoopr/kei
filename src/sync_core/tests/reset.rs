@@ -27,7 +27,7 @@ async fn a_reset_takes_over_a_copy_saved_under_a_collision_suffix() {
     );
 
     // The photo under the plain name goes away, in iCloud and on disk.
-    h.push(json!({"recordName": "A1", "deleted": true}));
+    h.push(purged("A1"));
     std::fs::remove_file(h.photos().join("2023/IMG_0001.JPG")).unwrap();
     let reset = upgrade::reset(
         &harness_location(&h),
@@ -280,8 +280,8 @@ async fn a_reset_keeps_the_copy_of_a_photo_icloud_removed_for_good() {
     // A1 is deleted, then removed for good. A2 leaves the album.
     h.push(deleted(asset("A1", "M1")));
     assert!(h.run().await.complete());
-    h.push(json!({"recordName": "A1", "deleted": true}));
-    h.push(json!({"recordName": "M1", "deleted": true}));
+    h.push(purged("A1"));
+    h.push(purged("M1"));
     h.push(deleted(member("A2", "AL")));
     assert!(h.run().await.complete());
     assert_eq!(
@@ -345,7 +345,7 @@ async fn a_reset_keeps_the_copy_of_a_photo_deleted_in_the_shared_library() {
     h.push_to(SHARED, asset("S1", "MS1"));
     h.push(super::selection::stand_in("A1", "S1"));
     assert!(h.run().await.complete());
-    h.push_to(SHARED, json!({"recordName": "S1", "deleted": true}));
+    h.push_to(SHARED, purged("S1"));
     assert!(h.run().await.complete());
     assert_eq!(deleted_names(&h).await, ["A1", "S1"]);
     let copies = row_paths(&h);
@@ -455,7 +455,7 @@ async fn a_reset_keeps_an_edited_copy_of_a_deleted_photo_and_forgets_a_removed_o
     h.push(asset("A2", "M2"));
     assert!(h.run().await.complete());
     for name in ["A1", "A2"] {
-        h.push(json!({"recordName": name, "deleted": true}));
+        h.push(purged(name));
     }
     assert!(h.run().await.complete());
     let edited = b"edited by hand, another size".to_vec();
@@ -645,7 +645,7 @@ async fn contract_download_folder_must_hold_saved_copies_a_reset_keeps_the_only_
     let h = Harness::new().await;
     let owner = account("reset@example.invalid");
     saved_photo(&h, &owner).await;
-    h.push(json!({"recordName": "A1", "deleted": true}));
+    h.push(purged("A1"));
     assert!(h.run().await.complete());
     no_longer_listed(&h, "PrimarySync", &["A1", "M1"]);
     let location = harness_location(&h);

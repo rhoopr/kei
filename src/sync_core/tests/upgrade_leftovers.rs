@@ -455,7 +455,7 @@ async fn a_photo_deleted_after_its_copy_was_saved_is_recorded_as_deleted() {
 
     // #1457: once iCloud removes the photo for good, the copy is still
     // recorded as a deleted photo's.
-    h.push(json!({"recordName": "A1", "deleted": true}));
+    h.push(purged("A1"));
     let report = h.run().await;
     assert!(report.complete(), "{report:?}");
     let (_, _, file_state, wanted) = only_row(&h, "A1").await;

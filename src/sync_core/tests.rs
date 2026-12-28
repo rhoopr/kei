@@ -19,6 +19,7 @@ use crate::icloud::photos::{PhotoLibrary, PhotosSession};
 mod adoption;
 mod changed_folder;
 mod cycle;
+mod dangling;
 mod download_folder;
 /// Libraries written by icloudpd are adopted in place by `import-existing`.
 /// Paths, sizes and names come from icloudpd's own test fixtures; nothing is
@@ -81,6 +82,8 @@ struct World {
     /// served, as when a drive is unmounted during a listing.
     unmount_after_listing: Option<(PathBuf, PathBuf)>,
     pages_served: usize,
+    /// Changes cannot be read once this many more pages have been served.
+    feed_fails_after: Option<usize>,
     requested_positions: Vec<Option<String>>,
     looked_up: Vec<String>,
     /// Record lookup requests served so far, and how many succeed before
@@ -116,6 +119,10 @@ impl FakeICloud {
                 world.feed_fails_in.as_ref() != Some(&zone),
                 "changes cannot be read"
             );
+            if let Some(left) = &mut world.feed_fails_after {
+                anyhow::ensure!(*left > 0, "the connection dropped");
+                *left -= 1;
+            }
             let position = body["zones"][0]["syncToken"]
                 .as_str()
                 .map(ToOwned::to_owned);
@@ -451,6 +458,10 @@ impl Harness {
         let mut world = self.world.0.lock().unwrap();
         let name = record["recordName"].as_str().unwrap().to_owned();
         if record.get("deleted") == Some(&json!(true)) {
+            assert!(
+                record.get("recordType").is_none(),
+                "iCloud sends no type with a record deleted for good; use `purged`"
+            );
             world.current.remove(&name);
         } else {
             world.current.insert(name, record.clone());
@@ -898,6 +909,12 @@ async fn saved_album_photos(
         }
     }
     recorded
+}
+
+/// A record of any kind deleted for good, as iCloud sends it: the name is
+/// all that is left. `Harness::push` refuses one that still has a type.
+fn purged(name: &str) -> Value {
+    json!({"recordName": name, "deleted": true})
 }
 
 fn deleted(record: Value) -> Value {

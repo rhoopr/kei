@@ -72,7 +72,9 @@ When a queried smart folder is selected, new photos in that zone are not placed 
 
 Once a zone has finished a full listing, compute the wanted copies of each marked asset from `assets`, `memberships`, the selection and the date range, and upsert `files`. Rows are written in one transaction per batch of 256 photos, tracking the paths chosen earlier in the batch.
 
-- An asset whose master or album is not known yet stays marked.
+- An asset whose master is not known yet stays marked. So does one in an album whose name, or a folder above it, is not known, while albums are selected. Every wait has a named reason (`Wait` in `src/sync_core/plan.rs`), which the backup reports and, once the zone was read to the end, a warning explains.
+- A membership can name an album iCloud never sends, for example one deleted for good ([#1485](https://github.com/rhoopr/kei/issues/1485)). While the album's zone is still being read or indexed, the photo waits. After that it is planned without the album, usually as unfiled. If the album arrives later, the photo gets its album copy and the earlier copy stays on disk. With every album selected and `unfiled = false`, a photo with no other place keeps waiting, so the backup does not read as complete without it.
+- iCloud sends no type with a record deleted for good, so a purged name is looked up among photos, masters and albums. A purged album is treated like any deleted album.
 - A photo iCloud sent without a capture date is planned in an `unknown-date` folder in place of its date folders, kept by any date range, saved with its download time, and given no capture date by the metadata pass. Each cycle logs how many were planned.
 - A named album in `[filters].albums` that matches no album once every selected library has been listed stops the cycle before planning, naming it, so a typo cannot quietly leave an album out. While some album's name is still unknown the check waits.
 - A config change marks every asset. It never forgets the sync position. Widening the capture-date range plans the newly included photos from the catalog without a new listing.
