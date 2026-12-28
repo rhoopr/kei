@@ -319,7 +319,7 @@ async fn a_photo_waits_for_its_album_while_the_library_is_still_being_read() {
         h.push(record);
     }
     h.push(album("AL", "Trip"));
-    h.world.0.lock().unwrap().feed_fails_after = Some(1);
+    h.world.0.lock().unwrap().feed_fails_after = Some(("PrimarySync", 1));
     let report = h.run().await;
     assert!(
         backup_reasons(&report).contains(&("waiting_for_album", 1)),
@@ -408,4 +408,81 @@ async fn an_album_with_a_selected_name_is_reported_while_its_folder_is_missing()
     let report = h.run().await;
     assert!(report.complete(), "{report:?}");
     assert_eq!(sorted_files(&h.photos()), ["Travel/Home/IMG_0001.JPG"]);
+}
+
+/// An album without its folder still has a name, so the settings can rule it
+/// out. A photo in one they cannot select has no copy to wait for.
+#[tokio::test]
+async fn an_album_whose_name_is_not_selected_holds_no_photo_while_its_folder_is_missing() {
+    fn all_but_trip(config: &mut CoreConfig) {
+        config.unfiled = false;
+        config.albums = AlbumSelector::All {
+            excluded: ["Trip".to_owned()].into(),
+        };
+    }
+    fn one_by_path(config: &mut CoreConfig) {
+        config.unfiled = false;
+        config.albums = AlbumSelector::Named {
+            included: ["Travel/Trip".to_owned()].into(),
+            excluded: Default::default(),
+        };
+    }
+    type Case = (
+        fn(&mut CoreConfig),
+        &'static str,
+        &'static [(&'static str, u64)],
+    );
+    let cases: [Case; 4] = [
+        (all_but_trip, "Trip", &[]),
+        (all_but_trip, "Home", &[("waiting_for_album", 1)]),
+        (one_by_path, "Home", &[]),
+        (one_by_path, "Trip", &[("waiting_for_album", 1)]),
+    ];
+    for (tweak, title, reasons) in cases {
+        let h = Harness::new().await;
+        let mut records = photo_in_album(&h).await;
+        records.push(inside(album("AL", title), "F"));
+        let missing = album_folder("F", "Travel");
+        let report = settle(&h, tweak, missing, Target::NeverSent, records).await;
+        assert_eq!(backup_reasons(&report), reasons, "{title}");
+        assert!(sorted_files(&h.photos()).is_empty());
+    }
+}
+
+/// A Shared Library photo waits for its album in the personal library, whose
+/// listing stopped partway. The next sync brings the album, so kei does not
+/// tell the user to change a setting.
+#[tokio::test]
+#[tracing_test::traced_test]
+async fn a_shared_photo_whose_album_may_still_arrive_asks_for_no_setting() {
+    let h = Harness::new().await;
+    h.zones.lock().unwrap().push(SHARED.into());
+    let master = h.master("MS1", "IMG_0001.JPG", &jpeg("one")).await;
+    h.push(album("OTHER", "Other"));
+    h.push(stand_in("P1", "S1"));
+    assert!(h.run().await.complete());
+
+    h.push_to(SHARED, master);
+    h.push_to(SHARED, asset("S1", "MS1"));
+    h.push(member("P1", "AL"));
+    h.push(album("O2", "Other 2"));
+    h.push(album("O3", "Other 3"));
+    h.push(album("AL", "Trip"));
+    h.world.0.lock().unwrap().feed_fails_after = Some(("PrimarySync", 1));
+    let report = h.run().await;
+    let shared = report
+        .zones
+        .iter()
+        .find(|zone| zone.zone == SHARED)
+        .unwrap();
+    assert!(shared.caught_up, "{report:?}");
+    assert!(
+        backup_reasons(&report).contains(&("waiting_for_album", 1)),
+        "{report:?}"
+    );
+    assert!(!logs_contain("[filters].unfiled = true"));
+    h.world.0.lock().unwrap().feed_fails_after = None;
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(sorted_files(&h.photos()), ["Trip/IMG_0001.JPG"]);
 }

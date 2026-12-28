@@ -47,8 +47,11 @@ pub(crate) enum Wait {
     /// iCloud has not sent the photo's master record.
     Master,
     /// iCloud has not sent an album the photo is in, its name, or a folder
-    /// above it. That may still come, or the photo has no other place.
-    Album,
+    /// above it, and may still send it.
+    AlbumExpected,
+    /// iCloud never sent it, the settings may select the album, and the
+    /// photo has no other place.
+    AlbumMissing,
     /// The records kei saved for the photo cannot be read.
     Details,
     /// kei could not check the photo's carried-over copy.
@@ -61,7 +64,8 @@ pub(crate) enum Wait {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Waits {
     pub(crate) master: u64,
-    pub(crate) album: u64,
+    pub(crate) album_expected: u64,
+    pub(crate) album_missing: u64,
     /// The remaining reasons, each logged where it is found.
     pub(crate) other: u64,
 }
@@ -70,26 +74,35 @@ impl Waits {
     fn count(&mut self, reason: Wait) {
         *match reason {
             Wait::Master => &mut self.master,
-            Wait::Album => &mut self.album,
+            Wait::AlbumExpected => &mut self.album_expected,
+            Wait::AlbumMissing => &mut self.album_missing,
             Wait::Details | Wait::CarriedOver | Wait::Path => &mut self.other,
         } += 1;
     }
 
     fn add(&mut self, other: Self) {
         self.master += other.master;
-        self.album += other.album;
+        self.album_expected += other.album_expected;
+        self.album_missing += other.album_missing;
         self.other += other.other;
     }
 
-    /// Every reason but the album, which the backup reports by itself.
+    /// Photos that wait for an album, which the backup reports by itself.
+    pub(crate) fn for_album(&self) -> u64 {
+        self.album_expected + self.album_missing
+    }
+
+    /// Photos that wait for anything else.
     pub(crate) fn not_for_album(&self) -> u64 {
         self.master + self.other
     }
 
-    /// Say why photos wait although their library was read to the end, since
-    /// what they wait for may never come.
-    pub(crate) fn warn(&self, zone: &str) {
-        if self.master > 0 {
+    /// Say why photos wait for something that may never come. A photo's
+    /// master record may still come unless its own zone was read to the end
+    /// (`finished`); its album can be in another zone, so planning has
+    /// already told those apart.
+    pub(crate) fn warn(&self, zone: &str, finished: bool) {
+        if finished && self.master > 0 {
             tracing::warn!(
                 zone,
                 photos = self.master,
@@ -97,10 +110,10 @@ impl Waits {
                  their original file. kei tries again next sync."
             );
         }
-        if self.album > 0 {
+        if self.album_missing > 0 {
             tracing::warn!(
                 zone,
-                photos = self.album,
+                photos = self.album_missing,
                 "Some photos are not backed up yet, because iCloud has not sent an album \
                  they are in, its name, or a folder that holds it. To save them outside albums, \
                  set [filters].unfiled = true. Otherwise kei tries again next sync."
@@ -759,7 +772,7 @@ fn placements(
             AlbumFact::Selected { folder } => folder,
             AlbumFact::NotSelected => continue,
             // A copy saved without the album would stay on disk.
-            AlbumFact::Expected => return Err(Wait::Album),
+            AlbumFact::Expected => return Err(Wait::AlbumExpected),
             AlbumFact::Missing => {
                 unknown_album = true;
                 may_be_selected |= albums.may_select_missing(album_zone, album);
@@ -804,7 +817,7 @@ fn placements(
         } else if may_be_selected {
             // The settings may select the missing album. Leaving the photo
             // out would report a complete backup without it.
-            return Err(Wait::Album);
+            return Err(Wait::AlbumMissing);
         }
     }
     Ok(Placements {

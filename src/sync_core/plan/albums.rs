@@ -14,9 +14,9 @@ pub(super) struct Albums {
     /// See `unfinished` in [`super::plan_zone`].
     unfinished: HashSet<String>,
     selector: AlbumSelector,
-    /// A named album matches no album kei knows, so it may be one kei
-    /// cannot name.
-    named_not_found: bool,
+    /// Named albums that match no album kei knows, so each may be one kei
+    /// cannot place.
+    unmatched: Vec<String>,
     /// Folders chosen this plan for selected albums that have none fixed
     /// yet. Each is fixed when the album's first copy is planned.
     assigned: HashMap<(String, String), Vec<String>>,
@@ -58,7 +58,7 @@ impl Albums {
             .map(|row| ((row.zone.clone(), row.name.clone()), row))
             .collect();
         let live = live_components(&rows);
-        let named_not_found = !unmatched_names(selector, &live).is_empty();
+        let unmatched = unmatched_names(selector, &live);
         let selected = live
             .into_iter()
             .filter(|(_, components)| {
@@ -72,7 +72,7 @@ impl Albums {
             selected,
             unfinished: unfinished.clone(),
             selector: selector.clone(),
-            named_not_found,
+            unmatched,
             assigned: HashMap::new(),
             rows,
         }
@@ -235,19 +235,27 @@ impl Albums {
 
     /// Whether the settings may select an album whose fact is
     /// [`AlbumFact::Missing`]. One that lacks only a folder above it still
-    /// has its own name, which may be a named one even when another album
-    /// has that name too.
+    /// has its own name, which can select it or rule it out.
     pub(super) fn may_select_missing(&self, zone: &str, album: &str) -> bool {
-        match &self.selector {
-            AlbumSelector::None => false,
-            AlbumSelector::All { .. } => true,
-            AlbumSelector::Named { .. } => {
-                self.named_not_found
-                    || self
-                        .rows
-                        .get(&(zone.to_owned(), album.to_owned()))
-                        .and_then(|row| row.title.as_ref())
-                        .is_some_and(|title| selects(&self.selector, std::slice::from_ref(title)))
+        let title = self
+            .rows
+            .get(&(zone.to_owned(), album.to_owned()))
+            .and_then(|row| row.title.as_ref());
+        match (&self.selector, title) {
+            (AlbumSelector::None, _) => false,
+            (AlbumSelector::All { .. }, None) => true,
+            (AlbumSelector::Named { .. }, None) => !self.unmatched.is_empty(),
+            (AlbumSelector::All { .. }, Some(title)) => {
+                selects(&self.selector, std::slice::from_ref(title))
+            }
+            (AlbumSelector::Named { excluded, .. }, Some(title)) => {
+                let below_a_folder = format!("/{title}");
+                selects(&self.selector, std::slice::from_ref(title))
+                    || (!excluded.contains(title)
+                        && self
+                            .unmatched
+                            .iter()
+                            .any(|name| name.ends_with(&below_a_folder)))
             }
         }
     }

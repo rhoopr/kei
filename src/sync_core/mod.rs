@@ -307,7 +307,10 @@ impl CycleReport {
             ),
             (
                 "waiting_for_album",
-                self.zones.iter().map(|zone| zone.plan.waits.album).sum(),
+                self.zones
+                    .iter()
+                    .map(|zone| zone.plan.waits.for_album())
+                    .sum(),
             ),
             ("skipped_records", self.skipped_records),
             ("owed", self.completeness.pending),
@@ -643,9 +646,9 @@ async fn cycle(
             zone_report.plan.add(stats);
         }
         for zone in &report.zones {
-            if !unfinished.contains(&zone.zone) {
-                zone.plan.waits.warn(&zone.zone);
-            }
+            zone.plan
+                .waits
+                .warn(&zone.zone, !unfinished.contains(&zone.zone));
         }
     }
 

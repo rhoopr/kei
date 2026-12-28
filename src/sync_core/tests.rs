@@ -83,7 +83,7 @@ struct World {
     unmount_after_listing: Option<(PathBuf, PathBuf)>,
     pages_served: usize,
     /// Changes cannot be read once this many more pages have been served.
-    feed_fails_after: Option<usize>,
+    feed_fails_after: Option<(&'static str, usize)>,
     requested_positions: Vec<Option<String>>,
     looked_up: Vec<String>,
     /// Record lookup requests served so far, and how many succeed before
@@ -119,7 +119,9 @@ impl FakeICloud {
                 world.feed_fails_in.as_ref() != Some(&zone),
                 "changes cannot be read"
             );
-            if let Some(left) = &mut world.feed_fails_after {
+            if let Some((failing, left)) = &mut world.feed_fails_after
+                && *failing == zone
+            {
                 anyhow::ensure!(*left > 0, "the connection dropped");
                 *left -= 1;
             }
