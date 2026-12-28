@@ -709,6 +709,60 @@ async fn a_named_album_that_matches_nothing_stops_the_sync_before_downloading() 
     assert!(sorted_files(&h.photos()).contains(&"Trip/IMG_0002.JPG".to_owned()));
 }
 
+/// A named album deleted in iCloud, softly or for good, does not stop the
+/// other albums from syncing. A name kei never knew still does.
+#[tokio::test]
+#[tracing_test::traced_test]
+async fn a_deleted_named_album_does_not_stop_the_sync() {
+    for deletion in [purged("AL"), deleted(album("AL", "Trip"))] {
+        let h = Harness::new().await;
+        *h.tweak.lock().unwrap() = Some(|config| {
+            config.unfiled = false;
+            config.albums = AlbumSelector::Named {
+                included: ["Home".to_owned(), "Trip".to_owned()].into(),
+                excluded: Default::default(),
+            };
+        });
+        for record in photo_in_album(&h).await {
+            h.push(record);
+        }
+        h.push(album("AL", "Trip"));
+        h.push(album("AH", "Home"));
+        assert!(h.run().await.complete());
+
+        h.push(deletion);
+        let m2 = h.master("M2", "IMG_0002.JPG", &jpeg("two")).await;
+        h.push(m2);
+        h.push(asset("A2", "M2"));
+        h.push(member("A2", "AH"));
+        let report = h.run().await;
+        assert!(report.complete(), "{report:?}");
+        assert_eq!(
+            sorted_files(&h.photos()),
+            ["Home/IMG_0002.JPG", "Trip/IMG_0001.JPG"]
+        );
+        assert!(logs_contain(r#"Album "Trip" was deleted in iCloud"#));
+
+        *h.tweak.lock().unwrap() = Some(|config| {
+            config.albums = AlbumSelector::Named {
+                included: ["Tirp".to_owned(), "Trip".to_owned()].into(),
+                excluded: Default::default(),
+            };
+        });
+        let error = run_cycle(
+            &h.state().await,
+            &h.libraries(),
+            &h.config(),
+            &reqwest::Client::new(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains(r#"Album "Tirp" not found"#), "{message}");
+    }
+}
+
 /// While an album's name is unknown the check waits: the missing name may
 /// be that album's.
 #[tokio::test]

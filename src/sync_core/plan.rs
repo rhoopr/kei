@@ -31,7 +31,9 @@ mod carried_over;
 mod naming;
 
 use self::albums::{AlbumFact, Albums};
-pub(crate) use self::albums::{album_paths, missing_named_albums, shared_album_folders};
+pub(crate) use self::albums::{
+    UnmatchedNames, album_paths, shared_album_folders, unmatched_named_albums,
+};
 use self::carried_over::{carried_over, other_days};
 use self::naming::{Claim, Collision, Taken, choose_path, relative_path, size_suffix_first};
 

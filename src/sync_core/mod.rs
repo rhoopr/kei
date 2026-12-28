@@ -538,8 +538,10 @@ async fn cycle(
     let mut unreadable = None;
     if all_listed && !cancel.is_cancelled() {
         // Every album is known now, so a named album that matches none is a
-        // mistake in the selection, not one still to arrive.
-        let missing = plan::missing_named_albums(state, &config.albums).await?;
+        // mistake in the selection, not one still to arrive. One that was
+        // deleted in iCloud must not hold up the other albums.
+        let plan::UnmatchedNames { missing, deleted } =
+            plan::unmatched_named_albums(state, &config.albums).await?;
         if !missing.is_empty() {
             let pending = state.completeness().await?.pending;
             state
@@ -559,6 +561,12 @@ async fn cycle(
                 } else {
                     "Albums"
                 }
+            );
+        }
+        for name in deleted {
+            tracing::warn!(
+                "Album \"{name}\" was deleted in iCloud. kei keeps the copies it saved and syncs \
+                 everything else. To stop this warning, remove the name from [filters].albums."
             );
         }
         unreadable =
