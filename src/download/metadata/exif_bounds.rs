@@ -4,7 +4,8 @@
 //! It allocates a value's byte count before checking that the bytes are
 //! there, so one entry can ask for 4 GiB. It follows a directory link that
 //! points back to an earlier directory forever, and panics when one
-//! directory names the same sub-directory twice. Photos come from iCloud,
+//! directory names the same sub-directory twice or when a GPS byte value is
+//! stored in a form it cannot convert. Photos come from iCloud,
 //! where any file can be damaged, so every decode goes through
 //! [`decode_native`], which walks the directories first the way little_exif
 //! does and refuses a block that would do any of that. A refused block is
@@ -288,6 +289,22 @@ impl Walk<'_> {
                 }
                 continue;
             }
+            // GPSVersionID and GPSAltitudeRef are the only tags little_exif
+            // expects as bytes. It asserts that a 16-bit value fits in one,
+            // and reads the first character of a text GPSAltitudeRef.
+            if group == Group::Gps && matches!(tag, 0x0000 | 0x0005) {
+                let too_big = format == 3
+                    && value
+                        .chunks_exact(2)
+                        .filter_map(|bytes| self.read_u16(bytes))
+                        .any(|number| number > 0xFF);
+                if too_big {
+                    return Err("a GPS byte value is larger than a byte");
+                }
+                if tag == 0x0005 && format == 2 && value.is_empty() {
+                    return Err("the GPS altitude reference is empty text");
+                }
+            }
             let slot = match tag {
                 0x0111 => &mut strip_offsets,
                 0x0117 => &mut strip_lengths,
@@ -403,6 +420,53 @@ mod tests {
             check_block(&bytes),
             Some("an EXIF directory names the same sub-directory twice")
         );
+    }
+
+    /// A block whose GPS directory holds only `gps_entry`.
+    fn gps_block(gps_entry: [u8; 12]) -> Vec<u8> {
+        let mut gps = 1_u16.to_le_bytes().to_vec();
+        gps.extend(gps_entry);
+        gps.extend([0; 4]);
+        tiff(&[entry(0x8825, 4, 1, 26)], &gps)
+    }
+
+    #[test]
+    fn a_gps_byte_value_little_exif_cannot_convert_is_refused() {
+        // GPSVersionID and GPSAltitudeRef as SHORT, GPSAltitudeRef as ASCII.
+        for (gps_entry, refusal) in [
+            (
+                entry(0x0000, 3, 1, 0xFFFF),
+                "a GPS byte value is larger than a byte",
+            ),
+            (
+                entry(0x0000, 3, 2, 0x0100_0002),
+                "a GPS byte value is larger than a byte",
+            ),
+            (
+                entry(0x0005, 3, 1, 0x0100),
+                "a GPS byte value is larger than a byte",
+            ),
+            (
+                entry(0x0005, 2, 0, 0),
+                "the GPS altitude reference is empty text",
+            ),
+        ] {
+            assert_eq!(check_block(&gps_block(gps_entry)), Some(refusal));
+        }
+    }
+
+    #[test]
+    fn a_gps_byte_value_little_exif_can_convert_is_decoded() {
+        for gps_entry in [
+            entry(0x0000, 1, 4, 0x0000_0302),
+            entry(0x0000, 3, 2, 0x00FF_0002),
+            entry(0x0005, 3, 1, 1),
+            entry(0x0005, 2, 2, u32::from(b'1')),
+        ] {
+            let bytes = gps_block(gps_entry);
+            assert_eq!(check_block(&bytes), None);
+            assert!(decode_native(&bytes, FileExtension::TIFF).is_ok());
+        }
     }
 
     #[test]
