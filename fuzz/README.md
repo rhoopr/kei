@@ -98,7 +98,13 @@ unreadable (`src/download/metadata/exif_bounds.rs`). The repros are
 `fuzz/seeds/tiff_rewrite/regression-exif-oom.tif` and
 `fuzz/seeds/movie_rewrite/regression-exif-loop.bin`.
 
-`jpeg_rewrite` found a JPEG the XMP Toolkit writes kei's values into but
+`jpeg_rewrite` found a fourth: a GPS version stored as 16-bit numbers panics
+when one does not fit in a byte. The GPS altitude reference panics the same
+way, and also when it is empty text. kei refuses these blocks in the same walk.
+kei caught the panic before that, but libFuzzer stops at any panic. The repro is
+`fuzz/seeds/jpeg_rewrite/regression-gps-version-short.jpg`.
+
+`jpeg_rewrite` also found a JPEG the XMP Toolkit writes kei's values into but
 cannot read back, so every later run would see them as unwritten. kei now
 reads each rewrite back as the probe does and refuses one that does not hold
 the values it recorded. The repro is
