@@ -13,6 +13,7 @@ CARGO_STUB = """#!/bin/bash
 shift  # the toolchain
 echo "$*" >>calls
 if [[ "$*" == "fuzz list" ]]; then printf 'seeded\\nunseeded\\n'; fi
+if [[ "$1 $2" == "fuzz run" && " ${FAILING_TARGETS:-} " == *" $3 "* ]]; then exit 77; fi
 """
 
 
@@ -24,8 +25,8 @@ def fuzz_job(name: str, next_job: str) -> str:
     return read(f".github/workflows/{name}").split("\n  fuzz:\n", 1)[1].split(f"\n  {next_job}:\n", 1)[0]
 
 
-def run_seeded_fuzz(symbolizer: bool = True, **env: str) -> tuple[int, list[str]]:
-    """Run the script in an empty folder with a stub cargo. Returns its status and cargo's calls."""
+def run_seeded_fuzz(symbolizer: bool = True, **env: str) -> tuple[int, list[str], str]:
+    """Run the script in an empty folder with a stub cargo. Returns its status, cargo's calls and stderr."""
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         (root / "fuzz/seeds/seeded").mkdir(parents=True)
@@ -38,14 +39,14 @@ def run_seeded_fuzz(symbolizer: bool = True, **env: str) -> tuple[int, list[str]
             (root / "bin" / name).write_text(body)
             (root / "bin" / name).chmod(0o755)
         result = subprocess.run([shutil.which("bash"), str(ROOT / "scripts/ci/seeded-fuzz.sh")], cwd=root,
-                                env={"PATH": str(root / "bin"), **env}, capture_output=True, check=False)
+                                env={"PATH": str(root / "bin"), **env}, capture_output=True, text=True, check=False)
         calls = root / "calls"
-        return result.returncode, calls.read_text().splitlines() if calls.exists() else []
+        return result.returncode, calls.read_text().splitlines() if calls.exists() else [], result.stderr
 
 
 class SeededFuzzScriptTests(unittest.TestCase):
     def assert_runs(self, options: str, **env: str):
-        self.assertEqual(run_seeded_fuzz(**env), (0, [
+        self.assertEqual(run_seeded_fuzz(**env)[:2], (0, [
             "fuzz build",
             "fuzz list",
             f"fuzz run seeded fuzz/corpus/seeded fuzz/seeds/seeded -- {options}",
@@ -56,8 +57,16 @@ class SeededFuzzScriptTests(unittest.TestCase):
         self.assert_runs("-max_total_time=120 -timeout=10")
         self.assert_runs("-max_total_time=7 -timeout=3", FUZZ_MAX_TOTAL_TIME="7", FUZZ_TIMEOUT="3")
 
+    def test_a_failing_target_fails_the_run_after_the_others(self):
+        for failing in ("seeded", "unseeded", "seeded unseeded"):
+            status, calls, stderr = run_seeded_fuzz(FAILING_TARGETS=failing)
+            self.assertEqual(status, 1, failing)
+            self.assertEqual([call.split()[2] for call in calls if call.startswith("fuzz run")],
+                             ["seeded", "unseeded"], failing)
+            self.assertIn(f"Fuzz targets that failed: {failing}\n", stderr)
+
     def test_requires_a_symbolizer_before_building(self):
-        status, calls = run_seeded_fuzz(symbolizer=False)
+        status, calls, _ = run_seeded_fuzz(symbolizer=False)
         self.assertNotEqual(status, 0)
         self.assertEqual(calls, [])
 
