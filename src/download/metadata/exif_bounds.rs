@@ -196,6 +196,13 @@ impl Walk<'_> {
         })
     }
 
+    /// The 2-byte values in `bytes`.
+    fn shorts(&self, bytes: &[u8]) -> impl Iterator<Item = u16> {
+        bytes
+            .chunks_exact(2)
+            .filter_map(move |pair| self.read_u16(pair))
+    }
+
     fn u32_at(&self, at: usize) -> Option<u32> {
         self.read_u32(self.tiff.get(at..at.checked_add(4)?)?)
     }
@@ -292,17 +299,15 @@ impl Walk<'_> {
             // GPSVersionID and GPSAltitudeRef are the only tags little_exif
             // expects as bytes. It asserts that a 16-bit value fits in one,
             // and reads the first character of a text GPSAltitudeRef.
-            if group == Group::Gps && matches!(tag, 0x0000 | 0x0005) {
-                let too_big = format == 3
-                    && value
-                        .chunks_exact(2)
-                        .filter_map(|bytes| self.read_u16(bytes))
-                        .any(|number| number > 0xFF);
-                if too_big {
-                    return Err("a GPS byte value is larger than a byte");
-                }
-                if tag == 0x0005 && format == 2 && value.is_empty() {
-                    return Err("the GPS altitude reference is empty text");
+            if group == Group::Gps {
+                match (tag, format) {
+                    (0x0000 | 0x0005, 3) if self.shorts(value).any(|number| number > 0xFF) => {
+                        return Err("a GPS byte value is larger than a byte");
+                    }
+                    (0x0005, 2) if value.is_empty() => {
+                        return Err("the GPS altitude reference is empty text");
+                    }
+                    _ => {}
                 }
             }
             let slot = match tag {
@@ -316,11 +321,7 @@ impl Walk<'_> {
             // other format.
             let numbers: Vec<u32> = match format {
                 1 => value.iter().map(|byte| u32::from(*byte)).collect(),
-                3 => value
-                    .chunks_exact(2)
-                    .filter_map(|bytes| self.read_u16(bytes))
-                    .map(u32::from)
-                    .collect(),
+                3 => self.shorts(value).map(u32::from).collect(),
                 4 => value
                     .chunks_exact(4)
                     .filter_map(|bytes| self.read_u32(bytes))
@@ -424,32 +425,21 @@ mod tests {
 
     /// A block whose GPS directory holds only `gps_entry`.
     fn gps_block(gps_entry: [u8; 12]) -> Vec<u8> {
-        let mut gps = 1_u16.to_le_bytes().to_vec();
-        gps.extend(gps_entry);
-        gps.extend([0; 4]);
-        tiff(&[entry(0x8825, 4, 1, 26)], &gps)
+        // The GPS directory is laid out like IFD0, without the header.
+        let gps = tiff(&[gps_entry], &[]);
+        tiff(&[entry(0x8825, 4, 1, 26)], &gps[8..])
     }
 
     #[test]
     fn a_gps_byte_value_little_exif_cannot_convert_is_refused() {
         // GPSVersionID and GPSAltitudeRef as SHORT, GPSAltitudeRef as ASCII.
+        let too_big = "a GPS byte value is larger than a byte";
+        let empty = "the GPS altitude reference is empty text";
         for (gps_entry, refusal) in [
-            (
-                entry(0x0000, 3, 1, 0xFFFF),
-                "a GPS byte value is larger than a byte",
-            ),
-            (
-                entry(0x0000, 3, 2, 0x0100_0002),
-                "a GPS byte value is larger than a byte",
-            ),
-            (
-                entry(0x0005, 3, 1, 0x0100),
-                "a GPS byte value is larger than a byte",
-            ),
-            (
-                entry(0x0005, 2, 0, 0),
-                "the GPS altitude reference is empty text",
-            ),
+            (entry(0x0000, 3, 1, 0xFFFF), too_big),
+            (entry(0x0000, 3, 2, 0x0100_0002), too_big),
+            (entry(0x0005, 3, 1, 0x0100), too_big),
+            (entry(0x0005, 2, 0, 0), empty),
         ] {
             assert_eq!(check_block(&gps_block(gps_entry)), Some(refusal));
         }

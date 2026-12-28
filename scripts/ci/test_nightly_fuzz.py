@@ -46,8 +46,7 @@ def run_seeded_fuzz(symbolizer: bool = True, **env: str) -> tuple[int, list[str]
 
 class SeededFuzzScriptTests(unittest.TestCase):
     def assert_runs(self, options: str, **env: str):
-        status, calls, _ = run_seeded_fuzz(**env)
-        self.assertEqual((status, calls), (0, [
+        self.assertEqual(run_seeded_fuzz(**env)[:2], (0, [
             "fuzz build",
             "fuzz list",
             f"fuzz run seeded fuzz/corpus/seeded fuzz/seeds/seeded -- {options}",

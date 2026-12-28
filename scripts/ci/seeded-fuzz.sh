@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build every registered fuzz target and run each one over its corpus and
-# checked-in seeds. A failing target does not stop the others; the script
-# names every failed target at the end and fails. With FUZZ_REPLAY=1, run every saved input once and stop,
+# checked-in seeds. Every target runs even if one fails; the failed ones are
+# named at the end. With FUZZ_REPLAY=1, run every saved input once and stop,
 # without searching for new inputs: release qualification replays nightly's
 # corpus this way.
 set -euo pipefail
