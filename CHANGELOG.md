@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Photos in an album iCloud never sent to kei, such as one that was deleted, were not downloaded and kept the backup `incomplete`, even with `albums = ["none"]`. kei now saves them outside that album, and adds a copy in the album's folder if it turns up later ([#1485](https://github.com/rhoopr/kei/issues/1485)).
+- Photos in an album iCloud never sent to kei, or sent without its name or the folder it is in, were not downloaded and kept the backup `incomplete`. kei now saves them outside that album, and adds a copy in the album's folder if the details arrive later ([#1485](https://github.com/rhoopr/kei/issues/1485)).
 - kei kept treating an album as current after iCloud deleted it for good. Its files stay, and photos in no other selected album are now also saved in the date folders ([#1485](https://github.com/rhoopr/kei/issues/1485)).
 - kei now warns when photos wait because iCloud has not sent all their details. Photos that wait for an album are counted under `waiting_for_album` in `backup_reasons`, no longer under `waiting` ([#1485](https://github.com/rhoopr/kei/issues/1485)).
 - The Linux downloads, also through Homebrew, now start on Ubuntu 22.04 and Debian 12 instead of stopping with `GLIBC_2.39 not found`. Systems with glibc older than 2.35 need the Docker image or a build from source.

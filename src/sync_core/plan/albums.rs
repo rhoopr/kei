@@ -14,22 +14,25 @@ pub(super) struct Albums {
     /// Zones kei has not read to the end this cycle, so an album in one may
     /// still arrive.
     unfinished: HashSet<String>,
+    /// An album kei cannot name could be one the settings select: every
+    /// album is, or a named one matches no album kei knows.
+    may_select_unknown: bool,
     /// Folders chosen this plan for selected albums that have none fixed
     /// yet. Each is fixed when the album's first copy is planned.
     assigned: HashMap<(String, String), Vec<String>>,
 }
 
 /// What kei knows about an album a photo is in. A photo's membership can
-/// name an album iCloud never sends, so each case needs its own answer.
+/// name an album iCloud never sends, or sends without its name or a folder
+/// above it, so each case needs its own answer.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum AlbumFact {
-    /// iCloud has not sent the album, and its zone is still being read.
+    /// The album, its name or a folder above it is missing, and its zone is
+    /// still being read.
     Expected,
-    /// iCloud has not sent the album although its zone was read to the end,
-    /// as when it was deleted for good and its memberships were left behind.
+    /// One of those is missing although the zone was read to the end, as
+    /// when it was deleted for good and what pointed at it was left behind.
     Missing,
-    /// iCloud sent the album without its name, or not every folder above it.
-    Unnamed,
     Deleted,
     /// A folder that holds albums, not photos.
     Folder,
@@ -64,9 +67,24 @@ impl Albums {
             })
             .map(|(key, _)| key.clone())
             .collect();
+        let may_select_unknown = match selector {
+            AlbumSelector::None => false,
+            AlbumSelector::All { .. } => true,
+            AlbumSelector::Named { included, .. } => {
+                let known: Vec<_> = rows
+                    .iter()
+                    .filter(|(_, row)| !row.deleted && !row.is_folder)
+                    .filter_map(|(key, _)| components(&rows, key))
+                    .collect();
+                !included
+                    .iter()
+                    .all(|name| known.iter().any(|components| names(name, components)))
+            }
+        };
         Self {
             rows,
             selected,
+            may_select_unknown,
             unfinished: unfinished.clone(),
             assigned: HashMap::new(),
         }
@@ -207,21 +225,28 @@ impl Albums {
 
     /// What kei knows about an album a photo is in.
     pub(super) fn fact(&self, zone: &str, album: &str) -> AlbumFact {
-        let Some(row) = self.rows.get(&(zone.to_owned(), album.to_owned())) else {
-            return if self.unfinished.contains(zone) {
-                AlbumFact::Expected
-            } else {
-                AlbumFact::Missing
-            };
-        };
-        if row.deleted {
-            AlbumFact::Deleted
-        } else if row.is_folder {
-            AlbumFact::Folder
-        } else {
-            self.folder(zone, album)
-                .map_or(AlbumFact::Unnamed, |folder| AlbumFact::Live { folder })
+        let key = (zone.to_owned(), album.to_owned());
+        match self.rows.get(&key) {
+            Some(row) if row.deleted => return AlbumFact::Deleted,
+            Some(row) if row.is_folder => return AlbumFact::Folder,
+            _ => {}
         }
+        // Without its current name and place the album cannot be matched
+        // against the selection, even when its folder is fixed.
+        if components(&self.rows, &key).is_some()
+            && let Some(folder) = self.folder(zone, album)
+        {
+            AlbumFact::Live { folder }
+        } else if self.unfinished.contains(zone) {
+            AlbumFact::Expected
+        } else {
+            AlbumFact::Missing
+        }
+    }
+
+    /// See the field.
+    pub(super) fn may_select_unknown(&self) -> bool {
+        self.may_select_unknown
     }
 
     pub(super) fn selected(&self, zone: &str, album: &str) -> bool {

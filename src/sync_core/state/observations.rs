@@ -684,6 +684,30 @@ fn mark_linked_dirty(tx: &rusqlite::Transaction<'_>, zone: &str, name: &str) -> 
     Ok(())
 }
 
+/// Mark the photos in every album below `folder` for planning.
+fn mark_albums_below_dirty(
+    tx: &rusqlite::Transaction<'_>,
+    zone: &str,
+    folder: &str,
+) -> anyhow::Result<()> {
+    // `UNION` drops repeats, so a loop of folders ends.
+    let below = tx
+        .prepare(
+            "WITH RECURSIVE below(name) AS (
+                 SELECT name FROM albums WHERE zone = ?1 AND parent = ?2
+                 UNION
+                 SELECT al.name FROM albums al JOIN below ON al.parent = below.name
+                 WHERE al.zone = ?1)
+             SELECT name FROM below",
+        )?
+        .query_map(params![zone, folder], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for album in below {
+        mark_members_dirty(tx, zone, &album)?;
+    }
+    Ok(())
+}
+
 /// Mark the photos in an album for planning, also those that stand-ins put
 /// there.
 fn mark_members_dirty(
@@ -764,6 +788,19 @@ fn apply_observation(
             is_folder,
             deleted,
         } => {
+            // Photos below a folder whose name was missing were placed
+            // without their album (#1485). Now the album can take them.
+            let named_before = tx
+                .query_row(
+                    "SELECT title IS NOT NULL FROM albums WHERE zone = ?1 AND name = ?2",
+                    params![zone, name],
+                    |row| row.get::<_, bool>(0),
+                )
+                .optional()?
+                .unwrap_or(false);
+            if title.is_some() && !named_before {
+                mark_albums_below_dirty(tx, zone, &name)?;
+            }
             tx.execute(
                 "INSERT INTO albums (zone, name, parent, title, is_folder, deleted)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)

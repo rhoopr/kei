@@ -73,7 +73,7 @@ async fn a_photo_only_in_excluded_albums_is_saved_as_unfiled() {
 
 #[tokio::test]
 #[tracing_test::traced_test]
-async fn a_photo_in_an_album_without_a_name_waits_instead_of_vanishing() {
+async fn a_photo_in_an_album_without_a_name_is_saved_without_the_album() {
     let h = Harness::new().await;
     *h.tweak.lock().unwrap() = Some(|config| {
         config.albums = AlbumSelector::All {
@@ -90,17 +90,20 @@ async fn a_photo_in_an_album_without_a_name_waits_instead_of_vanishing() {
     h.push(member("A1", "AL"));
 
     let report = h.run().await;
-    assert_eq!(report.zones[0].plan.waiting, 1, "{report:?}");
-    assert!(sorted_files(&h.photos()).is_empty());
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(sorted_files(&h.photos()), ["2023/IMG_0001.JPG"]);
     assert!(logs_contain(
-        "Some photos are not backed up yet, because iCloud has not sent an album they are in"
+        "Some photos are in an album iCloud did not send in full"
     ));
 
-    // The name arrives: the photo is saved in its album.
+    // The name arrives: the photo is saved in its album too.
     h.push(album("AL", "Trip"));
     let report = h.run().await;
     assert!(report.complete(), "{report:?}");
-    assert_eq!(sorted_files(&h.photos()), ["Trip/IMG_0001.JPG"]);
+    assert_eq!(
+        sorted_files(&h.photos()),
+        ["2023/IMG_0001.JPG", "Trip/IMG_0001.JPG"]
+    );
 }
 
 #[tokio::test]

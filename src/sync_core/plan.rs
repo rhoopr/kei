@@ -47,7 +47,7 @@ pub(crate) enum Wait {
     /// iCloud has not sent the photo's master record.
     Master,
     /// iCloud has not sent an album the photo is in, its name, or a folder
-    /// above it.
+    /// above it. That may still come, or the photo has no other place.
     Album,
     /// The records kei saved for the photo cannot be read.
     Details,
@@ -100,7 +100,8 @@ impl Waits {
                 zone,
                 photos = self.album,
                 "Some photos are not backed up yet, because iCloud has not sent an album \
-                 they are in, its name, or a folder that holds it. kei tries again next sync."
+                 they are in, its name, or a folder that holds it. To save them outside albums, \
+                 set [filters].unfiled = true. Otherwise kei tries again next sync."
             );
         }
     }
@@ -116,7 +117,7 @@ pub(crate) struct PlanStats {
     /// while any of these wait.
     pub(crate) waits: Waits,
     /// Photos planned without an album they are in, because iCloud never
-    /// sent it (#1485).
+    /// sent it, its name or a folder above it (#1485).
     pub(crate) unknown_album: u64,
     /// Merged duplicates and unpicked burst frames the Photos app does not
     /// show, whose photo another saved record holds. They get no copies;
@@ -205,7 +206,8 @@ struct Planned {
     /// kei cannot tell whether the asset is a photo or a video, the settings
     /// leave out one or the other, and the asset has copies.
     unknown_type: bool,
-    /// The asset is in an album iCloud never sent, and is placed without it.
+    /// The asset is in an album iCloud never sent in full, and is placed
+    /// without it.
     unknown_album: bool,
     /// Plan the asset again next cycle: a carried-over copy of the deleted
     /// photo may still be kept once its album's name is known.
@@ -228,8 +230,8 @@ struct Planned {
 /// waits too (see [`super::upgrade::settle_sizes`]).
 ///
 /// `unfinished` names the zones not read to the end this cycle. An album
-/// missing from one may still arrive, so its photos wait. An album missing
-/// from any other zone does not hold them (#1485).
+/// missing from one, or its name or a folder above it, may still arrive, so
+/// its photos wait. In any other zone it does not hold them (#1485).
 ///
 /// [`PhotoLibrary::library_view_members`]: crate::icloud::photos::PhotoLibrary::library_view_members
 // CONTRACT: REPEAT_CYCLE_IS_QUIET
@@ -288,8 +290,8 @@ pub(crate) async fn plan_zone(
         tracing::warn!(
             zone,
             photos = stats.unknown_album,
-            "Some photos are in an album iCloud did not send, such as one that was deleted. kei \
-             saves them without that album. Nothing is needed from you."
+            "Some photos are in an album iCloud did not send in full, such as one that was \
+             deleted. kei saves them without that album. Nothing is needed from you."
         );
     }
     Ok(stats)
@@ -569,15 +571,18 @@ async fn plan_asset(
     let gone = asset.deleted || asset.purged;
     let (kept_placements, again) = if gone {
         match placements(config, zone, albums, smart, asset, &photo, false) {
+            // Without an album's name, a carried-over copy in its folder
+            // could still be kept once the name comes, so the photo is
+            // planned again next cycle while there are such copies.
             Ok(Placements {
-                places: mut kept, ..
+                places: mut kept,
+                unknown_album,
             }) => {
                 kept.retain(|placement| live.iter().all(|other| other.key != placement.key));
-                (kept, false)
+                (kept, unknown_album && state.has_imported().await?)
             }
-            // An album's name is not known yet. The photo's copies stop
-            // being wanted now; while a carried-over copy could still be
-            // kept, the photo is planned again next cycle.
+            // The same, while the album may still arrive. The photo's copies
+            // stop being wanted now.
             Err(_) => (Vec::new(), state.has_imported().await?),
         }
     } else {
@@ -727,7 +732,8 @@ async fn plan_asset(
 #[derive(Default)]
 struct Placements {
     places: Vec<Placement>,
-    /// The photo is in an album iCloud never sent, which places nothing.
+    /// The photo is in an album iCloud never sent in full, which places
+    /// nothing.
     unknown_album: bool,
 }
 
@@ -762,9 +768,9 @@ fn placements(
             AlbumFact::Live { folder } => folder,
             AlbumFact::Deleted | AlbumFact::Folder => continue,
             // It cannot be matched against the selection or given a folder
-            // yet. Hold the photo rather than leave it out of every
-            // placement.
-            AlbumFact::Expected | AlbumFact::Unnamed => return Err(Wait::Album),
+            // yet. Hold the photo, since a copy saved without the album
+            // would stay on disk.
+            AlbumFact::Expected => return Err(Wait::Album),
             // Nothing more is coming, so the photo goes where it would
             // without the album.
             AlbumFact::Missing => {
@@ -810,12 +816,9 @@ fn placements(
             config: unfiled_config(config, zone),
         });
     }
-    // Every album is selected and nothing else takes the photo, so the
-    // missing album was its only place. Leaving it out would report a
-    // complete backup without it. Named albums were all found before
-    // planning (see `missing_named_albums`), so none of those is missing.
-    if unknown_album && placements.is_empty() && matches!(config.albums, AlbumSelector::All { .. })
-    {
+    // The settings may select the missing album, and nothing else takes the
+    // photo. Leaving it out would report a complete backup without it.
+    if unknown_album && placements.is_empty() && albums.may_select_unknown() {
         return Err(Wait::Album);
     }
     Ok(Placements {
