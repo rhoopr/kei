@@ -223,6 +223,40 @@ async fn a_reset_keeps_the_copy_of_a_photo_deleted_in_icloud() {
     assert_eq!(snapshot(&h.photos()), before);
 }
 
+/// #1485: a reset forgets an album iCloud no longer sends. Its photo is saved
+/// once more outside albums, and the album copy becomes a leftover, as after
+/// an upgrade.
+#[tokio::test]
+async fn a_reset_saves_a_photo_again_when_icloud_no_longer_sends_its_album() {
+    let h = Harness::new().await;
+    let owner = account("reset@example.invalid");
+    bind_harness(&h, &owner).await;
+    saved_in_an_album(&h).await;
+    no_longer_listed(&h, "PrimarySync", &["AL"]);
+    assert_eq!(reset_state(&h, &owner).await, (1, 0));
+
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(downloads(&report), 1);
+    assert_eq!(
+        sorted_files(&h.photos()),
+        ["2023/IMG_0001.JPG", "Trip/IMG_0001.JPG"]
+    );
+    assert_eq!(leftovers_after_cleanup(&h).await, ["Trip/IMG_0001.JPG"]);
+    assert_eq!(downloads(&h.run().await), 0);
+}
+
+/// The photo `A1`, saved only in the folder of the album `AL`.
+async fn saved_in_an_album(h: &Harness) {
+    h.push(album("AL", "Trip"));
+    let record = h.master("M1", "IMG_0001.JPG", &jpeg("one")).await;
+    h.push(record);
+    h.push(asset("A1", "M1"));
+    h.push(member("A1", "AL"));
+    assert!(h.run().await.complete());
+    assert_eq!(sorted_files(&h.photos()), ["Trip/IMG_0001.JPG"]);
+}
+
 /// iCloud removes `names` for good and no longer lists them, not even as
 /// removed: a listing from the start says nothing about them.
 fn no_longer_listed(h: &Harness, zone: &str, names: &[&str]) {

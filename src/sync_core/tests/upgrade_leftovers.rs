@@ -57,6 +57,75 @@ async fn upgrade_leftovers_are_listed_until_dismissed() {
     assert_eq!(h.file("2023/IMG_0001.JPG"), Some(jpeg("one")));
 }
 
+/// The exception to the contract (#1485): iCloud no longer sends the album
+/// the only copy was saved in. The photo is downloaded once more, outside
+/// albums, and the album copy stays as a leftover, which the album takes up
+/// again if it arrives after all. With no other place for the photo, it waits
+/// with its copy instead.
+#[tokio::test]
+async fn contract_upgrade_keeps_saved_copies_except_in_an_album_icloud_does_not_send() {
+    for unfiled in [true, false] {
+        let h = Harness::new().await;
+        if !unfiled {
+            *h.tweak.lock().unwrap() = Some(|config| config.unfiled = false);
+        }
+        let record = h.master("M1", "IMG_0001.JPG", &jpeg("one")).await;
+        let checksum = checksum_of(&record);
+        h.push(record);
+        h.push(asset("A1", "M1"));
+        h.push(member("A1", "AL"));
+        let saved = "Trip/IMG_0001.JPG";
+        write_files(&h, &[(saved, jpeg("one"))]);
+        let photos = h.photos();
+        upgrade_from(
+            &h,
+            &[(
+                "PrimarySync",
+                "A1",
+                photos.join(saved),
+                jpeg("one"),
+                checksum,
+            )],
+        )
+        .await;
+        let before = snapshot(&photos);
+
+        let report = h.run().await;
+        let state = h.state().await;
+        let finished = upgrade::finish(&state, &photos, &h.zone_names())
+            .await
+            .unwrap()
+            .unwrap();
+        if unfiled {
+            assert!(report.complete(), "{report:?}");
+            assert_eq!(downloads(&report), 1);
+            assert_eq!(sorted_files(&photos), ["2023/IMG_0001.JPG", saved]);
+            assert_eq!(finished.leftovers, 1);
+        } else {
+            assert_eq!(backup_reasons(&report), [("waiting_for_album", 1)]);
+            assert_eq!(downloads(&report), 0);
+            assert_eq!(finished.leftovers, 0);
+            assert!(state.has_imported().await.unwrap());
+        }
+        drop(state);
+        let after = snapshot(&photos);
+        assert!(
+            before
+                .iter()
+                .all(|(path, file)| after.get(path) == Some(file)),
+            "the saved copy is unchanged"
+        );
+
+        // Repeated cycles add nothing, and the late album uses its old copy.
+        assert_eq!(downloads(&h.run().await), 0);
+        h.push(album("AL", "Trip"));
+        let report = h.run().await;
+        assert!(report.complete(), "{report:?}");
+        assert_eq!(downloads(&report), 0);
+        assert_eq!(snapshot(&photos), after);
+    }
+}
+
 /// The download folder goes away after a full cycle and before the upgrade
 /// cleanup runs, or comes back as an empty mount point. The cleanup waits:
 /// the previous state file stays and no carried-over file is forgotten.

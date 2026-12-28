@@ -256,6 +256,7 @@ The rules around that:
 - A path a carried-over copy still holds is never given to another photo, even when a file of the right size is there.
 - If iCloud now serves a different version, the copy is replaced only while it still matches its recorded hash.
 - Files nothing takes over stay on disk.
+- A copy saved in the folder of an album iCloud no longer sends is not taken over, because the photo is planned without that album ([#1485](https://github.com/rhoopr/kei/issues/1485)). The photo is downloaded once more when it has no copy at its other place, and the clean-up lists the album copy as a leftover. With `unfiled = false`, a photo with no other place waits, and its copy stays carried over.
 
 **Photos deleted in iCloud** are placed nowhere, so their carried-over copies are matched against the places they would have if they were not deleted. The ones found become rows that are not wanted: nothing is downloaded for them, and they stay in the catalog and the manifest ([#1166](https://github.com/rhoopr/kei/issues/1166)). When one of those places needs an album name iCloud has not sent yet, the photo's other copies still stop being wanted at once, and the photo is planned again next cycle while carried-over copies remain. A v0.30.0-beta.4 state whose upgrade had not finished plans its deleted photos once more, so their carried-over copies are kept the same way.
 
