@@ -3,6 +3,8 @@ user_version 7
 integrity_check ok
 
 == sqlite_master ==
+index albums_by_parent on albums
+CREATE INDEX albums_by_parent ON albums (zone, parent)
 index assets_by_burst on assets
 CREATE INDEX assets_by_burst ON assets (zone, json_extract(body, '$.fields.burstId.value'))
 index assets_by_link on assets

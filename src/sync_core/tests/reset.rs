@@ -249,10 +249,9 @@ async fn a_reset_saves_a_photo_again_when_icloud_no_longer_sends_its_album() {
 /// The photo `A1`, saved only in the folder of the album `AL`.
 async fn saved_in_an_album(h: &Harness) {
     h.push(album("AL", "Trip"));
-    let record = h.master("M1", "IMG_0001.JPG", &jpeg("one")).await;
-    h.push(record);
-    h.push(asset("A1", "M1"));
-    h.push(member("A1", "AL"));
+    for record in photo_in_album(h).await {
+        h.push(record);
+    }
     assert!(h.run().await.complete());
     assert_eq!(sorted_files(&h.photos()), ["Trip/IMG_0001.JPG"]);
 }

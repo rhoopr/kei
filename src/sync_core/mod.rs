@@ -575,8 +575,7 @@ async fn cycle(
         // frame is left out only while another saved record, possibly in
         // another library, holds its photo.
         let mut ready = vec![false; libraries.len()];
-        // An album missing from one of these may still arrive. Its photos
-        // wait, since a copy saved without the album would stay on disk.
+        // See `unfinished` in [`plan::plan_zone`].
         let unfinished: std::collections::HashSet<String> = report
             .zones
             .iter()

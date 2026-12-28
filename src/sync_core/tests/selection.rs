@@ -80,10 +80,7 @@ async fn a_photo_in_an_album_without_a_name_is_saved_without_the_album() {
             excluded: Default::default(),
         };
     });
-    h.push(json!({
-        "recordName": "AL", "recordType": "CPLAlbum",
-        "fields": {"albumType": {"value": 0}}
-    }));
+    h.push(nameless_album("AL"));
     let m1 = h.master("M1", "IMG_0001.JPG", &jpeg("one")).await;
     h.push(m1);
     h.push(asset("A1", "M1"));
@@ -718,10 +715,7 @@ async fn a_named_album_that_matches_nothing_stops_the_sync_before_downloading() 
 async fn a_named_album_is_not_reported_missing_while_an_album_name_is_unknown() {
     let h = Harness::new().await;
     library_with_album(&h).await;
-    h.push(json!({
-        "recordName": "NAMELESS", "recordType": "CPLAlbum",
-        "fields": {"albumType": {"value": 0}}
-    }));
+    h.push(nameless_album("NAMELESS"));
     *h.tweak.lock().unwrap() = Some(|config| {
         config.albums = AlbumSelector::Named {
             included: ["Elsewhere".to_owned()].into(),

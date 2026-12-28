@@ -69,25 +69,12 @@ async fn contract_upgrade_keeps_saved_copies_except_in_an_album_icloud_does_not_
         if !unfiled {
             *h.tweak.lock().unwrap() = Some(|config| config.unfiled = false);
         }
-        let record = h.master("M1", "IMG_0001.JPG", &jpeg("one")).await;
-        let checksum = checksum_of(&record);
-        h.push(record);
-        h.push(asset("A1", "M1"));
-        h.push(member("A1", "AL"));
         let saved = "Trip/IMG_0001.JPG";
-        write_files(&h, &[(saved, jpeg("one"))]);
+        let (zone, id, path, bytes, checksum) = saved_album_photos(&h, &[(1, &["AL"], &["Trip"])])
+            .await
+            .remove(0);
+        upgrade_from(&h, &[(zone, &id, path, bytes, checksum)]).await;
         let photos = h.photos();
-        upgrade_from(
-            &h,
-            &[(
-                "PrimarySync",
-                "A1",
-                photos.join(saved),
-                jpeg("one"),
-                checksum,
-            )],
-        )
-        .await;
         let before = snapshot(&photos);
 
         let report = h.run().await;
@@ -643,10 +630,7 @@ async fn a_deleted_photo_stops_being_wanted_while_its_album_name_is_unknown() {
     let before = snapshot(&h.photos());
 
     // Deleted, and now in an album whose name iCloud has not sent.
-    h.push(json!({
-        "recordName": "AL", "recordType": "CPLAlbum",
-        "fields": {"albumType": {"value": 0}}
-    }));
+    h.push(nameless_album("AL"));
     h.push(member("A1", "AL"));
     h.push(deleted(asset("A1", "M1")));
     let report = h.run().await;

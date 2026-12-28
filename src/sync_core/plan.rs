@@ -62,9 +62,8 @@ pub(crate) enum Wait {
 pub(crate) struct Waits {
     pub(crate) master: u64,
     pub(crate) album: u64,
-    pub(crate) details: u64,
-    pub(crate) carried_over: u64,
-    pub(crate) path: u64,
+    /// The remaining reasons, each logged where it is found.
+    pub(crate) other: u64,
 }
 
 impl Waits {
@@ -72,20 +71,23 @@ impl Waits {
         *match reason {
             Wait::Master => &mut self.master,
             Wait::Album => &mut self.album,
-            Wait::Details => &mut self.details,
-            Wait::CarriedOver => &mut self.carried_over,
-            Wait::Path => &mut self.path,
+            Wait::Details | Wait::CarriedOver | Wait::Path => &mut self.other,
         } += 1;
+    }
+
+    fn add(&mut self, other: Self) {
+        self.master += other.master;
+        self.album += other.album;
+        self.other += other.other;
     }
 
     /// Every reason but the album, which the backup reports by itself.
     pub(crate) fn not_for_album(&self) -> u64 {
-        self.master + self.details + self.carried_over + self.path
+        self.master + self.other
     }
 
     /// Say why photos wait although their library was read to the end, since
-    /// what they wait for may never come. The other reasons are logged where
-    /// they are found.
+    /// what they wait for may never come.
     pub(crate) fn warn(&self, zone: &str) {
         if self.master > 0 {
             tracing::warn!(
@@ -153,11 +155,7 @@ impl PlanStats {
     pub(crate) fn add(&mut self, other: Self) {
         self.planned += other.planned;
         self.waiting += other.waiting;
-        self.waits.master += other.waits.master;
-        self.waits.album += other.waits.album;
-        self.waits.details += other.waits.details;
-        self.waits.carried_over += other.waits.carried_over;
-        self.waits.path += other.waits.path;
+        self.waits.add(other.waits);
         self.unknown_album += other.unknown_album;
         self.folded += other.folded;
         self.unmatched += other.unmatched;
@@ -555,7 +553,10 @@ async fn plan_asset(
     }) {
         return Ok(Plan::Wait(Wait::CarriedOver));
     }
-    let live = if asset.purged {
+    let Placements {
+        places: live,
+        unknown_album,
+    } = if asset.purged {
         Placements::default()
     } else {
         match placements(config, zone, albums, smart, asset, &photo, asset.deleted) {
@@ -563,28 +564,21 @@ async fn plan_asset(
             Err(reason) => return Ok(Plan::Wait(reason)),
         }
     };
-    let unknown_album = live.unknown_album;
-    let live = live.places;
     // A photo deleted in iCloud keeps the copies the previous release saved
     // where it would be placed if it were not deleted. They stay in the
     // catalog, not wanted, instead of becoming leftovers (#1166).
     let gone = asset.deleted || asset.purged;
     let (kept_placements, again) = if gone {
-        match placements(config, zone, albums, smart, asset, &photo, false) {
-            // Without an album's name, a carried-over copy in its folder
-            // could still be kept once the name comes, so the photo is
-            // planned again next cycle while there are such copies.
-            Ok(Placements {
-                places: mut kept,
-                unknown_album,
-            }) => {
-                kept.retain(|placement| live.iter().all(|other| other.key != placement.key));
-                (kept, unknown_album && state.has_imported().await?)
-            }
-            // The same, while the album may still arrive. The photo's copies
-            // stop being wanted now.
-            Err(_) => (Vec::new(), state.has_imported().await?),
-        }
+        let (mut kept, album_unknown) =
+            match placements(config, zone, albums, smart, asset, &photo, false) {
+                Ok(kept) => (kept.places, kept.unknown_album),
+                Err(_) => (Vec::new(), true),
+            };
+        kept.retain(|placement| live.iter().all(|other| other.key != placement.key));
+        // A carried-over copy in the unknown album's folder could still be
+        // kept once its name comes, so the photo is planned again next cycle
+        // while there are such copies. Its own copies stop being wanted now.
+        (kept, album_unknown && state.has_imported().await?)
     } else {
         (Vec::new(), false)
     };
@@ -752,10 +746,6 @@ fn placements(
     let in_library = !asset.hidden && !deleted;
 
     let mut placements: Vec<Placement> = Vec::new();
-    // Only a selected album takes a photo out of the unfiled pass, as in
-    // earlier releases: a photo whose albums are all unselected or
-    // excluded still gets its unfiled copy (#1150).
-    let mut in_selected_album = false;
     let mut unknown_album = false;
     let mut may_be_selected = false;
     // An album that cannot place the photo must not hold it either (#1485).
@@ -766,24 +756,16 @@ fn placements(
     };
     for (album_zone, album) in memberships {
         let folder = match albums.fact(album_zone, album) {
-            AlbumFact::Live { folder } => folder,
-            AlbumFact::Deleted | AlbumFact::Folder => continue,
-            // It cannot be matched against the selection or given a folder
-            // yet. Hold the photo, since a copy saved without the album
-            // would stay on disk.
+            AlbumFact::Selected { folder } => folder,
+            AlbumFact::NotSelected => continue,
+            // A copy saved without the album would stay on disk.
             AlbumFact::Expected => return Err(Wait::Album),
-            // Nothing more is coming, so the photo goes where it would
-            // without the album.
             AlbumFact::Missing => {
                 unknown_album = true;
                 may_be_selected |= albums.may_select_missing(album_zone, album);
                 continue;
             }
         };
-        if !albums.selected(album_zone, album) {
-            continue;
-        }
-        in_selected_album = true;
         // `files.album` is the album's record name alone, so one key gets
         // one placement.
         if placements.iter().any(|placement| placement.key == *album) {
@@ -795,7 +777,6 @@ fn placements(
             config: album_config(config, zone, &folder),
         });
     }
-    let mut in_selected_smart = false;
     for (name, rule) in smart {
         let member = if *rule == SmartRule::Queried {
             in_library && asset.smart.contains(name)
@@ -803,7 +784,6 @@ fn placements(
             in_derived_smart_folder(*rule, photo, asset.hidden, deleted)
         };
         if member {
-            in_selected_smart = true;
             placements.push(Placement {
                 key: format!("{SMART_KEY_PREFIX}{name}"),
                 album: None,
@@ -811,17 +791,21 @@ fn placements(
             });
         }
     }
-    if config.unfiled && in_library && !in_selected_album && !in_selected_smart {
-        placements.push(Placement {
-            key: String::new(),
-            album: None,
-            config: unfiled_config(config, zone),
-        });
-    }
-    // The settings may select the missing album, and nothing else takes the
-    // photo. Leaving it out would report a complete backup without it.
-    if may_be_selected && placements.is_empty() {
-        return Err(Wait::Album);
+    // Only a selected album or smart folder takes a photo out of the unfiled
+    // pass, as in earlier releases: a photo whose albums are all unselected
+    // or excluded still gets its unfiled copy (#1150).
+    if placements.is_empty() {
+        if config.unfiled && in_library {
+            placements.push(Placement {
+                key: String::new(),
+                album: None,
+                config: unfiled_config(config, zone),
+            });
+        } else if may_be_selected {
+            // The settings may select the missing album. Leaving the photo
+            // out would report a complete backup without it.
+            return Err(Wait::Album);
+        }
     }
     Ok(Placements {
         places: placements,

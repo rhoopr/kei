@@ -687,9 +687,9 @@ fn mark_linked_dirty(tx: &rusqlite::Transaction<'_>, zone: &str, name: &str) -> 
 /// Whether kei knows the name of an album or folder and of every folder
 /// above it, as planning needs to place an album.
 fn has_known_place(tx: &rusqlite::Transaction<'_>, zone: &str, name: &str) -> anyhow::Result<bool> {
-    let mut seen = std::collections::HashSet::new();
-    let mut next = Some(name.to_owned());
-    while let Some(name) = next {
+    let mut name = name.to_owned();
+    // As far up as planning looks, so a loop of folders ends.
+    for _ in 0..=32 {
         let row = tx
             .query_row(
                 "SELECT title IS NOT NULL, parent FROM albums WHERE zone = ?1 AND name = ?2",
@@ -697,16 +697,13 @@ fn has_known_place(tx: &rusqlite::Transaction<'_>, zone: &str, name: &str) -> an
                 |row| Ok((row.get::<_, bool>(0)?, row.get::<_, Option<String>>(1)?)),
             )
             .optional()?;
-        let Some((true, parent)) = row else {
-            return Ok(false);
-        };
-        // A loop of folders has no top.
-        if !seen.insert(name) {
-            return Ok(false);
+        match row {
+            Some((true, None)) => return Ok(true),
+            Some((true, Some(parent))) => name = parent,
+            _ => return Ok(false),
         }
-        next = parent;
     }
-    Ok(true)
+    Ok(false)
 }
 
 /// Mark the photos in every album below `folder` for planning.
@@ -715,14 +712,15 @@ fn mark_albums_below_dirty(
     zone: &str,
     folder: &str,
 ) -> anyhow::Result<()> {
-    // `UNION` drops repeats, so a loop of folders ends.
+    // `UNION` drops repeats, so a loop of folders ends. `CROSS JOIN` keeps
+    // SQLite from scanning every album of the zone for each step.
     let below = tx
         .prepare(
             "WITH RECURSIVE below(name) AS (
                  SELECT name FROM albums WHERE zone = ?1 AND parent = ?2
                  UNION
-                 SELECT al.name FROM albums al JOIN below ON al.parent = below.name
-                 WHERE al.zone = ?1)
+                 SELECT al.name FROM below CROSS JOIN albums al
+                 ON al.zone = ?1 AND al.parent = below.name)
              SELECT name FROM below",
         )?
         .query_map(params![zone, folder], |row| row.get::<_, String>(0))?

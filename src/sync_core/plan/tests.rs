@@ -3,7 +3,7 @@
 // file as test-only for `tests/branch_static.rs`, which scans `src/` files.
 
 use super::albums::{
-    Listings, album_anchor, folder_key, listed_as_written, ordinal_in, with_ordinal,
+    AlbumFact, Listings, album_anchor, folder_key, listed_as_written, ordinal_in, with_ordinal,
 };
 use super::*;
 use crate::sync_core::state::{AlbumRow, ImportedCopy};
@@ -91,8 +91,11 @@ fn selection_matches_leaf_names_and_full_paths() {
     let mut folder = row("F", "Travel", None);
     folder.is_folder = true;
     let rows = vec![folder, row("A", "Paris", Some("F")), row("B", "Home", None)];
+    let selected = |albums: &Albums, album: &str| {
+        matches!(albums.fact("Z", album), AlbumFact::Selected { .. })
+    };
     let all = Albums::new(rows.clone(), &AlbumSelector::default(), &HashSet::new());
-    assert!(all.selected("Z", "A") && all.selected("Z", "B") && !all.selected("Z", "F"));
+    assert!(selected(&all, "A") && selected(&all, "B") && !selected(&all, "F"));
     assert_eq!(
         all.folder("Z", "A").unwrap(),
         vec!["Travel".to_owned(), "Paris".to_owned()]
@@ -103,12 +106,13 @@ fn selection_matches_leaf_names_and_full_paths() {
         excluded: Default::default(),
     };
     let named = Albums::new(rows.clone(), &named, &HashSet::new());
-    assert!(named.selected("Z", "A") && !named.selected("Z", "B"));
+    assert!(selected(&named, "A") && !selected(&named, "B"));
 
     let excluded = AlbumSelector::All {
         excluded: ["Home".to_owned()].into(),
     };
-    assert!(!Albums::new(rows, &excluded, &HashSet::new()).selected("Z", "B"));
+    let excluded = Albums::new(rows, &excluded, &HashSet::new());
+    assert!(!selected(&excluded, "B"));
 }
 
 #[test]

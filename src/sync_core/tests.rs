@@ -911,6 +911,33 @@ async fn saved_album_photos(
     recorded
 }
 
+/// An album iCloud sent without its name.
+fn nameless_album(name: &str) -> Value {
+    json!({
+        "recordName": name, "recordType": "CPLAlbum",
+        "fields": {"albumType": {"value": 0}}
+    })
+}
+
+/// A folder that holds albums.
+fn album_folder(name: &str, title: &str) -> Value {
+    with_fields(album(name, title), json!({"albumType": {"value": 3}}))
+}
+
+/// `record`, an album or a folder, in the folder `parent`.
+fn inside(record: Value, parent: &str) -> Value {
+    with_fields(record, json!({"parentId": {"value": parent}}))
+}
+
+/// The photo `A1` with its master, in the album `AL`.
+async fn photo_in_album(h: &Harness) -> Vec<Value> {
+    vec![
+        h.master("M1", "IMG_0001.JPG", &jpeg("one")).await,
+        asset("A1", "M1"),
+        member("A1", "AL"),
+    ]
+}
+
 /// A record of any kind deleted for good, as iCloud sends it: the name is
 /// all that is left. `Harness::push` refuses one that still has a type.
 fn purged(name: &str) -> Value {

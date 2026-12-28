@@ -345,14 +345,8 @@ async fn an_upgrade_does_not_count_a_nested_album_s_copies_for_its_namesake() {
     let h = Harness::new().await;
     h.push(album("AL1", "Trip"));
     h.push(album("AL2", "Trip"));
-    h.push(with_fields(
-        album("F", "Europe"),
-        json!({"albumType": {"value": 3}}),
-    ));
-    h.push(with_fields(
-        album("AL3", "Trip"),
-        json!({"parentId": {"value": "F", "type": "STRING"}}),
-    ));
+    h.push(album_folder("F", "Europe"));
+    h.push(inside(album("AL3", "Trip"), "F"));
     let recorded = saved_album_photos(
         &h,
         &[

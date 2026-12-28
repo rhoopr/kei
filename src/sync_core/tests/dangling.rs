@@ -82,50 +82,64 @@ async fn settle(
     last
 }
 
-/// The photo `A1` with its master, in the album `AL`.
-async fn photo_in_album(h: &Harness) -> Vec<Value> {
-    vec![
-        h.master("M1", "IMG_0001.JPG", &jpeg("one")).await,
-        asset("A1", "M1"),
-        member("A1", "AL"),
-    ]
+struct Case {
+    selection: &'static str,
+    tweak: fn(&mut CoreConfig),
+    files: &'static [&'static str],
+    reasons: &'static [(&'static str, u64)],
+    /// The files when kei saved the photo before the album was deleted. kei
+    /// knows the album is gone, so nothing waits for it.
+    files_if_known: &'static [&'static str],
 }
-
-type Selection = (&'static str, fn(&mut CoreConfig));
-type Expected = (&'static [&'static str], &'static [(&'static str, u64)]);
 
 const UNFILED: &[&str] = &["2023/IMG_0001.JPG"];
 
 /// A membership whose album is gone holds no photo that has another place.
 #[tokio::test]
 async fn a_photo_in_an_album_icloud_does_not_send_is_saved_or_reported() {
-    let cases: [(Selection, Expected); 4] = [
-        (("all albums", all_albums), (UNFILED, &[])),
-        (("no albums", no_albums), (UNFILED, &[])),
-        (("only Hidden", only_hidden), (&[], &[])),
-        (
-            ("only albums", only_albums),
-            (&[], &[("waiting_for_album", 1)]),
-        ),
+    let cases = [
+        Case {
+            selection: "all albums",
+            tweak: all_albums,
+            files: UNFILED,
+            reasons: &[],
+            files_if_known: &["2023/IMG_0001.JPG", "Trip/IMG_0001.JPG"],
+        },
+        Case {
+            selection: "no albums",
+            tweak: no_albums,
+            files: UNFILED,
+            reasons: &[],
+            files_if_known: UNFILED,
+        },
+        Case {
+            selection: "only Hidden",
+            tweak: only_hidden,
+            files: &[],
+            reasons: &[],
+            files_if_known: &[],
+        },
+        Case {
+            selection: "only albums",
+            tweak: only_albums,
+            files: &[],
+            reasons: &[("waiting_for_album", 1)],
+            files_if_known: &["Trip/IMG_0001.JPG"],
+        },
     ];
     for fate in TARGETS {
-        for ((selection, tweak), (files, reasons)) in cases {
+        for case in &cases {
             let h = Harness::new().await;
             let records = photo_in_album(&h).await;
-            let report = settle(&h, tweak, album("AL", "Trip"), fate, records).await;
-            let case = format!("{selection}, {fate:?}");
-            // The copy saved while the album was there stays on disk, and
-            // kei knows the album is gone, so nothing waits for it.
-            let (files, reasons) = match (selection, fate) {
-                ("all albums", Target::DeletedAfter) => (
-                    &["2023/IMG_0001.JPG", "Trip/IMG_0001.JPG"][..],
-                    &[] as &[(&str, u64)],
-                ),
-                ("only albums", Target::DeletedAfter) => (&["Trip/IMG_0001.JPG"][..], &[][..]),
-                _ => (files, reasons),
+            let report = settle(&h, case.tweak, album("AL", "Trip"), fate, records).await;
+            let (files, reasons) = if fate == Target::DeletedAfter {
+                (case.files_if_known, &[][..])
+            } else {
+                (case.files, case.reasons)
             };
-            assert_eq!(sorted_files(&h.photos()), files, "{case}");
-            assert_eq!(backup_reasons(&report), reasons, "{case}");
+            let name = format!("{}, {fate:?}", case.selection);
+            assert_eq!(sorted_files(&h.photos()), files, "{name}");
+            assert_eq!(backup_reasons(&report), reasons, "{name}");
         }
     }
 }
@@ -177,11 +191,7 @@ async fn a_saved_photo_in_an_album_icloud_does_not_send_gets_its_new_version() {
 
 /// The album `AL`, called Trip, in the folder `F`.
 fn album_in_folder() -> Value {
-    with_fields(album("AL", "Trip"), json!({"parentId": {"value": "F"}}))
-}
-
-fn folder(name: &str, title: &str) -> Value {
-    with_fields(album(name, title), json!({"albumType": {"value": 3}}))
+    inside(album("AL", "Trip"), "F")
 }
 
 /// An album kei cannot place holds no photo that has another place. When the
@@ -189,14 +199,14 @@ fn folder(name: &str, title: &str) -> Value {
 #[tokio::test]
 #[tracing_test::traced_test]
 async fn a_photo_in_an_album_whose_folder_icloud_does_not_send_is_saved_or_reported() {
-    let travel = folder("F", "Travel");
-    let nested = with_fields(travel.clone(), json!({"parentId": {"value": "TOP"}}));
+    let travel = album_folder("F", "Travel");
+    let nested = inside(travel.clone(), "TOP");
     for fate in [Target::NeverSent, Target::DeletedBefore] {
         for (known, missing, placed) in [
             (None, travel.clone(), "Travel/Trip/IMG_0001.JPG"),
             (
                 Some(nested.clone()),
-                folder("TOP", "Years"),
+                album_folder("TOP", "Years"),
                 "Years/Travel/Trip/IMG_0001.JPG",
             ),
         ] {
@@ -231,10 +241,7 @@ async fn a_photo_in_an_album_whose_folder_icloud_does_not_send_is_saved_or_repor
 async fn an_album_without_a_name_is_reported_while_a_named_album_is_not_found() {
     let h = Harness::new().await;
     let mut records = photo_in_album(&h).await;
-    records.push(json!({
-        "recordName": "AL", "recordType": "CPLAlbum",
-        "fields": {"albumType": {"value": 0}}
-    }));
+    records.push(nameless_album("AL"));
     let target = album("AH", "Home");
     let report = settle(&h, named_album, target.clone(), Target::NeverSent, records).await;
     assert_eq!(backup_reasons(&report), [("waiting_for_album", 1)]);
@@ -251,7 +258,7 @@ async fn an_album_whose_folder_is_deleted_for_good_keeps_its_photos_saved() {
     let h = Harness::new().await;
     let mut records = photo_in_album(&h).await;
     records.push(album_in_folder());
-    let target = folder("F", "Travel");
+    let target = album_folder("F", "Travel");
     let report = settle(&h, all_albums, target, Target::DeletedAfter, records).await;
     assert!(report.complete(), "{report:?}");
     assert_eq!(sorted_files(&h.photos()), ["Travel/Trip/IMG_0001.JPG"]);
@@ -367,20 +374,15 @@ async fn an_album_whose_folder_moves_out_of_a_missing_one_gets_its_copy() {
     let h = Harness::new().await;
     let mut records = photo_in_album(&h).await;
     records.push(album_in_folder());
-    records.push(folder("G", "Years"));
-    let inside = |parent: &str| {
-        with_fields(
-            folder("F", "Travel"),
-            json!({"parentId": {"value": parent}}),
-        )
-    };
-    records.push(inside("TOP"));
-    let missing = folder("TOP", "Old");
+    records.push(album_folder("G", "Years"));
+    let travel = album_folder("F", "Travel");
+    records.push(inside(travel.clone(), "TOP"));
+    let missing = album_folder("TOP", "Old");
     let report = settle(&h, all_albums, missing, Target::NeverSent, records).await;
     assert!(report.complete(), "{report:?}");
     assert_eq!(sorted_files(&h.photos()), UNFILED);
 
-    h.push(inside("G"));
+    h.push(inside(travel, "G"));
     let report = h.run().await;
     assert!(report.complete(), "{report:?}");
     assert_eq!(
@@ -396,12 +398,9 @@ async fn an_album_whose_folder_moves_out_of_a_missing_one_gets_its_copy() {
 async fn an_album_with_a_selected_name_is_reported_while_its_folder_is_missing() {
     let h = Harness::new().await;
     let mut records = photo_in_album(&h).await;
-    records.push(with_fields(
-        album("AL", "Home"),
-        json!({"parentId": {"value": "F"}}),
-    ));
+    records.push(inside(album("AL", "Home"), "F"));
     records.push(album("AH", "Home"));
-    let missing = folder("F", "Travel");
+    let missing = album_folder("F", "Travel");
     let report = settle(&h, named_album, missing.clone(), Target::NeverSent, records).await;
     assert_eq!(backup_reasons(&report), [("waiting_for_album", 1)]);
 
