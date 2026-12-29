@@ -1328,3 +1328,47 @@ fn a_sync_that_fails_before_its_first_cycle_records_it_in_health() {
     let last_error = health["last_error"].as_str().unwrap();
     assert!(last_error.contains("password"), "{last_error}");
 }
+
+/// A second kei started in watch mode while the service runs fails, because
+/// the service has the HTTP port. The service's `health.json` stays as it is.
+#[test]
+fn a_run_that_fails_beside_another_kei_leaves_its_health_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let healthy = r#"{"last_sync_at":"2026-12-01T03:00:00Z","last_success_at":"2026-12-01T03:00:00Z","consecutive_failures":0,"last_error":null}"#;
+    std::fs::write(data.join("health.json"), healthy).unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let config = dir.path().join("config.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "config_version = 2\n[download]\ndirectory = {}\n[watch]\ninterval = 3600\n\
+             [server]\nbind = \"127.0.0.1\"\nport = {}\n",
+            crate::common::toml_string(dir.path().join("photos").to_str().unwrap()),
+            port.local_addr().unwrap().port(),
+        ),
+    )
+    .unwrap();
+    let run = || {
+        let output = clean_cmd()
+            .env("ICLOUD_USERNAME", USER)
+            .env("KEI_DATA_DIR", &data)
+            .args(["sync", "--config", config.to_str().unwrap()])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("/healthz server"), "{stderr}");
+        std::fs::read_to_string(data.join("health.json")).unwrap()
+    };
+
+    let lock = data.join(format!("{}.lock", sanitize_username(USER)));
+    let service = std::fs::File::create(lock).unwrap();
+    assert!(fs4::fs_std::FileExt::try_lock_exclusive(&service).unwrap());
+    assert_eq!(run(), healthy);
+
+    fs4::fs_std::FileExt::unlock(&service).unwrap();
+    let health: serde_json::Value = serde_json::from_str(&run()).unwrap();
+    assert_eq!(health["consecutive_failures"], 1, "{health}");
+}

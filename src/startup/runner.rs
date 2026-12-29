@@ -96,7 +96,18 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
     )
     .await;
     if let Err(error) = &outcome {
-        notifier.health().record_failed_run(error).await;
+        // While another kei holds the account lock, health is about its sync,
+        // whatever stopped this one, such as the HTTP port being taken.
+        let other_run = crate::auth::session_lock_held(
+            &config.auth.cookie_directory,
+            &config.auth.username,
+            config.auth.domain.as_str(),
+        )
+        .await
+        .unwrap_or(false);
+        if !other_run {
+            notifier.health().record_failed_run(error).await;
+        }
     }
     outcome
 }
