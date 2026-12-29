@@ -185,3 +185,23 @@ async fn session_reacquire_lock_contention_error_is_actionable() {
         "Lock contention error should tell the user another process has the lock: {err:#}"
     );
 }
+
+/// A child process kei is starting, such as the notification script, holds a
+/// copy of the lock file's handle until it runs its program. Dropping the
+/// session lets the lock go without waiting for that (#1484).
+#[cfg(unix)]
+#[tokio::test]
+async fn dropping_a_session_releases_the_lock_while_a_starting_child_holds_its_file() {
+    let (_td, dir) = test_dir("lock_drop_with_copy");
+    let guard = SessionStateGuard::acquire(&dir, "user@test.com", "com")
+        .await
+        .unwrap();
+    let child_copy = guard.lock_file.try_clone().unwrap();
+    drop(guard);
+    assert!(
+        !session_lock_held(&dir, "user@test.com", "com")
+            .await
+            .unwrap()
+    );
+    drop(child_copy);
+}

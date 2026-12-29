@@ -329,6 +329,15 @@ impl SessionStateGuard {
     }
 }
 
+/// Closing the file releases the lock only once no other handle to it is
+/// open. A child process being started holds a copy of every handle until it
+/// runs its program, so the lock is released here instead.
+impl Drop for SessionStateGuard {
+    fn drop(&mut self) {
+        let _ = self.release();
+    }
+}
+
 /// Build the API and download HTTP clients for a session.
 ///
 /// Both share the same cookie jar. The API client uses a total-request timeout;

@@ -92,7 +92,12 @@ pub(crate) async fn session_lock_held(
 ) -> std::io::Result<bool> {
     let lock_path = lock_path(cookie_dir, username, realm);
     crate::fs_util::run_blocking(move || match std::fs::File::open(&lock_path) {
-        Ok(file) => !matches!(fs4::fs_std::FileExt::try_lock_shared(&file), Ok(true)),
+        Ok(file) => {
+            let free = matches!(fs4::fs_std::FileExt::try_lock_shared(&file), Ok(true));
+            // Not left to closing the file: see `Drop for SessionStateGuard`.
+            let _ = fs4::fs_std::FileExt::unlock(&file);
+            !free
+        }
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     })
     .await
