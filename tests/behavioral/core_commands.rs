@@ -1295,7 +1295,11 @@ fn health_after_failed_start(
     assert_eq!(output.status.code(), Some(code), "{stderr}");
     let health: serde_json::Value =
         serde_json::from_slice(&std::fs::read(data.join("health.json")).unwrap()).unwrap();
-    assert!(health["last_success_at"].is_null(), "{health}");
+    assert_eq!(
+        health.get("last_success_at"),
+        Some(&serde_json::Value::Null),
+        "{health}"
+    );
     health
 }
 
