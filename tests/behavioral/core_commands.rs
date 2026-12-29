@@ -2,7 +2,10 @@
 //! manifest. State is created the way users get it, by upgrading a
 //! previous-engine file, and then given rows directly.
 
-use super::{clean_cmd, create_state_db, download_config_args, insert_asset, sanitize_username};
+use super::{
+    clean_cmd, create_state_db, download_config_args, insert_asset, sanitize_username,
+    write_sync_config,
+};
 
 const USER: &str = "core-commands@example.com";
 
@@ -1147,7 +1150,7 @@ fn a_command_fails_plainly_when_its_output_cannot_be_written() {
 
 /// Startup does not create the download folder of a backup whose saved
 /// copies are recorded there, so a missing mount stays visible, and a
-/// one-time sync stops before signing in. Once
+/// one-time sync stops before signing in and records why in `health.json`. Once
 /// `kei reconcile` owes the copies again, startup creates it as for a new
 /// backup. The debug-only report seam stops each sync before signing in.
 #[cfg(debug_assertions)]
@@ -1196,6 +1199,25 @@ fn sync_startup_leaves_a_missing_download_folder_with_saved_copies_alone() {
         )
         .unwrap();
 
+    let healthy = r#"{"last_sync_at":"2026-12-01T03:00:00Z","last_success_at":"2026-12-01T03:00:00Z","consecutive_failures":0,"last_error":null}"#;
+    std::fs::write(data.join("health.json"), healthy).unwrap();
+    let assert_health = |failures: u64, problem: &str| {
+        let health: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(data.join("health.json")).unwrap()).unwrap();
+        assert_eq!(health["consecutive_failures"], failures, "{health}");
+        let last_error = health["last_error"].as_str().unwrap_or_default();
+        assert!(last_error.contains(problem), "{health}");
+        assert_eq!(health["last_success_at"], "2026-12-01T03:00:00Z");
+        assert_ne!(health["last_sync_at"], "2026-12-01T03:00:00Z");
+    };
+
+    // A dry run changes no health.
+    run(&["sync", "--dry-run"]).output().unwrap();
+    assert_eq!(
+        std::fs::read_to_string(data.join("health.json")).unwrap(),
+        healthy
+    );
+
     // A one-time sync stops before signing in, with exit status 1.
     let output = run(&["sync"]).output().unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1209,6 +1231,7 @@ fn sync_startup_leaves_a_missing_download_folder_with_saved_copies_alone() {
         "it stops before the sign-in step: {stderr}"
     );
     assert!(!photos.exists(), "startup must not create the folder");
+    assert_health(1, "is missing, so it looks unmounted");
 
     // An empty mount point stops it the same way.
     std::fs::create_dir(&photos).unwrap();
@@ -1220,6 +1243,7 @@ fn sync_startup_leaves_a_missing_download_folder_with_saved_copies_alone() {
         "{stderr}"
     );
     assert!(std::fs::read_dir(&photos).unwrap().next().is_none());
+    assert_health(2, "is empty, so it looks unmounted");
 
     // A folder an importer emptied but left its year folder in carries on.
     std::fs::create_dir(photos.join("2024")).unwrap();
@@ -1252,4 +1276,99 @@ fn sync_startup_leaves_a_missing_download_folder_with_saved_copies_alone() {
         photos.is_dir(),
         "with nothing saved there, startup creates it"
     );
+}
+
+/// Run a one-time sync that fails with exit status `code` before its first
+/// cycle, and return the `health.json` it leaves.
+fn health_after_failed_start(
+    data: &std::path::Path,
+    config: &std::path::Path,
+    code: i32,
+) -> serde_json::Value {
+    let output = clean_cmd()
+        .env("ICLOUD_USERNAME", USER)
+        .env("KEI_DATA_DIR", data)
+        .args(["sync", "--config", config.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(code), "{stderr}");
+    let health: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(data.join("health.json")).unwrap()).unwrap();
+    assert_eq!(
+        health.get("last_success_at"),
+        Some(&serde_json::Value::Null),
+        "{health}"
+    );
+    health
+}
+
+/// A one-time sync that fails before its first cycle says why in
+/// `health.json`: first it cannot create its download folder, then it cannot
+/// sign in without a password (#1470).
+#[test]
+fn a_sync_that_fails_before_its_first_cycle_records_it_in_health() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let config = dir.path().join("config.toml");
+    let blocked = dir.path().join("blocked");
+    std::fs::write(&blocked, "not a folder").unwrap();
+    write_sync_config(&config, blocked.join("photos").to_str().unwrap());
+    let health = health_after_failed_start(&data, &config, 1);
+    assert_eq!(health["consecutive_failures"], 1, "{health}");
+    let last_error = health["last_error"].as_str().unwrap();
+    assert!(
+        last_error.starts_with("Could not create the download folder"),
+        "{last_error}"
+    );
+
+    write_sync_config(&config, dir.path().join("photos").to_str().unwrap());
+    let health = health_after_failed_start(&data, &config, 3);
+    assert_eq!(health["consecutive_failures"], 2, "{health}");
+    let last_error = health["last_error"].as_str().unwrap();
+    assert!(last_error.contains("password"), "{last_error}");
+}
+
+/// A second kei started in watch mode while the service runs fails, because
+/// the service has the HTTP port. The service's `health.json` stays as it is.
+#[test]
+fn a_run_that_fails_beside_another_kei_leaves_its_health_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let healthy = r#"{"last_sync_at":"2026-12-01T03:00:00Z","last_success_at":"2026-12-01T03:00:00Z","consecutive_failures":0,"last_error":null}"#;
+    std::fs::write(data.join("health.json"), healthy).unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let config = dir.path().join("config.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "config_version = 2\n[download]\ndirectory = {}\n[watch]\ninterval = 3600\n\
+             [server]\nbind = \"127.0.0.1\"\nport = {}\n",
+            crate::common::toml_string(dir.path().join("photos").to_str().unwrap()),
+            port.local_addr().unwrap().port(),
+        ),
+    )
+    .unwrap();
+    let run = || {
+        let output = clean_cmd()
+            .env("ICLOUD_USERNAME", USER)
+            .env("KEI_DATA_DIR", &data)
+            .args(["sync", "--config", config.to_str().unwrap()])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("/healthz server"), "{stderr}");
+        std::fs::read_to_string(data.join("health.json")).unwrap()
+    };
+
+    let lock = data.join(format!("{}.lock", sanitize_username(USER)));
+    let service = std::fs::File::create(lock).unwrap();
+    assert!(fs4::fs_std::FileExt::try_lock_exclusive(&service).unwrap());
+    assert_eq!(run(), healthy);
+
+    fs4::fs_std::FileExt::unlock(&service).unwrap();
+    let health: serde_json::Value = serde_json::from_str(&run()).unwrap();
+    assert_eq!(health["consecutive_failures"], 1, "{health}");
 }

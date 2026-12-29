@@ -58,10 +58,12 @@ pub(super) enum ExitClassification {
     TerminalAuth,
     /// A one-shot run stopped by a signal; carries the exit code.
     Stopped(u8),
-    /// Not a bug in kei: the user needs to act, as for a full data folder,
-    /// another kei run holding the account lock, or a [`NeedsUserError`].
-    /// Exit 1 with no bug-report footer.
+    /// Not a bug in kei: the user needs to act, as for a full data folder or
+    /// a [`NeedsUserError`]. Exit 1 with no bug-report footer.
     NeedsUser,
+    /// Another kei run holds the account lock. Exits like
+    /// [`Self::NeedsUser`].
+    OtherRun,
     Other,
 }
 
@@ -73,7 +75,7 @@ impl ExitClassification {
             Self::Auth | Self::TwoFactor => EXIT_AUTH,
             Self::TerminalAuth => EXIT_TERMINAL_AUTH,
             Self::Stopped(code) => code,
-            Self::NeedsUser | Self::Other => 1,
+            Self::NeedsUser | Self::OtherRun | Self::Other => 1,
         }
     }
 
@@ -98,8 +100,8 @@ pub(super) fn classify_exit_error(e: &anyhow::Error) -> ExitClassification {
             // tell alerts that the user has to sign in.
             ExitClassification::Busy
         } else if auth.is_lock_contention() {
-            // Another kei run is going: not a sign-in problem.
-            ExitClassification::NeedsUser
+            // Not a sign-in problem.
+            ExitClassification::OtherRun
         } else {
             ExitClassification::Auth
         }
