@@ -12,7 +12,7 @@ use super::xmp_fields::{apply_to_xmp, ensure_initialized};
 use crate::download::file::ExistingFileFingerprint;
 use anyhow::{Context, Result};
 use std::path::Path;
-use xmp_toolkit::{OpenFileOptions, XmpError, XmpErrorType, XmpFile, XmpMeta, xmp_ns};
+use xmp_toolkit::{OpenFileOptions, XmpFile, XmpMeta, xmp_ns};
 
 /// XMP properties the toolkit maps onto `mvhd` creation and modification times.
 const MOVIE_HEADER_DATES: [&str; 2] = ["CreateDate", "ModifyDate"];
@@ -203,7 +203,7 @@ pub(super) fn prepare_metadata_xmp_toolkit<'a>(
         Ok((before, after, expected_xmp))
     })();
 
-    let (mut before, mut after, expected_xmp) = result.map_err(lasting_if_malformed)?;
+    let (mut before, mut after, expected_xmp) = result?;
     if let Some(NativeCompanions::Readable(file_type, original)) = native_before {
         native_companion_values(&original, &mut before);
         if clearing {
@@ -356,40 +356,6 @@ fn holds_owned_xmp(
             .iter()
             .zip(&read.gps)
             .all(|(owned, read)| held(owned, read))
-}
-
-/// Mark `error` as a lasting refusal when the toolkit rejected the file's
-/// contents (#1468).
-fn lasting_if_malformed(error: anyhow::Error) -> anyhow::Error {
-    match error.downcast_ref::<XmpError>() {
-        Some(toolkit) if is_about_contents(&toolkit.error_type) => lasting_unless_io(error),
-        _ => error,
-    }
-}
-
-/// Whether the toolkit reports this for a file, or metadata in it, that it
-/// cannot parse or fit. It reports a failed read or write, a full disk and
-/// missing memory as other types, which a later sync can get past.
-fn is_about_contents(error: &XmpErrorType) -> bool {
-    use XmpErrorType as Type;
-    matches!(
-        error,
-        Type::BadFileFormat
-            | Type::NoFileHandler
-            | Type::TooLargeForJpeg
-            | Type::BadBlockFormat
-            | Type::BadXml
-            | Type::BadRdf
-            | Type::BadXmp
-            | Type::BadUnicode
-            | Type::BadTiff
-            | Type::BadJpeg
-            | Type::BadPsd
-            | Type::BadPsir
-            | Type::BadIptc
-            | Type::BadMpeg
-            | Type::BadPng
-    )
 }
 
 /// The error for a rewrite a format check refused: the destination changed
@@ -1714,24 +1680,6 @@ mod tests {
         assert!(super::super::is_lasting_refusal(&error), "{error:#}");
         assert_eq!(fs::read(&path).unwrap(), original);
         assert!(embed_temp_entries(dir.path(), ".meta-tmp").is_empty());
-    }
-
-    /// What an ordinary fault gives, such as a full disk, is tried again.
-    #[test]
-    fn toolkit_io_errors_are_not_about_the_contents() {
-        use xmp_toolkit::XmpErrorType as Type;
-        for fault in [
-            Type::DiskSpace,
-            Type::ReadError,
-            Type::WriteError,
-            Type::FilePermission,
-            Type::NoFile,
-            Type::NoMemory,
-            Type::ExternalFailure,
-            Type::InternalFailure,
-        ] {
-            assert!(!super::is_about_contents(&fault), "{fault:?}");
-        }
     }
 
     /// A toolkit rewrite of a real JPEG passes the structure check, and
