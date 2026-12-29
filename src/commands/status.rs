@@ -43,7 +43,8 @@ pub(crate) async fn run_status(
             .await?
             .into_iter()
             .partition(|leftover| leftover.temporary);
-    let shared_folders = crate::sync_core::plan::shared_album_folders(&state).await?;
+    let shared_folders =
+        crate::sync_core::plan::shared_album_folders(&state, directory.as_deref()).await?;
     let config = status_config(globals, toml);
     let zones = state.zones().await?;
 

@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use super::work::retry_delay;
 use super::*;
 use crate::download::paths;
-use crate::icloud::photos::feed::Observation;
+use crate::icloud::photos::feed::{AlbumParent, Observation};
 
 mod migrations;
 
@@ -986,7 +986,7 @@ async fn memberships_and_masters_mark_assets_for_planning() {
             vec![
                 Observation::Album {
                     name: "AL".into(),
-                    parent: None,
+                    parent: AlbumParent::TopLevel,
                     title: Some("Trip".into()),
                     is_folder: false,
                     deleted: false,

@@ -56,6 +56,10 @@ const DELETED_COPIES_KEY: &str = "deleted_copies_rule";
 /// earlier builds took a photo without a version to download for one the
 /// settings leave out (#1491).
 const NO_VERSION_KEY: &str = "no_version_rule";
+/// Kv key set once libraries with albums in folders were listed again,
+/// because earlier builds kept the old folder of an album or folder moved to
+/// the top level (#1489).
+const ALBUM_FOLDERS_KEY: &str = "album_folders_rule";
 /// Kv key holding the download folder the saved copies were checked against.
 const DIRECTORY_KEY: &str = "download_directory";
 /// Kv key holding the filesystem id (`st_dev`) the download folder was on
@@ -461,6 +465,14 @@ async fn cycle(
         state.mark_without_copies_dirty().await?;
         state.set_kv(NO_VERSION_KEY, "1").await?;
     }
+    if state.get_kv(ALBUM_FOLDERS_KEY).await?.is_none() {
+        if state.relist_zones_with_folders().await? > 0 {
+            tracing::info!(
+                "Listing your library again from the start, once, to check which folder each album is in. Saved photos are not downloaded again"
+            );
+        }
+        state.set_kv(ALBUM_FOLDERS_KEY, "1").await?;
+    }
 
     // Observe every zone before planning any: a photo in one zone can be
     // placed by albums in another.
@@ -734,7 +746,11 @@ async fn cycle(
     }
 
     report.completeness = state.completeness().await?;
-    report.shared_album_folders = u64::try_from(plan::shared_album_folders(state).await?.len())?;
+    report.shared_album_folders = u64::try_from(
+        plan::shared_album_folders(state, Some(&config.directory))
+            .await?
+            .len(),
+    )?;
     let selected: Vec<String> = libraries
         .iter()
         .map(|library| library.zone_name().to_owned())

@@ -4,7 +4,7 @@
 use anyhow::Context;
 use rusqlite::{OptionalExtension, params};
 
-use crate::icloud::photos::feed::Observation;
+use crate::icloud::photos::feed::{AlbumParent, Observation};
 
 use super::State;
 
@@ -167,6 +167,19 @@ impl State {
         self.with(move |conn| {
             conn.execute("UPDATE zones SET position = NULL WHERE zone = ?1", [zone])?;
             Ok(())
+        })
+        .await
+    }
+
+    /// [`Self::relist`] every zone where kei has an album or folder on record
+    /// as inside a folder. Returns how many.
+    pub(crate) async fn relist_zones_with_folders(&self) -> anyhow::Result<usize> {
+        self.with(|conn| {
+            Ok(conn.execute(
+                "UPDATE zones SET position = NULL WHERE position IS NOT NULL
+                     AND zone IN (SELECT zone FROM albums WHERE parent IS NOT NULL)",
+                [],
+            )?)
         })
         .await
     }
@@ -705,26 +718,22 @@ fn mark_linked_dirty(tx: &rusqlite::Transaction<'_>, zone: &str, name: &str) -> 
     Ok(())
 }
 
-/// Whether kei knows the name of an album or folder and of every folder
-/// above it, as planning needs to place an album.
-fn has_known_place(tx: &rusqlite::Transaction<'_>, zone: &str, name: &str) -> anyhow::Result<bool> {
-    let mut name = name.to_owned();
-    // As far up as planning looks, so a loop of folders ends.
-    for _ in 0..=32 {
-        let row = tx
-            .query_row(
-                "SELECT title IS NOT NULL, parent FROM albums WHERE zone = ?1 AND name = ?2",
-                params![zone, name],
-                |row| Ok((row.get::<_, bool>(0)?, row.get::<_, Option<String>>(1)?)),
-            )
-            .optional()?;
-        match row {
-            Some((true, None)) => return Ok(true),
-            Some((true, Some(parent))) => name = parent,
-            _ => return Ok(false),
-        }
-    }
-    Ok(false)
+/// The name and parent kei has on record for an album or folder: what planning
+/// places it by. `None` while iCloud has not sent it.
+type Place = (Option<String>, Option<String>);
+
+fn recorded_place(
+    tx: &rusqlite::Transaction<'_>,
+    zone: &str,
+    name: &str,
+) -> anyhow::Result<Option<Place>> {
+    Ok(tx
+        .query_row(
+            "SELECT title, parent FROM albums WHERE zone = ?1 AND name = ?2",
+            params![zone, name],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?)
 }
 
 /// Mark the photos in every album below `folder` for planning.
@@ -832,22 +841,40 @@ fn apply_observation(
             is_folder,
             deleted,
         } => {
-            let placed_before = has_known_place(tx, zone, &name)?;
+            let before = recorded_place(tx, zone, &name)?;
+            let (old_title, old_parent) = before.clone().unwrap_or_default();
+            // What a record leaves out still holds from before.
+            let place: Place = (
+                title.or(old_title),
+                match parent {
+                    AlbumParent::Unsent => old_parent,
+                    AlbumParent::TopLevel => None,
+                    AlbumParent::Folder(parent) => Some(parent),
+                },
+            );
             tx.execute(
-                "INSERT INTO albums (zone, name, parent, title, is_folder, deleted)
+                "INSERT INTO albums (zone, name, title, parent, is_folder, deleted)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT (zone, name) DO UPDATE SET
-                     parent = COALESCE(excluded.parent, albums.parent),
-                     title = COALESCE(excluded.title, albums.title),
+                     title = excluded.title,
+                     parent = excluded.parent,
                      is_folder = CASE WHEN excluded.deleted = 1 THEN albums.is_folder ELSE excluded.is_folder END,
                      deleted = excluded.deleted",
-                params![zone, name, parent, title, i64::from(is_folder), i64::from(deleted)],
+                params![
+                    zone,
+                    name,
+                    place.0,
+                    place.1,
+                    i64::from(is_folder),
+                    i64::from(deleted)
+                ],
             )?;
             mark_members_dirty(tx, zone, &name)?;
-            // Photos below a folder that had no name, or was itself below a
-            // missing one, were placed without their album (#1485). Now the
-            // album can take them.
-            if !placed_before && has_known_place(tx, zone, &name)? {
+            // The settings can match an album by its whole path, and an album
+            // below a folder iCloud had not sent could not be placed at all
+            // (#1485, #1488). So a folder that arrives, is renamed or moves
+            // changes the answer for every album below it.
+            if before.as_ref() != Some(&place) {
                 mark_albums_below_dirty(tx, zone, &name)?;
             }
         }

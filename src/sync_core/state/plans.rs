@@ -179,6 +179,20 @@ impl State {
         .await
     }
 
+    /// Paths of every copy kei placed in an album's folder. A photo from the
+    /// Shared Library is in another zone than its album, so only the
+    /// album's record name tells.
+    pub(crate) async fn album_copy_paths(&self, album: &str) -> anyhow::Result<Vec<String>> {
+        let album = album.to_owned();
+        self.with(move |conn| {
+            Ok(conn
+                .prepare("SELECT path FROM files WHERE album = ?1")?
+                .query_map([album], |row| row.get(0))?
+                .collect::<Result<_, _>>()?)
+        })
+        .await
+    }
+
     /// Apply the planner's wanted copies for one asset and clear its dirty
     /// mark. Existing paths never change. A new version of a done copy
     /// becomes pending with its recorded hash, so it is replaced only if
