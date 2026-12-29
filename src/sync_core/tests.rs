@@ -67,6 +67,8 @@ struct World {
     /// library view's members in `smart`.
     library_count: Option<u64>,
     library_count_reads: usize,
+    /// A library view rank whose page is empty although photos follow it.
+    library_gap: Option<usize>,
     /// A zone whose smart folder queries fail.
     smart_fails_in: Option<String>,
     /// A zone whose changes cannot be read.
@@ -228,10 +230,24 @@ impl FakeICloud {
                 .unwrap_or_else(|| body["query"]["recordType"].as_str().unwrap())
                 .to_owned();
             let members = world.smart.get(&key).cloned().unwrap_or_default();
+            let library_view = key == LIBRARY_VIEW;
+            // Like iCloud: past the end of a list shorter than its count, the
+            // rank after the last photo is empty and later ones start over.
+            let wraps = library_view
+                && offset > members.len()
+                && world
+                    .library_count
+                    .is_some_and(|count| (offset as u64) < count);
+            let offset = if wraps { 0 } else { offset };
+            let served = if library_view && world.library_gap == Some(offset) {
+                0
+            } else {
+                2
+            };
             let records: Vec<Value> = members
                 .iter()
                 .skip(offset)
-                .take(2)
+                .take(served)
                 .map(|name| json!({"recordName": name, "recordType": "CPLAsset", "fields": {}}))
                 .collect();
             return Ok(json!({"records": records}));
