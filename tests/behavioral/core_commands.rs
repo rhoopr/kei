@@ -1147,7 +1147,7 @@ fn a_command_fails_plainly_when_its_output_cannot_be_written() {
 
 /// Startup does not create the download folder of a backup whose saved
 /// copies are recorded there, so a missing mount stays visible, and a
-/// one-time sync stops before signing in. Once
+/// one-time sync stops before signing in and records why in `health.json`. Once
 /// `kei reconcile` owes the copies again, startup creates it as for a new
 /// backup. The debug-only report seam stops each sync before signing in.
 #[cfg(debug_assertions)]
@@ -1196,6 +1196,25 @@ fn sync_startup_leaves_a_missing_download_folder_with_saved_copies_alone() {
         )
         .unwrap();
 
+    let healthy = r#"{"last_sync_at":"2026-12-01T03:00:00Z","last_success_at":"2026-12-01T03:00:00Z","consecutive_failures":0,"last_error":null}"#;
+    std::fs::write(data.join("health.json"), healthy).unwrap();
+    let assert_health = |failures: u64, problem: &str| {
+        let health: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(data.join("health.json")).unwrap()).unwrap();
+        assert_eq!(health["consecutive_failures"], failures, "{health}");
+        let last_error = health["last_error"].as_str().unwrap_or_default();
+        assert!(last_error.contains(problem), "{health}");
+        assert_eq!(health["last_success_at"], "2026-12-01T03:00:00Z");
+        assert_ne!(health["last_sync_at"], "2026-12-01T03:00:00Z");
+    };
+
+    // A dry run changes no health.
+    run(&["sync", "--dry-run"]).output().unwrap();
+    assert_eq!(
+        std::fs::read_to_string(data.join("health.json")).unwrap(),
+        healthy
+    );
+
     // A one-time sync stops before signing in, with exit status 1.
     let output = run(&["sync"]).output().unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1209,6 +1228,7 @@ fn sync_startup_leaves_a_missing_download_folder_with_saved_copies_alone() {
         "it stops before the sign-in step: {stderr}"
     );
     assert!(!photos.exists(), "startup must not create the folder");
+    assert_health(1, "is missing, so it looks unmounted");
 
     // An empty mount point stops it the same way.
     std::fs::create_dir(&photos).unwrap();
@@ -1220,6 +1240,7 @@ fn sync_startup_leaves_a_missing_download_folder_with_saved_copies_alone() {
         "{stderr}"
     );
     assert!(std::fs::read_dir(&photos).unwrap().next().is_none());
+    assert_health(2, "is empty, so it looks unmounted");
 
     // A folder an importer emptied but left its year folder in carries on.
     std::fs::create_dir(photos.join("2024")).unwrap();
@@ -1252,4 +1273,44 @@ fn sync_startup_leaves_a_missing_download_folder_with_saved_copies_alone() {
         photos.is_dir(),
         "with nothing saved there, startup creates it"
     );
+}
+
+/// A one-time sync that cannot create its download folder stops before
+/// signing in and says why in `health.json`, on a new backup too.
+#[test]
+fn sync_that_cannot_create_its_download_folder_records_it_in_health() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let blocked = dir.path().join("blocked");
+    std::fs::write(&blocked, "not a folder").unwrap();
+    let config = dir.path().join("config.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "config_version = 2\n[download]\ndirectory = {}\n",
+            crate::common::toml_string(blocked.join("photos").to_str().unwrap()),
+        ),
+    )
+    .unwrap();
+
+    let output = clean_cmd()
+        .env("ICLOUD_USERNAME", USER)
+        .env("KEI_DATA_DIR", &data)
+        .args(["sync", "--config", config.to_str().unwrap()])
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    let health: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(data.join("health.json")).unwrap()).unwrap();
+    assert_eq!(health["consecutive_failures"], 1, "{health}");
+    assert!(
+        health["last_error"]
+            .as_str()
+            .unwrap()
+            .starts_with("Could not create the download folder"),
+        "{health}"
+    );
+    assert!(health["last_success_at"].is_null(), "{health}");
 }

@@ -60,6 +60,8 @@ A cycle has a problem when:
 
 Copies still owed, failed downloads in a cycle that saved others, failed metadata writes and [copies that need you](backup-maintenance.md#copies-that-need-you) do not make a cycle unhealthy. A healthy cycle is not the same as a complete backup: check `backup` in the [JSON report](#json-report) or run `kei status` for that. A cycle stopped by a signal leaves health unchanged.
 
+A sync that stops before signing in because of the download folder, for example because it looks unmounted or kei cannot write to it, counts as a cycle with a problem. Its JSON report is not updated.
+
 A wait for a two-factor code counts as a problem from the moment kei starts waiting, and `last_error` gives the commands to run. It stops counting once kei is signed in, before the next sync ends.
 
 `/healthz` answers:

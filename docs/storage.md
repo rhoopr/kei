@@ -39,7 +39,7 @@ kei downloads to a `.kei-tmp` file beside the destination, checks its size and f
 
 **The check before a sync.** Before signing in, kei tries this with two small empty test files in the download folder, or in its nearest existing parent when the folder does not exist yet. It publishes one, checks that publishing the second onto it is refused, and, on Linux and macOS, checks that swapping the two really swaps them. Then it removes both. A filesystem that refuses the swap is fine; kei [replaces copies another way](#replacing-a-copy) there.
 
-If the filesystem cannot publish without replacing, or says it did something it did not, a one-time sync stops with exit status 1 before it signs in, creates the folder or writes state. In watch mode each such cycle stops before reading iCloud and counts against `/healthz`. The message names the filesystem type and what to do. On macOS, format the drive as APFS or Mac OS Extended, or choose a folder on another disk. To back up to a remote that rclone supports, sync to a local folder and copy that folder with `rclone copy`. Any other error in the test is logged as "Could not check that kei can save files safely in the download folder" and does not stop the sync.
+If the filesystem cannot publish without replacing, or says it did something it did not, a one-time sync stops with exit status 1 before it signs in, creates the folder or writes state, and updates `health.json`. In watch mode each such cycle stops before reading iCloud and counts against `/healthz`. The message names the filesystem type and what to do. On macOS, format the drive as APFS or Mac OS Extended, or choose a folder on another disk. To back up to a remote that rclone supports, sync to a local folder and copy that folder with `rclone copy`. Any other error in the test is logged as "Could not check that kei can save files safely in the download folder" and does not stop the sync.
 
 Watch mode tests again on its first cycle, after a cycle the test stopped, and when another drive is mounted at the folder. The test files are named `.kei-publish-probe-…kei-tmp`. One that a crash leaves behind is empty and safe to delete.
 
@@ -134,7 +134,7 @@ The first sync after an upgrade from an earlier release is checked too, against 
 
 If the folder goes away while downloads run, kei creates nothing in its place. The cycle stops, and the copies not saved yet are downloaded later.
 
-A stopped cycle counts against `/healthz` and `health.json`, and the JSON report records it as `partial_failure`. A one-time sync exits with status 1, usually before signing in. Watch mode checks again on the next cycle and continues once the folder is back.
+A stopped cycle counts against `/healthz` and `health.json`, and the JSON report records it as `partial_failure`. A one-time sync exits with status 1, usually before signing in. It then updates `health.json` but writes no JSON report. Watch mode checks again on the next cycle and continues once the folder is back.
 
 **What to do.** The message names the folder. Check that the drive or share is mounted. If you moved the backup, set `[download].directory` to its new location. If you deleted it on purpose, run `kei reconcile`, and the next sync downloads the missing copies again.
 

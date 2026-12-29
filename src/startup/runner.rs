@@ -111,76 +111,13 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
         tracing::debug!(%error, "Skipped the data directory filesystem check");
     }
 
-    // An existing backup's folder that looks unmounted is not created,
-    // probed or measured here, nor is a folder the setting changed to that
-    // is missing, empty or unreadable while copies are saved in the old one.
-    // Each cycle checks it again and stops until it is fixed. A new backup's
-    // folder is created and checked as before.
-    // State that exists but cannot be read yet is no proof of a new backup:
-    // the folder is left alone and the cycle checks it once the state opens.
-    let at_start = if config.runtime.dry_run {
-        crate::sync_core::FolderAtStart::Ready
-    } else {
-        match crate::sync_core::access::Location::resolve(
-            &config.auth.cookie_directory,
-            &config.auth.username,
-            config.auth.domain.as_str(),
-        )
-        .await
-        {
-            Ok(location) => {
-                crate::sync_core::unmounted_folder_before_start(
-                    location,
-                    crate::account::AccountOwner::configured(
-                        &config.auth.username,
-                        config.auth.domain.as_str(),
-                    ),
-                    config.download.directory.clone(),
-                )
-                .await
-            }
-            Err(_) => crate::sync_core::FolderAtStart::Unknown,
-        }
-    };
-    if let crate::sync_core::FolderAtStart::Stop(problem) = &at_start {
-        // A one-time sync would only stop in its cycle: stop before signing
-        // in, which may ask for a 2FA code. Watch mode waits for the folder.
-        if !is_watch_mode {
-            anyhow::bail!(problem.clone());
-        }
-        tracing::warn!("{problem}");
-    }
-
-    // A folder on a filesystem with neither hard links nor a no-replace
-    // rename, such as exFAT on macOS, would fail every copy. Stop as for an
-    // unmounted folder: before signing in, creating the folder or writing
-    // state. The test creates nothing that stays, so it also runs while the
-    // state cannot be read yet. Watch mode warns, and each cycle tests again
-    // and stops the same way until the test passes.
-    // CONTRACT: DOWNLOAD_FOLDER_MUST_PUBLISH_WITHOUT_REPLACING
-    let unpublishable =
-        if config.runtime.dry_run || matches!(at_start, crate::sync_core::FolderAtStart::Stop(_)) {
-            None
-        } else {
-            match download::file::folder_publication(&config.download.directory).await {
-                Some(download::file::FolderPublication::Unsupported(problem)) => Some(problem),
-                _ => None,
-            }
-        };
-    if let Some(problem) = &unpublishable {
-        if !is_watch_mode {
-            anyhow::bail!(problem.clone());
-        }
-        tracing::warn!("{problem}");
-    }
-
-    // Validate download directory is writable before spending time on
-    // authentication.
-    if !config.runtime.dry_run
-        && at_start == crate::sync_core::FolderAtStart::Ready
-        && unpublishable.is_none()
-    {
-        crate::check_download_folder(&config.download.directory).await?;
+    if let Err(error) = check_folder_at_start(&config, is_watch_mode).await {
+        // No cycle runs to record it, so it counts here as one with a problem.
+        notifier
+            .health()
+            .record(|health| health.record_failure(&format!("{error:#}")))
+            .await;
+        return Err(error);
     }
 
     #[cfg(debug_assertions)]
@@ -362,6 +299,87 @@ pub(crate) async fn run_sync(globals: &config::GlobalArgs, args: SyncArgs) -> an
         service_mode,
     })
     .await
+}
+
+/// Check the download folder before signing in, and create it for a new
+/// backup. An error stops the start. Watch mode only warns about a folder
+/// that each cycle checks again.
+async fn check_folder_at_start(
+    config: &crate::config::Config,
+    is_watch_mode: bool,
+) -> anyhow::Result<()> {
+    // An existing backup's folder that looks unmounted is not created,
+    // probed or measured here, nor is a folder the setting changed to that
+    // is missing, empty or unreadable while copies are saved in the old one.
+    // Each cycle checks it again and stops until it is fixed. A new backup's
+    // folder is created and checked as before.
+    // State that exists but cannot be read yet is no proof of a new backup:
+    // the folder is left alone and the cycle checks it once the state opens.
+    let at_start = if config.runtime.dry_run {
+        crate::sync_core::FolderAtStart::Ready
+    } else {
+        match crate::sync_core::access::Location::resolve(
+            &config.auth.cookie_directory,
+            &config.auth.username,
+            config.auth.domain.as_str(),
+        )
+        .await
+        {
+            Ok(location) => {
+                crate::sync_core::unmounted_folder_before_start(
+                    location,
+                    crate::account::AccountOwner::configured(
+                        &config.auth.username,
+                        config.auth.domain.as_str(),
+                    ),
+                    config.download.directory.clone(),
+                )
+                .await
+            }
+            Err(_) => crate::sync_core::FolderAtStart::Unknown,
+        }
+    };
+    if let crate::sync_core::FolderAtStart::Stop(problem) = &at_start {
+        // A one-time sync would only stop in its cycle: stop before signing
+        // in, which may ask for a 2FA code. Watch mode waits for the folder.
+        if !is_watch_mode {
+            anyhow::bail!(problem.clone());
+        }
+        tracing::warn!("{problem}");
+    }
+
+    // A folder on a filesystem with neither hard links nor a no-replace
+    // rename, such as exFAT on macOS, would fail every copy. Stop as for an
+    // unmounted folder: before signing in, creating the folder or writing
+    // state. The test creates nothing that stays, so it also runs while the
+    // state cannot be read yet. Watch mode warns, and each cycle tests again
+    // and stops the same way until the test passes.
+    // CONTRACT: DOWNLOAD_FOLDER_MUST_PUBLISH_WITHOUT_REPLACING
+    let unpublishable =
+        if config.runtime.dry_run || matches!(at_start, crate::sync_core::FolderAtStart::Stop(_)) {
+            None
+        } else {
+            match download::file::folder_publication(&config.download.directory).await {
+                Some(download::file::FolderPublication::Unsupported(problem)) => Some(problem),
+                _ => None,
+            }
+        };
+    if let Some(problem) = &unpublishable {
+        if !is_watch_mode {
+            anyhow::bail!(problem.clone());
+        }
+        tracing::warn!("{problem}");
+    }
+
+    // Validate download directory is writable before spending time on
+    // authentication.
+    if !config.runtime.dry_run
+        && at_start == crate::sync_core::FolderAtStart::Ready
+        && unpublishable.is_none()
+    {
+        crate::check_download_folder(&config.download.directory).await?;
+    }
+    Ok(())
 }
 
 /// Warn when the data directory, which holds the sync state, is on a network
