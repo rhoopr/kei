@@ -191,7 +191,7 @@ fn sync_unwritable_download_directory_errors_before_auth() {
 
     std::fs::set_permissions(&download_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
     // Diagnostic evidence intentionally precedes authentication. Accept only
-    // the exact support history and its lock; session/credential/DB files remain
+    // the exact support history, its lock and health.json; session/credential/DB files remain
     // forbidden when validation fails, rather than ignoring arbitrary new files.
     let namespace = super::support::sanitize_username("test@example.com");
     let history_path = data_dir.join(format!("{namespace}.support.json"));
@@ -200,14 +200,19 @@ fn sync_unwritable_download_directory_errors_before_auth() {
         .map(|entry| {
             let entry = entry.unwrap();
             assert!(entry.file_type().unwrap().is_file());
-            assert_eq!(entry.metadata().unwrap().permissions().mode() & 0o077, 0);
-            entry.file_name().to_string_lossy().into_owned()
+            let name = entry.file_name().to_string_lossy().into_owned();
+            // Monitors running as another user read health.json.
+            if name != "health.json" {
+                assert_eq!(entry.metadata().unwrap().permissions().mode() & 0o077, 0);
+            }
+            name
         })
         .collect::<Vec<_>>();
     actual.sort();
     let mut allowed = vec![
         format!("{namespace}.support.json"),
         format!("{namespace}.support.support-lock"),
+        "health.json".to_owned(),
     ];
     allowed.sort();
     assert_eq!(

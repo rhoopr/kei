@@ -69,20 +69,30 @@ fn classify_exit_error_stopped_one_shot_uses_128_plus_signal() {
 /// code are not bugs in kei: exit 1 with no bug-report footer.
 #[test]
 fn classify_exit_error_needs_user_exits_1_without_the_bug_report_footer() {
-    let errors: [anyhow::Error; 3] = [
-        crate::disk_space::full::DataFolderFull {
-            folder: PathBuf::from("/config"),
-        }
-        .into(),
-        anyhow::Error::from(auth::error::AuthError::LockContention(
-            "Another kei instance is running for this account".into(),
-        ))
-        .context("while opening the state"),
-        anyhow::Error::from(NeedsUserError("needs `--yes`".into())).context("reset state"),
+    use ExitClassification::{NeedsUser, OtherRun};
+    let errors: [(anyhow::Error, ExitClassification); 3] = [
+        (
+            crate::disk_space::full::DataFolderFull {
+                folder: PathBuf::from("/config"),
+            }
+            .into(),
+            NeedsUser,
+        ),
+        (
+            anyhow::Error::from(auth::error::AuthError::LockContention(
+                "Another kei instance is running for this account".into(),
+            ))
+            .context("while opening the state"),
+            OtherRun,
+        ),
+        (
+            anyhow::Error::from(NeedsUserError("needs `--yes`".into())).context("reset state"),
+            NeedsUser,
+        ),
     ];
-    for e in errors {
+    for (e, class) in errors {
         let c = classify_exit_error(&e);
-        assert_eq!(c, ExitClassification::NeedsUser, "{e:#}");
+        assert_eq!(c, class, "{e:#}");
         assert_eq!(c.exit_code(), 1);
         assert!(c.should_log());
         assert!(!c.should_suggest_diagnostics());

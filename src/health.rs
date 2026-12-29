@@ -211,18 +211,16 @@ impl Health {
     /// requested stop is no problem, and with another kei running this one
     /// had nothing to do.
     pub(crate) async fn record_failed_run(&self, error: &anyhow::Error) {
+        use crate::ExitClassification as Exit;
         let Some(shared) = &self.shared else {
             return;
         };
-        let auth = error.downcast_ref::<crate::auth::error::AuthError>();
-        if error.is::<crate::shutdown::Stopped>()
-            || auth.is_some_and(|auth| auth.is_lock_contention())
-        {
+        let class = crate::classify_exit_error(error);
+        if matches!(class, Exit::Stopped(_) | Exit::OtherRun) {
             return;
         }
         let mut record = shared.record.lock().await;
-        let code_wait = auth.is_some_and(|auth| auth.is_two_factor_required())
-            && record.status.waits_for_code();
+        let code_wait = class == Exit::TwoFactor && record.status.waits_for_code();
         if record.cycled || code_wait {
             return;
         }
