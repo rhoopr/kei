@@ -17,6 +17,7 @@ use crate::icloud::photos::StubIndexing;
 use crate::icloud::photos::{PhotoLibrary, PhotosSession};
 
 mod adoption;
+mod album_moves;
 mod changed_folder;
 mod cycle;
 mod dangling;

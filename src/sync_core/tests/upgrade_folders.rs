@@ -271,7 +271,9 @@ async fn albums_that_already_share_a_folder_are_reported_and_left_alone() {
         ["Trip/IMG_0001.JPG", "Trip/IMG_0002.JPG"]
     );
     assert_eq!(
-        plan::shared_album_folders(&h.state().await).await.unwrap(),
+        plan::shared_album_folders(&h.state().await, Some(&h.photos()))
+            .await
+            .unwrap(),
         [(vec!["Trip".to_owned()], 2)]
     );
 
@@ -280,6 +282,91 @@ async fn albums_that_already_share_a_folder_are_reported_and_left_alone() {
     assert_eq!(downloads(&report), 0);
     assert_eq!(report.shared_album_folders, 1);
     assert_eq!(snapshot(&h.photos()), before);
+}
+
+/// #1469: albums whose names differ only by case, which an earlier release
+/// saved in two folders, share no folder on storage that keeps them apart.
+#[cfg(not(target_os = "macos"))]
+#[tokio::test]
+async fn albums_in_folders_that_differ_only_by_case_are_not_reported_as_shared() {
+    let h = Harness::new().await;
+    if !crate::test_helpers::keeps_spellings_apart(&h.photos(), "Trip", "trip") {
+        return;
+    }
+    *h.tweak.lock().unwrap() =
+        Some(|config| config.paths.folder_structure_albums = "{album}/%Y".into());
+    h.push(album("AL1", "Trip"));
+    h.push(album("AL2", "trip"));
+    let recorded = saved_album_photos(
+        &h,
+        &[(1, &["AL1"], &["Trip/2023"]), (2, &["AL2"], &["trip/2023"])],
+    )
+    .await;
+    upgrade_without_downloads(&h, &recorded).await;
+    assert_eq!(
+        album_folders(&h).await,
+        [
+            ("AL1".into(), folder("Trip")),
+            ("AL2".into(), folder("trip")),
+        ]
+    );
+    let shared = |directory| {
+        let h = &h;
+        async move {
+            plan::shared_album_folders(&h.state().await, directory)
+                .await
+                .unwrap()
+        }
+    };
+    let photos = h.photos();
+    let gone = h.root.path().join("gone");
+    assert_eq!(shared(Some(&photos)).await, []);
+    // The drive is not mounted, or no folder is known: nothing is claimed.
+    assert_eq!(shared(Some(&gone)).await, []);
+    assert_eq!(shared(None).await, []);
+    assert_eq!(h.run().await.shared_album_folders, 0);
+
+    // A third album an earlier beta fixed to the first one's folder does
+    // share it, and the second still does not.
+    h.push(album("AL3", "Trip"));
+    h.run().await;
+    edit_state(
+        &h,
+        "UPDATE albums SET folder = '[\"Trip\"]' WHERE name = 'AL3'",
+        [],
+    );
+    assert_eq!(shared(Some(&photos)).await, [(vec!["Trip".to_owned()], 2)]);
+    assert_eq!(h.run().await.shared_album_folders, 1);
+}
+
+/// The other side of #1469: storage that ignores case has one folder for
+/// both names, which an earlier beta filled from both albums.
+#[cfg(any(target_os = "macos", windows))]
+#[tokio::test]
+async fn albums_in_one_folder_under_two_spellings_are_reported_as_shared() {
+    let h = Harness::new().await;
+    h.push(album("AL1", "Trip"));
+    h.push(album("AL2", "trip"));
+    let record = h.master("M1", "IMG_0001.JPG", &jpeg("one")).await;
+    h.push(record);
+    h.push(asset("A1", "M1"));
+    h.push(member("A1", "AL1"));
+    assert!(h.run().await.complete());
+    if !h.photos().join("trip").exists() {
+        return;
+    }
+    edit_state(
+        &h,
+        "UPDATE albums SET folder = '[\"trip\"]' WHERE name = 'AL2'",
+        [],
+    );
+    let record = h.master("M2", "IMG_0002.JPG", &jpeg("two")).await;
+    h.push(record);
+    h.push(asset("A2", "M2"));
+    h.push(member("A2", "AL2"));
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.shared_album_folders, 1);
 }
 
 /// Upgrade from `recorded`, run a cycle and finish the upgrade, then run

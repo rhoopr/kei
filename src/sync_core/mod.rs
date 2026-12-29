@@ -734,7 +734,11 @@ async fn cycle(
     }
 
     report.completeness = state.completeness().await?;
-    report.shared_album_folders = u64::try_from(plan::shared_album_folders(state).await?.len())?;
+    report.shared_album_folders = u64::try_from(
+        plan::shared_album_folders(state, Some(&config.directory))
+            .await?
+            .len(),
+    )?;
     let selected: Vec<String> = libraries
         .iter()
         .map(|library| library.zone_name().to_owned())

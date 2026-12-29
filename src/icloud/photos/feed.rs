@@ -77,7 +77,7 @@ pub(crate) enum Observation {
     Master { name: String, body: String },
     Album {
         name: String,
-        parent: Option<String>,
+        parent: AlbumParent,
         title: Option<String>,
         is_folder: bool,
         deleted: bool,
@@ -90,6 +90,16 @@ pub(crate) enum Observation {
     },
     /// A purged photo, master or album. iCloud no longer reports which.
     Purged { name: String },
+}
+
+/// Where an album record says the album or folder is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AlbumParent {
+    /// The record does not say, so what kei knows from before still holds.
+    Unsent,
+    TopLevel,
+    /// In the folder with this record name.
+    Folder(String),
 }
 
 /// Where a sparse stand-in's photo lives, when its link is usable.
@@ -659,8 +669,13 @@ fn observe(record: Record) -> anyhow::Result<Option<Observation>> {
                 return Ok(None);
             }
             Some(Observation::Album {
-                parent: string_value(&record.fields, "parentId")
-                    .filter(|parent| parent != ROOT_FOLDER && parent != PROJECT_ROOT_FOLDER),
+                parent: match string_value(&record.fields, "parentId") {
+                    None => AlbumParent::Unsent,
+                    Some(parent) if parent == ROOT_FOLDER || parent == PROJECT_ROOT_FOLDER => {
+                        AlbumParent::TopLevel
+                    }
+                    Some(parent) => AlbumParent::Folder(parent),
+                },
                 title: super::enc::album_name(&record.fields),
                 is_folder: record
                     .fields

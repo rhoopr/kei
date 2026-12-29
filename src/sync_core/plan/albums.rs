@@ -422,25 +422,81 @@ pub(super) async fn listed_as_written<S: AsRef<str>>(
 /// albums share each. Their copies are mixed in one folder; kei leaves
 /// them as they are. Folders compare ignoring case only, as before path
 /// keys: folders an earlier build fixed that differ by Unicode form are
-/// separate folders on most storage, so they are not reported.
-pub(crate) async fn shared_album_folders(state: &State) -> anyhow::Result<Vec<(Vec<String>, u64)>> {
-    let mut by_folder: BTreeMap<Vec<String>, (Vec<String>, u64)> = BTreeMap::new();
+/// separate folders on most storage, so they are not reported. Folders that
+/// differ by case count as one unless `directory` keeps them apart
+/// ([`kept_apart`]).
+pub(crate) async fn shared_album_folders(
+    state: &State,
+    directory: Option<&Path>,
+) -> anyhow::Result<Vec<(Vec<String>, u64)>> {
+    let mut by_folder: BTreeMap<Vec<String>, Vec<AlbumRow>> = BTreeMap::new();
     for row in state.albums().await? {
         if row.deleted || row.is_folder {
             continue;
         }
-        if let Some(folder) = row.folder {
-            let key: Vec<String> = folder
+        if let Some(folder) = &row.folder {
+            let key: Vec<String> = disk_folder(folder)
                 .iter()
-                .map(|component| paths::sanitize_path_component(component).to_lowercase())
+                .map(|component| component.to_lowercase())
                 .collect();
-            by_folder.entry(key).or_insert_with(|| (folder, 0)).1 += 1;
+            by_folder.entry(key).or_default().push(row);
         }
     }
-    Ok(by_folder
-        .into_values()
-        .filter(|(_, albums)| *albums > 1)
-        .collect())
+    let mut shared = Vec::new();
+    for albums in by_folder.into_values().filter(|albums| albums.len() > 1) {
+        let apart = kept_apart(state, directory, &albums).await?;
+        let mut folders: BTreeMap<Vec<String>, (Vec<String>, u64)> = BTreeMap::new();
+        for folder in albums.into_iter().filter_map(|row| row.folder) {
+            let spelling = if apart {
+                disk_folder(&folder)
+            } else {
+                Vec::new()
+            };
+            folders.entry(spelling).or_insert((folder, 0)).1 += 1;
+        }
+        shared.extend(folders.into_values().filter(|(_, albums)| *albums > 1));
+    }
+    Ok(shared)
+}
+
+/// Whether the folders of `albums`, equal but for case, are separate folders
+/// on disk (#1469). Storage that ignores case opens a folder under any
+/// spelling but lists only the one it was created with, so a spelling that
+/// opens without being listed is another album's folder. Without a folder to
+/// look in, kei cannot tell and does not claim that copies are mixed.
+async fn kept_apart(
+    state: &State,
+    directory: Option<&Path>,
+    albums: &[AlbumRow],
+) -> anyhow::Result<bool> {
+    let Some(directory) = directory else {
+        return Ok(true);
+    };
+    let mut listings = Listings::new();
+    for row in albums {
+        let Some(folder) = &row.folder else {
+            continue;
+        };
+        let written: HashSet<Vec<String>> = state
+            .album_copy_paths(&row.name)
+            .await?
+            .iter()
+            .filter_map(|path| ordinal_in(path, folder, None))
+            .filter(|(ordinal, _)| *ordinal == 0)
+            .map(|(_, written)| written)
+            .collect();
+        for written in written {
+            let opens = tokio::fs::try_exists(directory.join(written.join("/"))).await;
+            if opens.unwrap_or(false)
+                && !listed_as_written(directory, &written, &mut listings)
+                    .await
+                    .unwrap_or(true)
+            {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// Every live album's current path, such as `Travel/Paris`, by zone.
