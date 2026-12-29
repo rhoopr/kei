@@ -170,7 +170,7 @@ Favorites, Hidden, Recently Deleted, Videos and Live are derived from stored fie
 
 `changes/zone` returns records the Photos app does not show: copies left behind by Duplicates → Merge, which carry `remappedRef`, and burst frames nobody picked. iCloud's library index (`CPLAssetAndMasterByAssetDateWithoutHiddenOrDeleted`) leaves them out. When a marked photo carries `remappedRef` or `burstId`, the cycle reads that index for the zone before planning and checks the read against the index's own count.
 
-**When the index counts more than it lists.** Some iCloud indexes count more photos than they list, on every read. icloudpd users reported this for an album ([icloudpd #1523](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1523)) and for Recently Deleted. In Recently Deleted the position after the last photo was empty, and later positions returned the first page again ([icloudpd #1572](https://github.com/icloud-photos-downloader/icloud_photos_downloader/pull/1572)). Nobody has reported it for the library index yet. A list that ends before its count is taken as read in full only when all of these hold:
+**When the index counts more than it lists.** Some iCloud indexes count more photos than they list, on every read ([what iCloud returns then](synctoken-reference.md#index-counts)). Nobody has reported it for the library index yet. A list that ends before its count is taken as read in full only when all of these hold:
 
 - every position before the end listed a photo of its own, and there is at least one;
 - the pages requested past the end, and the last counted position, are empty or start again from the first photo; and

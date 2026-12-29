@@ -399,7 +399,11 @@ Smart folder indexes return photos matching specific criteria:
 
 Each of the above has an `AndMaster` variant (e.g., `CPLAssetAndMasterInSmartAlbumByAssetDate:Timelapse`, `CPLBurstStackAssetAndMasterByAssetDate`, `CPLAssetAndMasterHiddenByAssetDate`) that returns paired CPLAsset + CPLMaster records instead of CPLAsset alone.
 
-Photo counts for any index are available via `HyperionIndexCountLookup` on the `/internal/records/query/batch` endpoint. The `indexCountID` matches the index name (e.g., `CPLAssetDeletedByExpungedDate`, `CPLAssetHiddenByAssetDate`). On some accounts the count is higher than the number of photos the index lists; see [merged duplicates and burst frames](sync-core.md#merged-duplicates-and-burst-frames).
+#### Index counts
+
+Photo counts for any index are available via `HyperionIndexCountLookup` on the `/internal/records/query/batch` endpoint. The `indexCountID` matches the index name (e.g., `CPLAssetDeletedByExpungedDate`, `CPLAssetHiddenByAssetDate`).
+
+On some accounts an index counts more photos than it lists, on every read. icloudpd users reported this for an album ([icloudpd #1523](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1523)) and for Recently Deleted. In Recently Deleted the position (`startRank`) after the last photo was empty, and later positions returned the first page again ([icloudpd #1572](https://github.com/icloud-photos-downloader/icloud_photos_downloader/pull/1572)). [Merged duplicates and burst frames](sync-core.md#merged-duplicates-and-burst-frames) says when kei accepts such a list.
 
 ### Zone ID Structure
 

@@ -210,15 +210,17 @@ impl PhotoLibrary {
             .iter()
             .find(|(known, _)| *known == name)
             .with_context(|| format!("Unknown smart folder {name}"))?;
-        self.index_members(
+        let mut members = HashSet::new();
+        self.index_tail(
             folder.list_type,
             folder.query_filter.as_deref(),
-            None,
+            0,
+            &mut members,
             on_page,
         )
         .await
-        .map(|read| read.members)
-        .with_context(|| format!("Could not read smart folder {name}"))
+        .with_context(|| format!("Could not read smart folder {name}"))?;
+        Ok(members)
     }
 
     /// `CPLAsset` record names in the Photos app's library view: what iCloud's
@@ -238,16 +240,17 @@ impl PhotoLibrary {
     ) -> anyhow::Result<HashSet<String>> {
         let counted = self.index_count(LIBRARY_VIEW_COUNT).await?;
         let mut on_page = |listed| on_page(listed, counted);
-        let read = self
-            .index_members(LIBRARY_VIEW_LIST, None, Some(counted), &mut on_page)
+        let members = self
+            .counted_index_members(LIBRARY_VIEW_LIST, counted, &mut on_page)
             .await?;
-        let listed = u64::try_from(read.members.len())?;
-        if read.ended_early {
+        let listed = u64::try_from(members.len())?;
+        // The list ended early: only a second read that agrees confirms it.
+        if listed < counted {
             let again = self
-                .index_members(LIBRARY_VIEW_LIST, None, Some(counted), &mut on_page)
+                .counted_index_members(LIBRARY_VIEW_LIST, counted, &mut on_page)
                 .await?;
             anyhow::ensure!(
-                again == read,
+                again == members,
                 "iCloud's library index counts {counted} photos, and two reads of it listed different photos"
             );
             tracing::debug!(
@@ -255,47 +258,38 @@ impl PhotoLibrary {
                 counted,
                 "iCloud's library index counts more photos than it lists; two reads listed the same photos"
             );
-            return Ok(read.members);
         }
-        anyhow::ensure!(
-            listed >= counted,
-            "iCloud's library index listed {listed} of the {counted} photos it counts"
-        );
-        Ok(read.members)
+        Ok(members)
     }
 
-    /// Every `CPLAsset` record name an index lists. `on_page` gets the
+    /// Every `CPLAsset` record name an index lists, given its count. Fewer
+    /// names than `counted` mean the list ended early. `on_page` gets the
     /// number listed so far after each page.
     ///
-    /// With the index's count as `expected`, the ranks below it are split
-    /// into ranges of a page each, read [`INDEX_READS_IN_FLIGHT`] at a time
-    /// once the first page is in.
-    /// Each range keeps only its own ranks, so ranges never overlap. A page
-    /// that returns fewer records than its range holds is continued from where
-    /// it stopped, so a short page leaves no gap. The ranks from `expected`
-    /// on, and the whole index without a count, are read one page at a time
-    /// until a page comes back empty.
+    /// The ranks below the count are split into ranges of a page each, read
+    /// [`INDEX_READS_IN_FLIGHT`] at a time once the first page is in. Each
+    /// range keeps only its own ranks, so ranges never overlap. A page that
+    /// returns fewer records than its range holds is continued from where it
+    /// stopped, so a short page leaves no gap. [`Self::index_tail`] reads the
+    /// ranks from the count on.
     ///
-    /// Below the count, a page that is empty or starts with the index's first
-    /// photo again is past the end of the list: iCloud answers either way
-    /// there. The read then ends early, but only when every rank before that
-    /// page listed a photo of its own, and neither the pages already
-    /// requested nor the last counted rank list a photo after it. Anything
-    /// else fails the read.
-    async fn index_members(
+    /// A page that is empty or starts with the index's first photo again is
+    /// past the end of the list: iCloud answers either way there. The list
+    /// then ends early, but only when every rank before that page listed a
+    /// photo of its own, and neither the pages already requested nor the last
+    /// counted rank list a photo after it. Anything else fails the read.
+    async fn counted_index_members(
         &self,
         list_type: &str,
-        query_filter: Option<&Value>,
-        expected: Option<u64>,
+        counted: u64,
         on_page: &mut (dyn FnMut(usize) + Send),
-    ) -> anyhow::Result<IndexRead> {
+    ) -> anyhow::Result<HashSet<String>> {
         let mut members = HashSet::new();
-        let counted = expected.unwrap_or(0);
         let mut first: Option<String> = None;
-        // One past the highest rank that listed a photo, and the lowest rank
-        // found past the end of the list.
+        // One past the highest rank that listed a photo, and where the list
+        // ends: its count, or the lowest rank found past its end.
         let mut listed_to = 0u64;
-        let mut end_of_list: Option<u64> = None;
+        let mut end_of_list = counted;
         let mut unread = 0u64;
         let mut continued: VecDeque<(u64, u64)> = VecDeque::new();
         let mut running = FuturesUnordered::new();
@@ -308,20 +302,16 @@ impl PhotoLibrary {
             };
             while running.len() < at_once {
                 let range = continued.pop_front().or_else(|| {
-                    if end_of_list.is_some() {
-                        return None;
-                    }
                     let start = unread;
-                    unread = counted.min(start.saturating_add(INDEX_PAGE));
+                    unread = end_of_list.min(start.saturating_add(INDEX_PAGE));
                     (start < unread).then_some((start, unread))
                 });
                 let Some((start, end)) = range else {
                     break;
                 };
-                running.push(async move {
-                    let page = self.index_page(list_type, query_filter, start).await;
-                    (start, end, page)
-                });
+                running.push(
+                    async move { (start, end, self.index_page(list_type, None, start).await) },
+                );
             }
             let Some((start, end, page)) = running.next().await else {
                 break;
@@ -330,7 +320,11 @@ impl PhotoLibrary {
             let mut page = page?;
             page.truncate(usize::try_from(end - start)?);
             if past_the_end(&page, first.as_ref()) {
-                end_of_list = Some(end_of_list.map_or(start, |known| known.min(start)));
+                if end_of_list == counted {
+                    // Nothing may follow the end, up to the last counted rank.
+                    continued.push_back((counted - 1, counted));
+                }
+                end_of_list = end_of_list.min(start);
             } else {
                 if first.is_none() {
                     first = page.first().cloned();
@@ -342,39 +336,44 @@ impl PhotoLibrary {
                     continued.push_back((start + listed, end));
                 }
             }
-            if let Some(stop) = end_of_list {
-                anyhow::ensure!(
-                    stop > 0 && listed_to <= stop,
-                    "iCloud's photo list stopped after {stop} of the {counted} photos it counts"
-                );
-            }
-        }
-        if let Some(stop) = end_of_list {
-            let last = self
-                .index_page(list_type, query_filter, counted - 1)
-                .await?;
             anyhow::ensure!(
-                past_the_end(&last, first.as_ref()),
-                "iCloud's photo list stopped after {stop} of the {counted} photos it counts"
+                end_of_list > 0 && listed_to <= end_of_list,
+                "iCloud's photo list stopped after {end_of_list} of the {counted} photos it counts"
             );
-            anyhow::ensure!(
-                u64::try_from(members.len())? == stop,
-                "iCloud's photo list repeated photos and stopped after {stop} of the {counted} photos it counts"
-            );
-            return Ok(IndexRead {
-                members,
-                ended_early: true,
-            });
         }
-        let mut offset = counted;
+        if end_of_list < counted {
+            anyhow::ensure!(
+                u64::try_from(members.len())? == end_of_list,
+                "iCloud's photo list repeated photos and stopped after {end_of_list} of the {counted} photos it counts"
+            );
+            return Ok(members);
+        }
+        self.index_tail(list_type, None, counted, &mut members, on_page)
+            .await?;
+        let listed = u64::try_from(members.len())?;
+        anyhow::ensure!(
+            listed >= counted,
+            "iCloud's library index listed {listed} of the {counted} photos it counts"
+        );
+        Ok(members)
+    }
+
+    /// Add every `CPLAsset` record name an index lists from rank `offset` on
+    /// to `members`, one page at a time until a page comes back empty.
+    /// `on_page` gets the number of members so far after each page.
+    async fn index_tail(
+        &self,
+        list_type: &str,
+        query_filter: Option<&Value>,
+        mut offset: u64,
+        members: &mut HashSet<String>,
+        on_page: &mut (dyn FnMut(usize) + Send),
+    ) -> anyhow::Result<()> {
         loop {
             let page = self.index_page(list_type, query_filter, offset).await?;
-            let listed = add_index_page(&mut members, page)?;
+            let listed = add_index_page(members, page)?;
             if listed == 0 {
-                return Ok(IndexRead {
-                    members,
-                    ended_early: false,
-                });
+                return Ok(());
             }
             offset += listed;
             on_page(members.len());
@@ -485,14 +484,6 @@ impl PhotoLibrary {
         }
         Ok(found)
     }
-}
-
-/// What reading an index to its end found.
-#[derive(Debug, PartialEq, Eq)]
-struct IndexRead {
-    members: HashSet<String>,
-    /// The list ended before the index's own count.
-    ended_early: bool,
 }
 
 /// Whether a page of a counted index comes from past the end of its list:
@@ -920,7 +911,7 @@ mod tests {
         assert_eq!(stored.filename(), Some("IMG_0001.JPG"));
     }
 
-    /// An iCloud index for `index_members`: serves `names` from `startRank`,
+    /// An iCloud index for the index reads: serves `names` from `startRank`,
     /// half of `resultsLimit` per page as asset and master pairs, and counts
     /// the requests in flight at once.
     #[derive(Clone, Default)]
@@ -1094,7 +1085,7 @@ mod tests {
 
     /// Some iCloud indexes count more photos than they list. Past the end
     /// they return nothing, or the first page again.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_index_that_counts_more_than_it_lists_is_read_to_its_end() {
         use std::sync::atomic::Ordering::SeqCst;
         for (listed, counted) in [
@@ -1158,9 +1149,9 @@ mod tests {
         // so that read misses one.
         let moved = error(500, |state| {
             state.count = Some(501);
+            state.later = Some(state.names.clone());
             state.names.remove(250);
             state.names.push("A500".to_owned());
-            state.later = Some((0..500).map(|rank| format!("A{rank}")).collect());
         });
         assert!(moved.await.contains("listed different photos"));
 

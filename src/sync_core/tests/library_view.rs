@@ -55,6 +55,15 @@ fn set_library_view_with_a_gap(h: &Harness) {
     h.world.0.lock().unwrap().library_gap = Some(2);
 }
 
+/// Date the failed library view read long ago, with `waiting` records then.
+fn age_failed_view_read(h: &Harness, waiting: u64) {
+    edit_state(
+        h,
+        "UPDATE kv SET value = ?1 WHERE key = 'library_view_failed:PrimarySync'",
+        [format!("0:{waiting}")],
+    );
+}
+
 fn library_view_reads(h: &Harness) -> usize {
     h.world.0.lock().unwrap().library_count_reads
 }
@@ -136,12 +145,7 @@ async fn merged_duplicates_and_unpicked_burst_frames_wait_while_the_library_view
     assert_eq!(library_view_reads(&h), 1);
 
     // A day later, a complete read decides, and nothing more is saved.
-    let state = h.state().await;
-    state
-        .set_kv("library_view_failed:PrimarySync", "0:2")
-        .await
-        .unwrap();
-    state.close().await.unwrap();
+    age_failed_view_read(&h, 2);
     let settled = h.run().await;
     assert!(settled.complete(), "{settled:?}");
     assert_eq!(settled.zones[0].plan.folded, 2);
@@ -681,8 +685,7 @@ async fn a_library_index_that_counts_more_than_it_lists_still_decides() {
     merged_and_burst_library(&h).await;
     // The only frame left of its burst: the index leaves it out, and no other
     // record holds the photo.
-    let record = h.master("M5", "LAST.JPG", &jpeg("LAST.JPG")).await;
-    h.push(record);
+    push_masters(&h, &[("M5", "LAST.JPG")]).await;
     h.push(burst_frame("A5", "M5", "B2", BURST_UNPICKED));
     // While the view cannot be read in full, all three wait.
     set_library_view_with_a_gap(&h);
@@ -697,12 +700,7 @@ async fn a_library_index_that_counts_more_than_it_lists_still_decides() {
         world.library_gap = None;
         world.library_count = Some(7);
     }
-    let state = h.state().await;
-    state
-        .set_kv("library_view_failed:PrimarySync", "0:3")
-        .await
-        .unwrap();
-    state.close().await.unwrap();
+    age_failed_view_read(&h, 3);
     let report = h.run().await;
     assert!(report.complete(), "{report:?}");
     assert!(!report.zones[0].indexing);
