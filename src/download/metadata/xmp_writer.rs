@@ -1659,6 +1659,29 @@ mod tests {
         assert!(embed_temp_entries(dir.path(), ".meta-tmp").is_empty());
     }
 
+    /// #1468: only the toolkit rejects a next-IFD offset past the end of the
+    /// EXIF block, so its answer is a refusal, not a failure to try again.
+    #[test]
+    fn a_damaged_exif_offset_is_a_lasting_refusal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("damaged.jpg");
+        let original = crate::test_helpers::jpeg_with_bad_next_ifd_offset();
+        fs::write(&path, &original).unwrap();
+        let write = MetadataWrite {
+            datetime: Some("2023-11-14T22:13:20".into()),
+            ..MetadataWrite::default()
+        };
+
+        let error =
+            prepare_metadata_xmp_toolkit(&path, &write, ".meta-tmp", current_fingerprint(&path))
+                .err()
+                .expect("the toolkit rejects the offset");
+        assert!(format!("{error:#}").contains("Bad IFD offset"), "{error:#}");
+        assert!(super::super::is_lasting_refusal(&error), "{error:#}");
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert!(embed_temp_entries(dir.path(), ".meta-tmp").is_empty());
+    }
+
     /// A toolkit rewrite of a real JPEG passes the structure check, and
     /// one that damages anything but metadata is refused for good, with
     /// the photo left as it was.

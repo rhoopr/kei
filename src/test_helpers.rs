@@ -456,6 +456,23 @@ pub fn minimal_jpeg_with_source_gps() -> Vec<u8> {
 /// of 2019-05-04 03:02:01.
 /// little_exif rejects the whole block; XMP Toolkit reads it (#1352).
 pub(crate) fn jpeg_with_short_scene_type() -> Vec<u8> {
+    dated_jpeg(0xa301, 0)
+}
+
+/// A JPEG whose first EXIF directory says the next one starts far past the
+/// end of the EXIF block, as after an editor cut the block off, next to the
+/// same `DateTimeOriginal`. little_exif reads it; XMP Toolkit rejects it when
+/// it writes the block (#1468).
+#[cfg(feature = "xmp")]
+pub(crate) fn jpeg_with_bad_next_ifd_offset() -> Vec<u8> {
+    const LIGHT_SOURCE: u16 = 0x9208;
+    dated_jpeg(LIGHT_SOURCE, 0x00F0_0000)
+}
+
+/// A JPEG whose EXIF block holds a `DateTimeOriginal` of 2019-05-04 03:02:01
+/// and `short_tag` as a SHORT. IFD0's link to the next directory is
+/// `next_ifd`.
+fn dated_jpeg(short_tag: u16, next_ifd: u32) -> Vec<u8> {
     fn entry(tiff: &mut Vec<u8>, tag: u16, kind: u16, count: u32, value: u32) {
         tiff.extend(tag.to_le_bytes());
         tiff.extend(kind.to_le_bytes());
@@ -470,11 +487,11 @@ pub(crate) fn jpeg_with_short_scene_type() -> Vec<u8> {
     // IFD0 at 8: one entry pointing at the Exif IFD.
     tiff.extend(1u16.to_le_bytes());
     entry(&mut tiff, 0x8769, LONG, 1, 26);
-    tiff.extend(0u32.to_le_bytes());
-    // Exif IFD at 26: DateTimeOriginal (data at 56), then SceneType.
+    tiff.extend(next_ifd.to_le_bytes());
+    // Exif IFD at 26: DateTimeOriginal (data at 56), then the SHORT.
     tiff.extend(2u16.to_le_bytes());
     entry(&mut tiff, 0x9003, ASCII, 20, 56);
-    entry(&mut tiff, 0xa301, SHORT, 1, 1);
+    entry(&mut tiff, short_tag, SHORT, 1, 1);
     tiff.extend(0u32.to_le_bytes());
     tiff.extend(b"2019:05:04 03:02:01");
     tiff.push(0);

@@ -319,6 +319,44 @@ async fn an_undated_photo_gets_no_capture_date_written() {
     assert_eq!(snapshot(&h.photos()), before);
 }
 
+/// #1468: a JPEG whose damaged EXIF the toolkit cannot write into is left as
+/// downloaded and counted as refused, so later syncs of it stay healthy.
+#[tokio::test]
+async fn a_photo_with_a_damaged_exif_offset_is_refused_once() {
+    fn capture_date(config: &mut CoreConfig) {
+        rating(config);
+        config.metadata.as_mut().unwrap().embed = MetadataFlags::CAPTURE_DATE;
+    }
+    let h = Harness::new().await;
+    *h.tweak.lock().unwrap() = Some(capture_date);
+    let original = crate::test_helpers::jpeg_with_bad_next_ifd_offset();
+    let m1 = h.master("M1", "IMG_0001.JPG", &original).await;
+    h.push(m1);
+    h.push(favorite("A1", "M1", true));
+
+    for cycle in 0..3 {
+        let report = h.run().await;
+        let m = report.zones[0].metadata;
+        assert_eq!(
+            (m.written, m.failed, m.refused),
+            (0, 0, 1),
+            "{cycle}: {report:?}"
+        );
+        assert_eq!(super::runner::cycle_status(&report, false), "success");
+        assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), original);
+    }
+    assert_eq!(
+        super::metadata::backlog(&h.state().await, vec!["PrimarySync".into()])
+            .await
+            .unwrap(),
+        crate::sync_core::state::MetadataBacklog {
+            owed: 0,
+            refused: 1
+        },
+        "the write is not owed, so later syncs do not repeat it"
+    );
+}
+
 /// A movie rewrite that damages anything outside the XMP packet is
 /// refused: the copy keeps the downloaded bytes kei recorded. The refusal
 /// is lasting, so unchanged cycles count it without rewriting again; a

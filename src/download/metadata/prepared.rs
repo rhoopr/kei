@@ -334,6 +334,24 @@ mod tests {
     use super::{EmbedTemp, TmpGuard, create_embed_temp, embed_temp_path, free_embed_temp_path};
     use std::fs;
 
+    /// What an ordinary fault gives, such as a full disk, is tried again.
+    #[test]
+    fn toolkit_io_errors_are_not_about_the_contents() {
+        use xmp_toolkit::XmpErrorType as Type;
+        for fault in [
+            Type::DiskSpace,
+            Type::ReadError,
+            Type::WriteError,
+            Type::FilePermission,
+            Type::NoFile,
+            Type::NoMemory,
+            Type::ExternalFailure,
+            Type::InternalFailure,
+        ] {
+            assert!(!super::is_about_contents(&fault), "{fault:?}");
+        }
+    }
+
     /// #1403: Samba hides a file created under a dot name, and the flag
     /// stays when the file becomes the photo.
     #[test]
@@ -532,10 +550,37 @@ pub(super) fn lasting_unless_io(error: anyhow::Error) -> anyhow::Error {
 
 /// Whether preparing an embedded rewrite failed with a lasting refusal: a
 /// file whose format or layout the writer cannot rewrite safely, or whose
-/// existing XMP is damaged.
+/// existing metadata is damaged.
 pub(crate) fn is_lasting_refusal(error: &anyhow::Error) -> bool {
     let lasting = error.downcast_ref::<LastingRefusal>().is_some();
     #[cfg(feature = "xmp")]
-    let lasting = lasting || crate::download::heif::classify_heif_layout_refusal(error);
+    let lasting = lasting
+        || crate::download::heif::classify_heif_layout_refusal(error)
+        || error
+            .downcast_ref::<xmp_toolkit::XmpError>()
+            .is_some_and(|error| is_about_contents(&error.error_type));
     lasting
+}
+
+/// Whether XMP Toolkit reports this for a file, or metadata in it, that it
+/// cannot parse or fit (#1468). It reports a failed read or write, a full
+/// disk and missing memory as other types, which a later sync can get past.
+#[cfg(feature = "xmp")]
+fn is_about_contents(error: &xmp_toolkit::XmpErrorType) -> bool {
+    use xmp_toolkit::XmpErrorType as Type;
+    matches!(
+        error,
+        Type::BadFileFormat
+            | Type::NoFileHandler
+            | Type::TooLargeForJpeg
+            | Type::BadXml
+            | Type::BadRdf
+            | Type::BadXmp
+            | Type::BadUnicode
+            | Type::BadTiff
+            | Type::BadJpeg
+            | Type::BadPsir
+            | Type::BadIptc
+            | Type::BadPng
+    )
 }

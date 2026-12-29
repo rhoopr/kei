@@ -55,7 +55,7 @@ kei writes only into copies that still hold the bytes it recorded:
 A write that goes wrong affects only that copy's metadata. The copy stays saved, and the sidecar is still written:
 
 - **Failed.** kei tries again next sync. Until it succeeds, each cycle is a partial failure and a one-time sync exits with code 5.
-- **Refused.** The file's format or layout does not allow a safe write, or its existing XMP cannot be read. This is not a failure. kei tries again only after the file, its iCloud values, the settings or kei change.
+- **Refused.** The file's format or layout does not allow a safe write, or its existing metadata is damaged. This is not a failure. kei tries again only after the file, its iCloud values, the settings or kei change.
 
 Metadata never holds back downloads or makes the backup incomplete. Each cycle logs how many copies were written, up to date, locally modified, failed, refused or waiting. `kei status` and the [JSON report](monitoring.md#metadata-writes) count the writes still owed and the refused ones.
 
