@@ -1215,6 +1215,11 @@ fn assert_cycle_failed(report: &CycleReport, problem: &str) {
     assert_eq!(crate::classify_exit_error(&failure).exit_code(), 1);
 }
 
+/// Photos in no selected album are left out.
+fn only_albums(config: &mut CoreConfig) {
+    config.unfiled = false;
+}
+
 /// Points `config`'s download folder at `new-folder` beside the photos.
 fn new_folder(config: &mut CoreConfig) {
     let moved = config.directory.with_file_name("new-folder");

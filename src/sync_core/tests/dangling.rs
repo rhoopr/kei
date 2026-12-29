@@ -24,10 +24,6 @@ const TARGETS: [Target; 3] = [
 
 fn all_albums(_: &mut CoreConfig) {}
 
-fn only_albums(config: &mut CoreConfig) {
-    config.unfiled = false;
-}
-
 fn no_albums(config: &mut CoreConfig) {
     config.albums = AlbumSelector::None;
 }

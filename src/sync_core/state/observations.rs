@@ -171,6 +171,19 @@ impl State {
         .await
     }
 
+    /// [`Self::relist`] every zone where kei has an album or folder on record
+    /// as inside a folder. Returns how many.
+    pub(crate) async fn relist_zones_with_folders(&self) -> anyhow::Result<usize> {
+        self.with(|conn| {
+            Ok(conn.execute(
+                "UPDATE zones SET position = NULL WHERE position IS NOT NULL
+                     AND zone IN (SELECT zone FROM albums WHERE parent IS NOT NULL)",
+                [],
+            )?)
+        })
+        .await
+    }
+
     /// [`Self::commit_listing_page`] for a page with no skipped records.
     #[cfg(test)]
     pub(crate) async fn commit_page(
@@ -829,28 +842,31 @@ fn apply_observation(
             deleted,
         } => {
             let before = recorded_place(tx, zone, &name)?;
-            let (parent, at_top) = match parent {
-                AlbumParent::Unsent => (None, false),
-                AlbumParent::TopLevel => (None, true),
-                AlbumParent::Folder(parent) => (Some(parent), false),
-            };
+            let (old_title, old_parent) = before.clone().unwrap_or_default();
+            // What a record leaves out still holds from before.
+            let place: Place = (
+                title.or(old_title),
+                match parent {
+                    AlbumParent::Unsent => old_parent,
+                    AlbumParent::TopLevel => None,
+                    AlbumParent::Folder(parent) => Some(parent),
+                },
+            );
             tx.execute(
-                "INSERT INTO albums (zone, name, parent, title, is_folder, deleted)
+                "INSERT INTO albums (zone, name, title, parent, is_folder, deleted)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT (zone, name) DO UPDATE SET
-                     parent = CASE WHEN ?7 THEN NULL
-                                   ELSE COALESCE(excluded.parent, albums.parent) END,
-                     title = COALESCE(excluded.title, albums.title),
+                     title = excluded.title,
+                     parent = excluded.parent,
                      is_folder = CASE WHEN excluded.deleted = 1 THEN albums.is_folder ELSE excluded.is_folder END,
                      deleted = excluded.deleted",
                 params![
                     zone,
                     name,
-                    parent,
-                    title,
+                    place.0,
+                    place.1,
                     i64::from(is_folder),
-                    i64::from(deleted),
-                    at_top
+                    i64::from(deleted)
                 ],
             )?;
             mark_members_dirty(tx, zone, &name)?;
@@ -858,7 +874,7 @@ fn apply_observation(
             // below a folder iCloud had not sent could not be placed at all
             // (#1485, #1488). So a folder that arrives, is renamed or moves
             // changes the answer for every album below it.
-            if recorded_place(tx, zone, &name)? != before {
+            if before.as_ref() != Some(&place) {
                 mark_albums_below_dirty(tx, zone, &name)?;
             }
         }

@@ -23,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - If you ran `kei reset state` before, a file listed by `kei status --leftovers` can be the only copy of a photo. Check it before you delete it ([#1479](https://github.com/rhoopr/kei/issues/1479)).
 - If iCloud counts more photos in your library than it lists, merged duplicates and burst frames nobody picked no longer wait forever, and the backup no longer stays `incomplete` because of them.
 - After you renamed or moved a folder in Photos, kei did not check again which albums in it `[filters].albums` selects. Photos could be left out while the backup read `complete` ([#1488](https://github.com/rhoopr/kei/issues/1488)).
-- An album or folder moved out of a folder to the top level in Photos kept its old folder in kei. If you moved one before this update, run `kei reset sync-token` once, so the next sync reads your albums again ([#1489](https://github.com/rhoopr/kei/issues/1489)).
+- An album or folder moved out of a folder to the top level in Photos kept its old folder in kei. If you have albums in folders, the first sync after the update lists your library again once, to find such moves ([#1489](https://github.com/rhoopr/kei/issues/1489)).
 - kei no longer warns that albums such as `Trip` and `trip` share a folder when your disk keeps the two folders apart ([#1469](https://github.com/rhoopr/kei/issues/1469)).
 
 ## [0.31.0] - 2026-12-26

@@ -134,10 +134,6 @@ fn saved(h: &Harness) -> HashSet<String> {
 
 fn no_change(_: &mut CoreConfig) {}
 
-fn only_albums(config: &mut CoreConfig) {
-    config.unfiled = false;
-}
-
 /// Break record `index` at `path`, or leave the whole record out, and sync
 /// until nothing changes. Returns what went wrong.
 async fn check(

@@ -429,32 +429,32 @@ pub(crate) async fn shared_album_folders(
     state: &State,
     directory: Option<&Path>,
 ) -> anyhow::Result<Vec<(Vec<String>, u64)>> {
-    let mut by_folder: BTreeMap<Vec<String>, Vec<AlbumRow>> = BTreeMap::new();
+    let mut by_folder: BTreeMap<Vec<String>, Vec<(String, Vec<String>)>> = BTreeMap::new();
     for row in state.albums().await? {
         if row.deleted || row.is_folder {
             continue;
         }
-        if let Some(folder) = &row.folder {
-            let key: Vec<String> = disk_folder(folder)
+        if let Some(folder) = row.folder {
+            let key = disk_folder(&folder)
                 .iter()
                 .map(|component| component.to_lowercase())
                 .collect();
-            by_folder.entry(key).or_default().push(row);
+            by_folder.entry(key).or_default().push((row.name, folder));
         }
     }
     let mut shared = Vec::new();
-    for albums in by_folder.into_values().filter(|albums| albums.len() > 1) {
-        let apart = kept_apart(state, directory, &albums).await?;
-        let mut folders: BTreeMap<Vec<String>, (Vec<String>, u64)> = BTreeMap::new();
-        for folder in albums.into_iter().filter_map(|row| row.folder) {
-            let spelling = if apart {
-                disk_folder(&folder)
-            } else {
-                Vec::new()
-            };
-            folders.entry(spelling).or_insert((folder, 0)).1 += 1;
+    for albums in by_folder.into_values() {
+        let mut spellings: BTreeMap<Vec<String>, (Vec<String>, u64)> = BTreeMap::new();
+        for (_, folder) in &albums {
+            let entry = spellings.entry(disk_folder(folder));
+            entry.or_insert_with(|| (folder.clone(), 0)).1 += 1;
         }
-        shared.extend(folders.into_values().filter(|(_, albums)| *albums > 1));
+        if spellings.len() > 1 && !kept_apart(state, directory, &albums).await? {
+            let count = u64::try_from(albums.len())?;
+            shared.extend(albums.into_iter().next().map(|(_, folder)| (folder, count)));
+        } else {
+            shared.extend(spellings.into_values().filter(|(_, albums)| *albums > 1));
+        }
     }
     Ok(shared)
 }
@@ -467,18 +467,15 @@ pub(crate) async fn shared_album_folders(
 async fn kept_apart(
     state: &State,
     directory: Option<&Path>,
-    albums: &[AlbumRow],
+    albums: &[(String, Vec<String>)],
 ) -> anyhow::Result<bool> {
     let Some(directory) = directory else {
         return Ok(true);
     };
     let mut listings = Listings::new();
-    for row in albums {
-        let Some(folder) = &row.folder else {
-            continue;
-        };
+    for (name, folder) in albums {
         let written: HashSet<Vec<String>> = state
-            .album_copy_paths(&row.name)
+            .album_copy_paths(name)
             .await?
             .iter()
             .filter_map(|path| ordinal_in(path, folder, None))

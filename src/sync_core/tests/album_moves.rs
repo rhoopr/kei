@@ -22,10 +22,6 @@ fn all_but_years_travel_trip(config: &mut CoreConfig) {
     except(config, "Years/Travel/Trip");
 }
 
-fn only_albums(config: &mut CoreConfig) {
-    config.unfiled = false;
-}
-
 /// Sync the photo `A1` of the album `AL` with `tree`, the records of the
 /// album and the folders above it, twice.
 async fn synced(tweak: fn(&mut CoreConfig), tree: Vec<Value>) -> (Harness, CycleReport) {
@@ -102,7 +98,7 @@ async fn a_move_to_the_top_level_leaves_a_known_folder() {
     let travel = album_folder("F", "Travel");
     let (h, report) = synced(all_but_travel_trip, vec![travel.clone(), trip.clone()]).await;
     assert!(report.complete(), "{report:?}");
-    // iCloud may leave the parent out of a record. That is not a move.
+    // A record without a parent does not say where the album is.
     h.push(album("AL", "Trip"));
     let report = h.run().await;
     assert!(report.complete(), "{report:?}");
@@ -141,4 +137,55 @@ async fn a_move_to_the_top_level_leaves_a_folder_icloud_never_sent() {
         assert_eq!(backup_reasons(&report), [("waiting_for_album", 1)]);
         saved_after(&h, change, path).await;
     }
+}
+
+/// #1489: an earlier release missed such a move and left the photo out while
+/// the backup read complete. The first sync after the update lists the
+/// library again, once, and saves it.
+#[tokio::test]
+async fn a_move_an_earlier_release_missed_is_found_after_the_update() {
+    let trip = inside(album("AL", "Trip"), TOP_LEVEL);
+    let tree = vec![album_folder("F", "Travel"), trip];
+    let (h, _) = synced(all_but_travel_trip, tree).await;
+    // As that release left it: the old folder, and no copy of the photo.
+    std::fs::remove_file(h.photos().join("Trip/IMG_0001.JPG")).unwrap();
+    std::fs::write(h.photos().join("other.txt"), "x").unwrap();
+    edit_state(&h, "DELETE FROM files", []);
+    edit_state(
+        &h,
+        "UPDATE albums SET parent = 'F', folder = NULL WHERE name = 'AL'",
+        [],
+    );
+    h.take_positions();
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(sorted_files(&h.photos()), ["other.txt"]);
+    assert!(
+        h.take_positions()[0].is_some(),
+        "read from the saved position"
+    );
+
+    edit_state(&h, "DELETE FROM kv WHERE key = ?1", [ALBUM_FOLDERS_KEY]);
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(
+        sorted_files(&h.photos()),
+        ["Trip/IMG_0001.JPG", "other.txt"]
+    );
+    assert_eq!(h.take_positions()[0], None, "listed again from the start");
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(downloads(&report), 0);
+    assert!(h.take_positions()[0].is_some(), "listed again only once");
+}
+
+/// Without an album in a folder there is no move to have missed, so the
+/// update does not list the library again.
+#[tokio::test]
+async fn a_library_without_folders_is_not_listed_again_after_the_update() {
+    let (h, _) = synced(only_albums, vec![album("AL", "Trip")]).await;
+    edit_state(&h, "DELETE FROM kv WHERE key = ?1", [ALBUM_FOLDERS_KEY]);
+    h.take_positions();
+    h.run().await;
+    assert!(h.take_positions()[0].is_some());
 }
