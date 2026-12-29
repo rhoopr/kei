@@ -513,6 +513,27 @@ impl State {
         .await
     }
 
+    /// Mark every photo in iCloud that has no wanted copy for planning, so
+    /// one that was left out in silence is reported (#1491). Merged
+    /// duplicates and burst frames stay as they are: most have no copy on
+    /// purpose, and planning them reads the library view.
+    pub(crate) async fn mark_without_copies_dirty(&self) -> anyhow::Result<u64> {
+        self.with(|conn| {
+            let marked = conn.execute(
+                &format!(
+                    "UPDATE assets AS a SET dirty = 1
+                     WHERE a.dirty = 0 AND a.sparse = 0 AND a.deleted = 0 AND a.purged = 0
+                       AND NOT {FOLDABLE}
+                       AND NOT EXISTS (SELECT 1 FROM files f WHERE f.zone = a.zone
+                                       AND f.asset = a.name AND f.wanted = 1)"
+                ),
+                [],
+            )?;
+            Ok(u64::try_from(marked)?)
+        })
+        .await
+    }
+
     /// Mark every [`FOLDABLE`] photo for planning, so copies planned before
     /// kei checked the library view are planned again.
     pub(crate) async fn mark_foldable_dirty(&self) -> anyhow::Result<u64> {

@@ -97,6 +97,7 @@ The three Rust targets also have offline tests, which run without `--ignored` in
 - **Listing:** a first full listing, a new photo that needs only its own work, resuming an interrupted listing, and a rejected sync position.
 - **Downloads:** an expired URL, replacement only of untouched files, and a download folder that is missing or emptied while saved copies are recorded there.
 - **Placement:** stable album paths, departed copies that stay, photos waiting for their master, Shared Library stand-ins, smart folders and date ranges.
+- **Missing details:** `dangling` covers records iCloud never sends or deletes for good. `faults` takes each field of each kind of record away in turn, before and after the first sync. Other photos must still be saved, and the affected one saved or reported. When kei starts to read a new field or record type, add it to the library there.
 - **Files already there:** adoption, found and read-only copies kept until the user hands them over (#1048), a file two photos could own (#1321), and confirmed damage.
 - **Upgrades** from a previous release's state.
 

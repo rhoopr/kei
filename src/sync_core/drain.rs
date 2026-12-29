@@ -16,7 +16,7 @@ use futures_util::stream::FuturesUnordered;
 use reqwest::Client;
 use tokio_util::sync::CancellationToken;
 
-use crate::download::core_io::{self, ExpectedFile, Fetch, FetchError, Recorded};
+use crate::download::core_io::{self, Expected, ExpectedFile, Fetch, FetchError, Recorded};
 use crate::icloud::photos::PhotoLibrary;
 use crate::icloud::photos::feed::{LOOKUP_BATCH, current_asset};
 use crate::personality::{Mode, narration};
@@ -594,10 +594,12 @@ async fn prepare(ctx: &Ctx<'_>, rows: Vec<FileRow>) -> anyhow::Result<Prepared> 
             continue;
         };
         let photo = current_asset(master_record.clone(), asset_record);
-        current.insert(
-            asset.clone(),
-            core_io::expected_files(&photo, &config.paths),
-        );
+        let files = match core_io::expected_files(&photo, &config.paths) {
+            Expected::Files(files) => files,
+            // Every owed copy waits below: iCloud offers no version of it.
+            Expected::LeftOut | Expected::NoVersion => Vec::new(),
+        };
+        current.insert(asset.clone(), files);
     }
 
     for row in rows {

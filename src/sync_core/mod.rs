@@ -52,6 +52,10 @@ const LIBRARY_VIEW_RULES: &str = "3";
 /// Kv key set once photos deleted in iCloud were marked for planning, so
 /// they keep the copies the previous release carried over (#1166).
 const DELETED_COPIES_KEY: &str = "deleted_copies_rule";
+/// Kv key set once photos without a copy were marked for planning, because
+/// earlier builds took a photo without a version to download for one the
+/// settings leave out (#1491).
+const NO_VERSION_KEY: &str = "no_version_rule";
 /// Kv key holding the download folder the saved copies were checked against.
 const DIRECTORY_KEY: &str = "download_directory";
 /// Kv key holding the filesystem id (`st_dev`) the download folder was on
@@ -452,6 +456,10 @@ async fn cycle(
             state.mark_gone_dirty().await?;
         }
         state.set_kv(DELETED_COPIES_KEY, "1").await?;
+    }
+    if state.get_kv(NO_VERSION_KEY).await?.is_none() {
+        state.mark_without_copies_dirty().await?;
+        state.set_kv(NO_VERSION_KEY, "1").await?;
     }
 
     // Observe every zone before planning any: a photo in one zone can be
