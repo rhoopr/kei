@@ -399,7 +399,7 @@ Smart folder indexes return photos matching specific criteria:
 
 Each of the above has an `AndMaster` variant (e.g., `CPLAssetAndMasterInSmartAlbumByAssetDate:Timelapse`, `CPLBurstStackAssetAndMasterByAssetDate`, `CPLAssetAndMasterHiddenByAssetDate`) that returns paired CPLAsset + CPLMaster records instead of CPLAsset alone.
 
-Photo counts for any index are available via `HyperionIndexCountLookup` on the `/internal/records/query/batch` endpoint. The `indexCountID` matches the index name (e.g., `CPLAssetDeletedByExpungedDate`, `CPLAssetHiddenByAssetDate`).
+Photo counts for any index are available via `HyperionIndexCountLookup` on the `/internal/records/query/batch` endpoint. The `indexCountID` matches the index name (e.g., `CPLAssetDeletedByExpungedDate`, `CPLAssetHiddenByAssetDate`). On some accounts the count is higher than the number of photos the index lists; see [merged duplicates and burst frames](sync-core.md#merged-duplicates-and-burst-frames).
 
 ### Zone ID Structure
 

@@ -170,6 +170,12 @@ Favorites, Hidden, Recently Deleted, Videos and Live are derived from stored fie
 
 `changes/zone` returns records the Photos app does not show: copies left behind by Duplicates → Merge, which carry `remappedRef`, and burst frames nobody picked. iCloud's library index (`CPLAssetAndMasterByAssetDateWithoutHiddenOrDeleted`) leaves them out. When a marked photo carries `remappedRef` or `burstId`, the cycle reads that index for the zone before planning and checks the read against the index's own count.
 
+**When the index counts more than it lists.** Some iCloud indexes count more photos than they list, on every read. icloudpd users reported this for an album ([icloudpd #1523](https://github.com/icloud-photos-downloader/icloud_photos_downloader/issues/1523)) and for Recently Deleted. In Recently Deleted the position after the last photo was empty, and later positions returned the first page again ([icloudpd #1572](https://github.com/icloud-photos-downloader/icloud_photos_downloader/pull/1572)). Nobody has reported it for the library index yet. A list that ends before its count is taken as read in full only when all of these hold:
+
+- every position before the end listed a photo of its own, and there is at least one;
+- the pages requested past the end, and the last counted position, are empty or start again from the first photo; and
+- a second read lists exactly the same photos. A photo deleted during a read can hide another one from it, and the second read shows that.
+
 **What is left out.** A merged or burst photo the index lists is planned as usual. One it leaves out gets no copies only when another saved record holds its photo:
 
 - the record its `remappedRef` names, in a selected library planned this cycle; or
@@ -187,7 +193,7 @@ A burst frame with no `burstFlags`, or with the bit of a frame the user kept (8)
 - When a photo starts being saved, for example once its master arrives, the saved merged copies and unpicked burst frames it may stand for are planned again and left out.
 - Changing which libraries are selected plans every merged and burst record again, since a record in an unselected library no longer stands for anything.
 
-**When the index cannot be read in full.** If indexing is still running, the indexing check fails, the count does not match or the read fails, a merged copy or an unpicked burst frame waits, still marked, for a cycle that reads the index in full, and the zone counts as waiting on the index (`indexing`). Other burst frames are saved. A saved copy stays on disk, so saving on missing information could not be undone ([#1372](https://github.com/rhoopr/kei/issues/1372)), and waiting never leaves a photo out. After a failed or short read, the view is read again a day later, or sooner once more such records wait. An expired session holds the zone's merged and burst records until the cycle repeats.
+**When the index cannot be read in full.** If indexing is still running, the indexing check fails, the list ends before its count without the proof above, or the read fails, a merged copy or an unpicked burst frame waits, still marked, for a cycle that reads the index in full, and the zone counts as waiting on the index (`indexing`). Other burst frames are saved. A saved copy stays on disk, so saving on missing information could not be undone ([#1372](https://github.com/rhoopr/kei/issues/1372)), and waiting never leaves a photo out. After a failed or short read, the view is read again a day later, or sooner once more such records wait. An expired session holds the zone's merged and burst records until the cycle repeats.
 
 Ordinary photos never depend on the index, and a quiet cycle does not read it. Copies saved before this check stay on disk and stop being wanted. A cycle after the rule changes plans every merged and burst photo once more.
 

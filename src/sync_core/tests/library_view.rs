@@ -48,6 +48,13 @@ fn set_library_view(h: &Harness, members: &[&str]) {
     );
 }
 
+/// The view lists `A1` and `A3`, and its next page is empty although photos
+/// kei has no record of follow it.
+fn set_library_view_with_a_gap(h: &Harness) {
+    set_library_view(h, &["A1", "A3", "X1", "X2", "X3"]);
+    h.world.0.lock().unwrap().library_gap = Some(2);
+}
+
 fn library_view_reads(h: &Harness) -> usize {
     h.world.0.lock().unwrap().library_count_reads
 }
@@ -102,11 +109,10 @@ async fn merged_duplicates_and_unpicked_burst_frames_follow_the_photos_library_v
 #[tokio::test]
 #[tracing_test::traced_test]
 async fn merged_duplicates_and_unpicked_burst_frames_wait_while_the_library_view_is_unconfirmed() {
-    // A short read: iCloud counts more photos than its index listed.
+    // A short read: a page of the index comes back empty, with photos after it.
     let h = Harness::new().await;
     merged_and_burst_library(&h).await;
-    set_library_view(&h, &["A1", "A3"]);
-    h.world.0.lock().unwrap().library_count = Some(5);
+    set_library_view_with_a_gap(&h);
     let report = h.run().await;
     assert!(!report.complete(), "{report:?}");
     assert!(report.zones[0].indexing);
@@ -124,7 +130,7 @@ async fn merged_duplicates_and_unpicked_burst_frames_wait_while_the_library_view
 
     // The view could be read now, but a read failed less than a day ago and
     // no more records wait: the view is not read again.
-    h.world.0.lock().unwrap().library_count = None;
+    h.world.0.lock().unwrap().library_gap = None;
     let backing_off = h.run().await;
     assert_eq!(backing_off.zones[0].plan.deferred, 2);
     assert_eq!(library_view_reads(&h), 1);
@@ -670,12 +676,60 @@ async fn without_the_library_view_only_records_that_may_be_left_out_wait() {
 }
 
 #[tokio::test]
+async fn a_library_index_that_counts_more_than_it_lists_still_decides() {
+    let h = Harness::new().await;
+    merged_and_burst_library(&h).await;
+    // The only frame left of its burst: the index leaves it out, and no other
+    // record holds the photo.
+    let record = h.master("M5", "LAST.JPG", &jpeg("LAST.JPG")).await;
+    h.push(record);
+    h.push(burst_frame("A5", "M5", "B2", BURST_UNPICKED));
+    // While the view cannot be read in full, all three wait.
+    set_library_view_with_a_gap(&h);
+    let waiting = h.run().await;
+    assert_eq!(waiting.zones[0].plan.deferred, 3);
+    assert!(!waiting.complete(), "{waiting:?}");
+
+    // The index lists every photo it holds and counts five more.
+    set_library_view(&h, &["A1", "A3"]);
+    {
+        let mut world = h.world.0.lock().unwrap();
+        world.library_gap = None;
+        world.library_count = Some(7);
+    }
+    let state = h.state().await;
+    state
+        .set_kv("library_view_failed:PrimarySync", "0:3")
+        .await
+        .unwrap();
+    state.close().await.unwrap();
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert!(!report.zones[0].indexing);
+    assert_eq!(report.zones[0].plan.folded, 2);
+    assert_eq!(report.zones[0].plan.deferred, 0);
+    let saved = ["2023/KEEP.JPG", "2023/LAST.JPG", "2023/PICK.JPG"];
+    assert_eq!(sorted_files(&h.photos()), saved);
+    let state = h.state().await;
+    let failed = state.get_kv("library_view_failed:PrimarySync").await;
+    assert_eq!(failed.unwrap(), None);
+    state.close().await.unwrap();
+
+    // Nothing waits any more, so the view is not read again.
+    let reads = library_view_reads(&h);
+    let quiet = h.run().await;
+    assert!(quiet.complete(), "{quiet:?}");
+    assert_eq!(quiet.zones[0].drain.downloaded, 0);
+    assert_eq!(library_view_reads(&h), reads);
+    assert_eq!(sorted_files(&h.photos()), saved);
+}
+
+#[tokio::test]
 #[tracing_test::traced_test]
 async fn a_failed_library_view_is_read_again_once_more_records_wait() {
     let h = Harness::new().await;
     merged_and_burst_library(&h).await;
-    set_library_view(&h, &["A1", "A3"]);
-    h.world.0.lock().unwrap().library_count = Some(5);
+    set_library_view_with_a_gap(&h);
     let failed = h.run().await;
     assert_eq!(failed.zones[0].plan.deferred, 2);
     assert_eq!(library_view_reads(&h), 1);
@@ -690,7 +744,7 @@ async fn a_failed_library_view_is_read_again_once_more_records_wait() {
     let record = h.master("M5", "FRAME2.JPG", &jpeg("FRAME2.JPG")).await;
     h.push(record);
     h.push(burst_frame("A5", "M5", "B1", BURST_UNPICKED));
-    h.world.0.lock().unwrap().library_count = None;
+    h.world.0.lock().unwrap().library_gap = None;
     let settled = h.run().await;
     assert!(settled.complete(), "{settled:?}");
     assert_eq!(library_view_reads(&h), 2);
