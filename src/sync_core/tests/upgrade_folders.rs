@@ -337,6 +337,15 @@ async fn albums_in_folders_that_differ_only_by_case_are_not_reported_as_shared()
     );
     assert_eq!(shared(Some(&photos)).await, [(vec!["Trip".to_owned()], 2)]);
     assert_eq!(h.run().await.shared_album_folders, 1);
+
+    // The second one's copies are recorded in the first one's folder: they
+    // are mixed, whatever the disk would keep apart.
+    edit_state(
+        &h,
+        "UPDATE files SET path = 'Trip' || substr(path, 5) WHERE album = 'AL2'",
+        [],
+    );
+    assert_eq!(shared(Some(&photos)).await, [(vec!["Trip".to_owned()], 3)]);
 }
 
 /// The other side of #1469: storage that ignores case has one folder for

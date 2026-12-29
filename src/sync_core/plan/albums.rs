@@ -462,17 +462,16 @@ pub(crate) async fn shared_album_folders(
 /// Whether the folders of `albums`, equal but for case, are separate folders
 /// on disk (#1469). Storage that ignores case opens a folder under any
 /// spelling but lists only the one it was created with, so a spelling that
-/// opens without being listed is another album's folder. Without a folder to
+/// opens without being listed is another album's folder. Copies of two of
+/// them recorded in one folder are mixed on any storage. Without a folder to
 /// look in, kei cannot tell and does not claim that copies are mixed.
 async fn kept_apart(
     state: &State,
     directory: Option<&Path>,
     albums: &[(String, Vec<String>)],
 ) -> anyhow::Result<bool> {
-    let Some(directory) = directory else {
-        return Ok(true);
-    };
     let mut listings = Listings::new();
+    let mut writers: HashMap<Vec<String>, Vec<String>> = HashMap::new();
     for (name, folder) in albums {
         let written: HashSet<Vec<String>> = state
             .album_copy_paths(name)
@@ -482,7 +481,17 @@ async fn kept_apart(
             .filter(|(ordinal, _)| *ordinal == 0)
             .map(|(_, written)| written)
             .collect();
+        let spelling = disk_folder(folder);
         for written in written {
+            let writer = writers
+                .entry(written.clone())
+                .or_insert_with(|| spelling.clone());
+            if *writer != spelling {
+                return Ok(false);
+            }
+            let Some(directory) = directory else {
+                continue;
+            };
             let opens = tokio::fs::try_exists(directory.join(written.join("/"))).await;
             if opens.unwrap_or(false)
                 && !listed_as_written(directory, &written, &mut listings)
