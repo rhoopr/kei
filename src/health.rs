@@ -204,6 +204,33 @@ impl Health {
         record.status.clone()
     }
 
+    /// The run ends with `error`. When no cycle of it ended, as when signing
+    /// in fails or the download folder looks unmounted, it counts as a cycle
+    /// with a problem, so a monitor that reads only `health.json` sees it
+    /// (#1470). Cycles record themselves, and so does a wait for a code. A
+    /// requested stop is no problem, and with another kei running this one
+    /// had nothing to do.
+    pub(crate) async fn record_failed_run(&self, error: &anyhow::Error) {
+        let Some(shared) = &self.shared else {
+            return;
+        };
+        let auth = error.downcast_ref::<crate::auth::error::AuthError>();
+        if error.is::<crate::shutdown::Stopped>()
+            || auth.is_some_and(|auth| auth.is_lock_contention())
+        {
+            return;
+        }
+        let mut record = shared.record.lock().await;
+        let code_wait = auth.is_some_and(|auth| auth.is_two_factor_required())
+            && record.status.waits_for_code();
+        if record.cycled || code_wait {
+            return;
+        }
+        record.status.record_failure(&format!("{error:#}"));
+        record.cycled = true;
+        record.publish(&shared.dir).await;
+    }
+
     /// kei needs a two-factor code; `instructions` say how to send one. It
     /// counts as a cycle with a problem until signing in works.
     pub(crate) async fn record_code_wait(&self, instructions: &str) {
@@ -305,6 +332,46 @@ mod tests {
             on_disk.last_sync_at, healthy.last_sync_at,
             "a wait for a code is not the end of a cycle"
         );
+    }
+
+    /// A run that fails before its first cycle counts once. One whose cycle,
+    /// or wait for a code, already counted does not count again, and neither
+    /// does one that was stopped or left the sync to another kei.
+    #[tokio::test]
+    async fn a_failed_run_counts_unless_something_else_accounts_for_it() {
+        use crate::auth::error::AuthError;
+        let failures = async |error: anyhow::Error, before: fn(&mut HealthStatus)| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut left = HealthStatus::new();
+            before(&mut left);
+            left.write(dir.path()).await;
+            let health = Health::load(dir.path()).await;
+            health.record_failed_run(&error).await;
+            on_disk(dir.path()).consecutive_failures
+        };
+        let waiting: fn(&mut HealthStatus) = |status| status.record_code_wait(HOW);
+
+        let refused = || AuthError::FailedLogin("wrong password".into()).into();
+        assert_eq!(failures(refused(), HealthStatus::record_success).await, 1);
+        assert_eq!(failures(refused(), waiting).await, 2);
+        assert_eq!(
+            failures(AuthError::TwoFactorRequired.into(), waiting).await,
+            1
+        );
+        for quiet in [
+            AuthError::LockContention("another kei".into()).into(),
+            crate::shutdown::Stopped { signal: 15 }.into(),
+        ] {
+            assert_eq!(failures(quiet, HealthStatus::record_success).await, 0);
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let health = Health::load(dir.path()).await;
+        health
+            .record(|status| status.record_failure("the cycle"))
+            .await;
+        health.record_failed_run(&refused()).await;
+        assert_eq!(on_disk(dir.path()).consecutive_failures, 1);
     }
 
     /// Once signing in works, the wait no longer counts, in this process or

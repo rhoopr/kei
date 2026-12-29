@@ -2,7 +2,10 @@
 //! manifest. State is created the way users get it, by upgrading a
 //! previous-engine file, and then given rows directly.
 
-use super::{clean_cmd, create_state_db, download_config_args, insert_asset, sanitize_username};
+use super::{
+    clean_cmd, create_state_db, download_config_args, insert_asset, sanitize_username,
+    write_sync_config,
+};
 
 const USER: &str = "core-commands@example.com";
 
@@ -1275,42 +1278,49 @@ fn sync_startup_leaves_a_missing_download_folder_with_saved_copies_alone() {
     );
 }
 
-/// A one-time sync that cannot create its download folder stops before
-/// signing in and says why in `health.json`, on a new backup too.
-#[test]
-fn sync_that_cannot_create_its_download_folder_records_it_in_health() {
-    let dir = tempfile::tempdir().unwrap();
-    let data = dir.path().join("data");
-    let blocked = dir.path().join("blocked");
-    std::fs::write(&blocked, "not a folder").unwrap();
-    let config = dir.path().join("config.toml");
-    std::fs::write(
-        &config,
-        format!(
-            "config_version = 2\n[download]\ndirectory = {}\n",
-            crate::common::toml_string(blocked.join("photos").to_str().unwrap()),
-        ),
-    )
-    .unwrap();
-
+/// Run a one-time sync that fails with exit status `code` before its first
+/// cycle, and return the `health.json` it leaves.
+fn health_after_failed_start(
+    data: &std::path::Path,
+    config: &std::path::Path,
+    code: i32,
+) -> serde_json::Value {
     let output = clean_cmd()
         .env("ICLOUD_USERNAME", USER)
-        .env("KEI_DATA_DIR", &data)
+        .env("KEI_DATA_DIR", data)
         .args(["sync", "--config", config.to_str().unwrap()])
         .output()
         .unwrap();
-
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert_eq!(output.status.code(), Some(code), "{stderr}");
     let health: serde_json::Value =
         serde_json::from_slice(&std::fs::read(data.join("health.json")).unwrap()).unwrap();
-    assert_eq!(health["consecutive_failures"], 1, "{health}");
-    assert!(
-        health["last_error"]
-            .as_str()
-            .unwrap()
-            .starts_with("Could not create the download folder"),
-        "{health}"
-    );
     assert!(health["last_success_at"].is_null(), "{health}");
+    health
+}
+
+/// A one-time sync that fails before its first cycle says why in
+/// `health.json`: first it cannot create its download folder, then it cannot
+/// sign in without a password (#1470).
+#[test]
+fn a_sync_that_fails_before_its_first_cycle_records_it_in_health() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let config = dir.path().join("config.toml");
+    let blocked = dir.path().join("blocked");
+    std::fs::write(&blocked, "not a folder").unwrap();
+    write_sync_config(&config, blocked.join("photos").to_str().unwrap());
+    let health = health_after_failed_start(&data, &config, 1);
+    assert_eq!(health["consecutive_failures"], 1, "{health}");
+    let last_error = health["last_error"].as_str().unwrap();
+    assert!(
+        last_error.starts_with("Could not create the download folder"),
+        "{last_error}"
+    );
+
+    write_sync_config(&config, dir.path().join("photos").to_str().unwrap());
+    let health = health_after_failed_start(&data, &config, 3);
+    assert_eq!(health["consecutive_failures"], 2, "{health}");
+    let last_error = health["last_error"].as_str().unwrap();
+    assert!(last_error.contains("password"), "{last_error}");
 }
