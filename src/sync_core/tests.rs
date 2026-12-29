@@ -21,6 +21,7 @@ mod changed_folder;
 mod cycle;
 mod dangling;
 mod download_folder;
+mod faults;
 /// Libraries written by icloudpd are adopted in place by `import-existing`.
 /// Paths, sizes and names come from icloudpd's own test fixtures; nothing is
 /// downloaded, so a divergence shows up as an owed copy.

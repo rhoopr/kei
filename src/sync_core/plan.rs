@@ -12,7 +12,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use crate::download::core_io::{ExpectedFile, expected_files};
+use crate::download::core_io::{Expected, ExpectedFile, expected_files};
 use crate::download::filter::PathDerivationConfig;
 use crate::download::paths;
 use crate::icloud::photos::asset::PhotoAsset;
@@ -48,6 +48,9 @@ pub(crate) const SMART_KEY_PREFIX: &str = "smart:";
 pub(crate) enum Wait {
     /// iCloud has not sent the photo's master record.
     Master,
+    /// iCloud sent the photo without a version kei can download, for example
+    /// without its original's size or checksum (#1491).
+    NoVersion,
     /// iCloud has not sent an album the photo is in, its name, or a folder
     /// above it, and may still send it.
     AlbumExpected,
@@ -65,7 +68,8 @@ pub(crate) enum Wait {
 /// Photos still in iCloud that wait, by [`Wait`] reason.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Waits {
-    pub(crate) master: u64,
+    /// Photos without a master record, or without a version to download.
+    pub(crate) original: u64,
     pub(crate) album_expected: u64,
     pub(crate) album_missing: u64,
     /// The remaining reasons, each logged where it is found.
@@ -75,7 +79,7 @@ pub(crate) struct Waits {
 impl Waits {
     fn count(&mut self, reason: Wait) {
         *match reason {
-            Wait::Master => &mut self.master,
+            Wait::Master | Wait::NoVersion => &mut self.original,
             Wait::AlbumExpected => &mut self.album_expected,
             Wait::AlbumMissing => &mut self.album_missing,
             Wait::Details | Wait::CarriedOver | Wait::Path => &mut self.other,
@@ -83,7 +87,7 @@ impl Waits {
     }
 
     fn add(&mut self, other: Self) {
-        self.master += other.master;
+        self.original += other.original;
         self.album_expected += other.album_expected;
         self.album_missing += other.album_missing;
         self.other += other.other;
@@ -96,18 +100,18 @@ impl Waits {
 
     /// Photos that wait for anything else.
     pub(crate) fn not_for_album(&self) -> u64 {
-        self.master + self.other
+        self.original + self.other
     }
 
     /// Say why photos wait for something that may never come. A photo's
-    /// master record may still come unless its own zone was read to the end
+    /// original may still come unless its own zone was read to the end
     /// (`finished`); its album can be in another zone, so planning has
     /// already told those apart.
     pub(crate) fn warn(&self, zone: &str, finished: bool) {
-        if finished && self.master > 0 {
+        if finished && self.original > 0 {
             tracing::warn!(
                 zone,
-                photos = self.master,
+                photos = self.original,
                 "Some photos are not backed up yet, because iCloud has not sent the details of \
                  their original file. kei tries again next sync."
             );
@@ -602,7 +606,14 @@ async fn plan_asset(
     let mut claimed = HashSet::new();
     let mut wanted = Vec::new();
     for placement in live {
-        let files = expected_files(&photo, &placement.config);
+        let files = match expected_files(&photo, &placement.config) {
+            Expected::Files(files) => files,
+            Expected::LeftOut => Vec::new(),
+            // Leaving the photo out would report a complete backup without
+            // it. A photo no longer in the library has nothing to wait for.
+            Expected::NoVersion if gone => Vec::new(),
+            Expected::NoVersion => return Ok(Plan::Wait(Wait::NoVersion)),
+        };
         let other_days = other_days(config, &photo, &placement.config, upgrading.is_some())?;
         if !files.is_empty()
             && let Some((album_zone, album)) = &placement.album
@@ -685,7 +696,10 @@ async fn plan_asset(
     }
     for placement in kept_placements {
         let other_days = other_days(config, &photo, &placement.config, upgrading.is_some())?;
-        for file in expected_files(&photo, &placement.config) {
+        let Expected::Files(files) = expected_files(&photo, &placement.config) else {
+            continue;
+        };
+        for file in files {
             // A row this placement already has stays as it is: not wanted.
             if let Some(existing) = matching_row(&existing, &claimed, &placement.key, &file) {
                 claimed.insert(existing.id);
@@ -816,13 +830,15 @@ fn placements(
                 album: None,
                 config: unfiled_config(config, zone),
             });
-        } else if may_be_selected
-            && !expected_files(photo, &unfiled_config(config, zone)).is_empty()
-        {
+        } else if may_be_selected {
             // The settings may select the missing album. Leaving the photo
             // out would report a complete backup without it. A photo that
             // [filters] leaves out has no copy in any album.
-            return Err(Wait::AlbumMissing);
+            match expected_files(photo, &unfiled_config(config, zone)) {
+                Expected::Files(_) => return Err(Wait::AlbumMissing),
+                Expected::NoVersion => return Err(Wait::NoVersion),
+                Expected::LeftOut => {}
+            }
         }
     }
     Ok(Placements {

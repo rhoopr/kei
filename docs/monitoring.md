@@ -228,7 +228,7 @@ The backup is `complete` when the cycle ran to the end and nothing below is left
 | `owed` | Copies still to be downloaded. |
 | `failed` | Copies whose last download failed. |
 | `needs_you` | Copies kept as they are while iCloud has a newer version, or an edit that would take their plain filename with `edited_as_primary`. |
-| `waiting` | Photos kei cannot place yet, such as one whose original iCloud has not sent, or one whose path is blocked in the download folder. |
+| `waiting` | Photos kei cannot place yet, such as one whose original iCloud has not sent or not fully described, or one whose path is blocked in the download folder. |
 | `waiting_for_album` | Photos in an album that iCloud has not sent, or has sent without its name or a folder that holds it. They wait while kei is still reading the library. After that they wait only with `unfiled = false`, when the album may be a selected one and they have no other place. Setting `[filters].unfiled = true` saves those. |
 | `skipped_records` | Items iCloud sent that kei could not read, and has not received in a readable form since. |
 | `listing_unfinished` | Libraries whose listing has not finished. |

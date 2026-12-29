@@ -34,15 +34,25 @@ pub(crate) struct ExpectedFile {
     pub(crate) url: String,
 }
 
-/// The files `config` places for `asset`, or nothing if its filters exclude it.
-pub(crate) fn expected_files(
-    asset: &PhotoAsset,
-    config: &PathDerivationConfig,
-) -> Vec<ExpectedFile> {
+/// The files the path rules place for an asset, or why there are none. An
+/// asset without files names its reason, so planning cannot take one iCloud
+/// described badly for one the user left out (#1491).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Expected {
+    /// At least one file.
+    Files(Vec<ExpectedFile>),
+    /// The settings leave the asset out by media type or date.
+    LeftOut,
+    /// iCloud sent no version of the asset that kei can download.
+    NoVersion,
+}
+
+/// The files `config` places for `asset`.
+pub(crate) fn expected_files(asset: &PhotoAsset, config: &PathDerivationConfig) -> Expected {
     if is_asset_filtered(asset, config).is_some() {
-        return Vec::new();
+        return Expected::LeftOut;
     }
-    derive_expected_paths(asset, config)
+    let files: Vec<ExpectedFile> = derive_expected_paths(asset, config)
         .into_iter()
         .map(|derived| ExpectedFile {
             rendition: derived.version_size.as_str(),
@@ -52,7 +62,12 @@ pub(crate) fn expected_files(
             checksum: derived.checksum.into(),
             url: derived.url.into(),
         })
-        .collect()
+        .collect();
+    if files.is_empty() {
+        Expected::NoVersion
+    } else {
+        Expected::Files(files)
+    }
 }
 
 /// The bytes kei last recorded for a file it may replace.
