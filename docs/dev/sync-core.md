@@ -173,7 +173,7 @@ Favorites, Hidden, Recently Deleted, Videos and Live are derived from stored fie
 **When the index counts more than it lists.** Some iCloud indexes count more photos than they list, on every read ([what iCloud returns then](synctoken-reference.md#index-counts)). Nobody has reported it for the library index yet. A list that ends before its count is taken as read in full only when all of these hold:
 
 - every position before the end listed a photo of its own, and there is at least one;
-- the pages requested past the end, and the last counted position, are empty or start again from the first photo; and
+- the pages requested past the end, the position right after it, and the last counted position are empty or start again from the first photo; and
 - a second read lists exactly the same photos. A photo deleted during a read can hide another one from it, and the second read shows that.
 
 **What is left out.** A merged or burst photo the index lists is planned as usual. One it leaves out gets no copies only when another saved record holds its photo:

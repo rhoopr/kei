@@ -276,8 +276,9 @@ impl PhotoLibrary {
     /// A page that is empty or starts with the index's first photo again is
     /// past the end of the list: iCloud answers either way there. The list
     /// then ends early, but only when every rank before that page listed a
-    /// photo of its own, and neither the pages already requested nor the last
-    /// counted rank list a photo after it. Anything else fails the read.
+    /// photo of its own, and neither the pages already requested, the rank
+    /// after it nor the last counted rank list a photo. Anything else fails
+    /// the read.
     async fn counted_index_members(
         &self,
         list_type: &str,
@@ -323,6 +324,11 @@ impl PhotoLibrary {
                 if end_of_list == counted {
                     // Nothing may follow the end, up to the last counted rank.
                     continued.push_back((counted - 1, counted));
+                }
+                // An index that counts too many has nothing at its last rank
+                // anyway, so the rank after the end must list nothing too.
+                if start < end_of_list && start + 1 < counted {
+                    continued.push_back((start + 1, start + 2));
                 }
                 end_of_list = end_of_list.min(start);
             } else {
@@ -1126,7 +1132,8 @@ mod tests {
         }
 
         // Photos follow the empty page: on a page that was already
-        // requested, or only at the last counted rank.
+        // requested, or, with the rank after it empty too, only at the last
+        // counted rank.
         let gap = error(1_000, |state| {
             state.count = Some(1_100);
             state.short.insert(400, 0);
@@ -1134,11 +1141,21 @@ mod tests {
         assert!(gap.await.contains("photo list stopped after 400"));
         let short_page = error(600, |state| {
             state.count = Some(501);
-            state.short.insert(400, 0);
+            state.short.extend([(400, 0), (401, 0)]);
         });
         assert!(
             short_page.await.contains("stopped after 400"),
             "a page that ends early is not the end"
+        );
+        // The index also counts photos it does not list, so its last counted
+        // rank is empty and only the rank after the empty page shows the gap.
+        let short_and_overcounted = error(600, |state| {
+            state.count = Some(610);
+            state.short.insert(400, 0);
+        });
+        assert!(
+            short_and_overcounted.await.contains("stopped after 400"),
+            "a gap is not the end, even when the index counts too many"
         );
         let repeated = error(1_000, |state| {
             state.repeats.insert(400);
