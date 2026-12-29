@@ -73,34 +73,34 @@ async fn a_photo_only_in_excluded_albums_is_saved_as_unfiled() {
 
 #[tokio::test]
 #[tracing_test::traced_test]
-async fn a_photo_in_an_album_without_a_name_waits_instead_of_vanishing() {
+async fn a_photo_in_an_album_without_a_name_is_saved_without_the_album() {
     let h = Harness::new().await;
     *h.tweak.lock().unwrap() = Some(|config| {
         config.albums = AlbumSelector::All {
             excluded: Default::default(),
         };
     });
-    h.push(json!({
-        "recordName": "AL", "recordType": "CPLAlbum",
-        "fields": {"albumType": {"value": 0}}
-    }));
+    h.push(nameless_album("AL"));
     let m1 = h.master("M1", "IMG_0001.JPG", &jpeg("one")).await;
     h.push(m1);
     h.push(asset("A1", "M1"));
     h.push(member("A1", "AL"));
 
     let report = h.run().await;
-    assert_eq!(report.zones[0].plan.waiting, 1, "{report:?}");
-    assert!(sorted_files(&h.photos()).is_empty());
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(sorted_files(&h.photos()), ["2023/IMG_0001.JPG"]);
     assert!(logs_contain(
-        "Some albums arrived without a name; their photos wait until iCloud reports it"
+        "Some photos are in an album iCloud did not send in full"
     ));
 
-    // The name arrives: the photo is saved in its album.
+    // The name arrives: the photo is saved in its album too.
     h.push(album("AL", "Trip"));
     let report = h.run().await;
     assert!(report.complete(), "{report:?}");
-    assert_eq!(sorted_files(&h.photos()), ["Trip/IMG_0001.JPG"]);
+    assert_eq!(
+        sorted_files(&h.photos()),
+        ["2023/IMG_0001.JPG", "Trip/IMG_0001.JPG"]
+    );
 }
 
 #[tokio::test]
@@ -114,7 +114,7 @@ async fn contract_sync_never_deletes_album_paths_are_stable_and_departed_copies_
     h.push(m4);
     h.push(asset("A4", "M4"));
     h.push(member("A4", "AL"));
-    h.push(json!({"recordName": "A2-IN-AL", "deleted": true}));
+    h.push(purged("A2-IN-AL"));
     let report = h.run().await;
     assert!(report.complete(), "{report:?}");
     assert_eq!(
@@ -141,7 +141,7 @@ async fn an_album_copy_wanted_again_after_its_file_was_removed_is_downloaded_aga
     let h = Harness::new().await;
     library_with_album(&h).await;
     h.run().await;
-    h.push(json!({"recordName": "A2-IN-AL", "deleted": true}));
+    h.push(purged("A2-IN-AL"));
     let left = h.run().await;
     assert!(left.complete(), "{left:?}");
     std::fs::remove_file(h.photos().join("Trip/IMG_0002.JPG")).unwrap();
@@ -226,7 +226,7 @@ async fn a_copy_wanted_again_at_a_path_that_cannot_be_checked_stays_saved() {
     let h = Harness::new().await;
     library_with_album(&h).await;
     h.run().await;
-    h.push(json!({"recordName": "A2-IN-AL", "deleted": true}));
+    h.push(purged("A2-IN-AL"));
     h.run().await;
     // The album folder is replaced by a file, so checking the copy's path
     // fails with "not a directory" rather than "not found".
@@ -351,7 +351,7 @@ async fn shared_library_photos_follow_their_personal_library_albums() {
 
     // The stand-in leaves the album: its shared photo becomes unfiled and
     // the album copy stays.
-    h.push(json!({"recordName": "P1-IN-AL", "deleted": true}));
+    h.push(purged("P1-IN-AL"));
     let report = h.run().await;
     assert!(report.complete(), "{report:?}");
     assert_eq!(
@@ -402,7 +402,7 @@ async fn a_shared_photo_with_two_stand_ins_in_one_album_gets_one_album_copy() {
     );
 
     // One stand-in leaving keeps the photo in the album through the other.
-    h.push(json!({"recordName": "P1-IN-AL", "deleted": true}));
+    h.push(purged("P1-IN-AL"));
     let report = h.run().await;
     assert!(report.complete(), "{report:?}");
     assert_eq!(sorted_files(&h.photos()), ["Trip/IMG_S1.JPG"]);
@@ -709,16 +709,67 @@ async fn a_named_album_that_matches_nothing_stops_the_sync_before_downloading() 
     assert!(sorted_files(&h.photos()).contains(&"Trip/IMG_0002.JPG".to_owned()));
 }
 
+/// A named album deleted in iCloud, softly or for good, does not stop the
+/// other albums from syncing. A name kei never knew still does.
+#[tokio::test]
+#[tracing_test::traced_test]
+async fn a_deleted_named_album_does_not_stop_the_sync() {
+    for deletion in [purged("AL"), deleted(album("AL", "Trip"))] {
+        let h = Harness::new().await;
+        *h.tweak.lock().unwrap() = Some(|config| {
+            config.unfiled = false;
+            config.albums = AlbumSelector::Named {
+                included: ["Home".to_owned(), "Trip".to_owned()].into(),
+                excluded: Default::default(),
+            };
+        });
+        for record in photo_in_album(&h).await {
+            h.push(record);
+        }
+        h.push(album("AL", "Trip"));
+        h.push(album("AH", "Home"));
+        assert!(h.run().await.complete());
+
+        h.push(deletion);
+        let m2 = h.master("M2", "IMG_0002.JPG", &jpeg("two")).await;
+        h.push(m2);
+        h.push(asset("A2", "M2"));
+        h.push(member("A2", "AH"));
+        let report = h.run().await;
+        assert!(report.complete(), "{report:?}");
+        assert_eq!(
+            sorted_files(&h.photos()),
+            ["Home/IMG_0002.JPG", "Trip/IMG_0001.JPG"]
+        );
+        assert!(logs_contain(r#"Album "Trip" was deleted in iCloud"#));
+
+        *h.tweak.lock().unwrap() = Some(|config| {
+            config.albums = AlbumSelector::Named {
+                included: ["Tirp".to_owned(), "Trip".to_owned()].into(),
+                excluded: Default::default(),
+            };
+        });
+        let error = run_cycle(
+            &h.state().await,
+            &h.libraries(),
+            &h.config(),
+            &reqwest::Client::new(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains(r#"Album "Tirp" not found"#), "{message}");
+    }
+}
+
 /// While an album's name is unknown the check waits: the missing name may
 /// be that album's.
 #[tokio::test]
 async fn a_named_album_is_not_reported_missing_while_an_album_name_is_unknown() {
     let h = Harness::new().await;
     library_with_album(&h).await;
-    h.push(json!({
-        "recordName": "NAMELESS", "recordType": "CPLAlbum",
-        "fields": {"albumType": {"value": 0}}
-    }));
+    h.push(nameless_album("NAMELESS"));
     *h.tweak.lock().unwrap() = Some(|config| {
         config.albums = AlbumSelector::Named {
             included: ["Elsewhere".to_owned()].into(),
@@ -778,7 +829,7 @@ async fn a_copy_of_a_photo_moved_to_the_shared_library_and_deleted_is_recorded_a
     assert!(deleted_names(&h).await.is_empty());
 
     // The Shared Library is not selected: only the stand-in says so.
-    h.push(json!({"recordName": "A1", "deleted": true}));
+    h.push(purged("A1"));
     h.run().await;
     assert_eq!(deleted_names(&h).await, ["A1"]);
 
@@ -787,10 +838,10 @@ async fn a_copy_of_a_photo_moved_to_the_shared_library_and_deleted_is_recorded_a
     let record = h.master("MS2", "IMG_S2.JPG", &jpeg("shared")).await;
     h.push_to(SHARED, record);
     h.push_to(SHARED, asset("S2", "MS2"));
-    h.push(json!({"recordName": "A2", "deleted": true}));
+    h.push(purged("A2"));
     h.run().await;
     assert_eq!(deleted_names(&h).await, ["A1"]);
-    h.push_to(SHARED, json!({"recordName": "S2", "deleted": true}));
+    h.push_to(SHARED, purged("S2"));
     h.run().await;
     assert_eq!(deleted_names(&h).await, ["A1", "A2", "S2"]);
 }

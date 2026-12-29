@@ -72,9 +72,11 @@ When a queried smart folder is selected, new photos in that zone are not placed 
 
 Once a zone has finished a full listing, compute the wanted copies of each marked asset from `assets`, `memberships`, the selection and the date range, and upsert `files`. Rows are written in one transaction per batch of 256 photos, tracking the paths chosen earlier in the batch.
 
-- An asset whose master or album is not known yet stays marked.
+- An asset whose master is not known yet stays marked. Every wait has a named reason (`Wait` in `src/sync_core/plan.rs`), which the backup reports and, once the zone was read to the end, a warning explains.
+- iCloud may never send an album a membership names, the album's name, or a folder above it, for example after one was deleted for good ([#1485](https://github.com/rhoopr/kei/issues/1485)). While the album's zone is still being read or indexed, the photo waits. After that it is planned without the album, usually as unfiled. If the missing part arrives later, the photo gets its album copy and the earlier copy stays on disk. With `unfiled = false`, a photo with no other place keeps waiting while the album may be a selected one, so the backup does not read as complete without it.
+- iCloud sends no type with a record deleted for good, so a purged name is looked up among photos, masters and albums. A purged album is treated like any deleted album.
 - A photo iCloud sent without a capture date is planned in an `unknown-date` folder in place of its date folders, kept by any date range, saved with its download time, and given no capture date by the metadata pass. Each cycle logs how many were planned.
-- A named album in `[filters].albums` that matches no album once every selected library has been listed stops the cycle before planning, naming it, so a typo cannot quietly leave an album out. While some album's name is still unknown the check waits.
+- A named album in `[filters].albums` that matches no album once every selected library has been listed stops the cycle before planning, naming it, so a typo cannot quietly leave an album out. While some album's name is still unknown the check waits. A name that matches only an album deleted in iCloud, softly or for good, is warned about each cycle and the rest is synced. `kei reset state` forgets deleted albums, so the name of one iCloud no longer lists stops the cycle again.
 - A config change marks every asset. It never forgets the sync position. Widening the capture-date range plans the newly included photos from the catalog without a new listing.
 - With `edited_as_primary`, the plain filename is a slot rather than a rendition. When a photo is edited, the copy there is replaced with the edit (only while untouched) and the original gets an `_original` copy. A revert puts the original back at the plain filename. See [edited filenames](../edited-primary.md).
 
@@ -254,6 +256,7 @@ The rules around that:
 - A path a carried-over copy still holds is never given to another photo, even when a file of the right size is there.
 - If iCloud now serves a different version, the copy is replaced only while it still matches its recorded hash.
 - Files nothing takes over stay on disk.
+- A copy saved in the folder of an album iCloud no longer sends is not taken over, because the photo is planned without that album ([#1485](https://github.com/rhoopr/kei/issues/1485)). The photo is downloaded once more when it has no copy at its other place, and the clean-up lists the album copy as a leftover. With `unfiled = false`, a photo with no other place waits, and its copy stays carried over.
 
 **Photos deleted in iCloud** are placed nowhere, so their carried-over copies are matched against the places they would have if they were not deleted. The ones found become rows that are not wanted: nothing is downloaded for them, and they stay in the catalog and the manifest ([#1166](https://github.com/rhoopr/kei/issues/1166)). When one of those places needs an album name iCloud has not sent yet, the photo's other copies still stop being wanted at once, and the photo is planned again next cycle while carried-over copies remain. A v0.30.0-beta.4 state whose upgrade had not finished plans its deleted photos once more, so their carried-over copies are kept the same way.
 

@@ -836,7 +836,7 @@ async fn upgrade_a_photo_waiting_for_its_master(h: &Harness) {
 async fn an_upgrade_leaves_over_the_copy_of_a_photo_purged_while_it_waited() {
     let h = Harness::new().await;
     upgrade_a_photo_waiting_for_its_master(&h).await;
-    h.push(json!({"recordName": "A1", "deleted": true}));
+    h.push(purged("A1"));
     h.run().await;
 
     let state = h.state().await;

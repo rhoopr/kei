@@ -88,7 +88,7 @@ pub(crate) enum Observation {
         asset: String,
         present: bool,
     },
-    /// A purged record whose type iCloud no longer reports.
+    /// A purged photo, master or album. iCloud no longer reports which.
     Purged { name: String },
 }
 
@@ -549,13 +549,6 @@ fn observe(record: Record) -> anyhow::Result<Option<Observation>> {
                     present: false,
                 }
             }
-            _ if record.record_type == "CPLAlbum" => Observation::Album {
-                name: record.record_name,
-                parent: None,
-                title: None,
-                is_folder: false,
-                deleted: true,
-            },
             _ => Observation::Purged {
                 name: record.record_name,
             },

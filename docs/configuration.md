@@ -217,7 +217,7 @@ A photo gets one copy in each selected album it is in. To keep one copy of each 
 
 If you switch to `albums = ["none"]` after a sync, kei never moves or deletes files, so the next sync downloads every photo that was saved only in album folders again, into the date folders. Until it finishes, you need room for both. The album copies stay on disk as copies kei no longer selects. `kei verify` lists the ones still on disk, and [`kei manifest`](manifest.md) has every one with `selected` false; once the date folders hold every photo, you can delete the album folders yourself, with their `.xmp` sidecars. kei does not download them again ([#1258](https://github.com/rhoopr/kei/issues/1258) tracks a way to do this in kei). Before you delete a folder, move out any photo that was deleted in iCloud, because the album copy may be the only one left. The manifest marks these with `is_deleted` true.
 
-Names must match the album's name exactly, as `kei list albums` shows it. An album inside a folder in Photos can be named on its own, such as `"Paris"`, or by its full path, such as `"Travel/Paris"`. If a name matches no album in the selected libraries, the sync stops with an error and downloads nothing.
+Names must match the album's name exactly, as `kei list albums` shows it. An album inside a folder in Photos can be named on its own, such as `"Paris"`, or by its full path, such as `"Travel/Paris"`. If a name matches no album in the selected libraries, the sync stops with an error and downloads nothing. If kei knows the album was deleted in iCloud, it warns instead, keeps the copies it saved and syncs everything else.
 
 `all` cannot be combined with album names; use `!name` to leave some out. `none` cannot be combined with anything.
 

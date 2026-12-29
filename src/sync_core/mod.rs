@@ -284,7 +284,7 @@ impl CycleReport {
     /// The backup is complete when the cycle ran to the end, every zone
     /// finished its listing without an error and is not waiting on iCloud's
     /// index, no photo still in iCloud waits to be planned, such as one whose
-    /// master record iCloud has not sent, no record iCloud sent was skipped as malformed
+    /// master record or album iCloud has not sent, no record iCloud sent was skipped as malformed
     /// since, and no wanted copy is owed, failed or kept from an iCloud
     /// update (a newer version, or an edit that would take over its plain
     /// filename with `edited_as_primary`) until the user acts. A copy whose metadata rewrite was held
@@ -300,7 +300,17 @@ impl CycleReport {
             ("indexing", count(|zone| zone.indexing)),
             (
                 "waiting",
-                self.zones.iter().map(|zone| zone.plan.waiting_live).sum(),
+                self.zones
+                    .iter()
+                    .map(|zone| zone.plan.waits.not_for_album())
+                    .sum(),
+            ),
+            (
+                "waiting_for_album",
+                self.zones
+                    .iter()
+                    .map(|zone| zone.plan.waits.for_album())
+                    .sum(),
             ),
             ("skipped_records", self.skipped_records),
             ("owed", self.completeness.pending),
@@ -528,8 +538,10 @@ async fn cycle(
     let mut unreadable = None;
     if all_listed && !cancel.is_cancelled() {
         // Every album is known now, so a named album that matches none is a
-        // mistake in the selection, not one still to arrive.
-        let missing = plan::missing_named_albums(state, &config.albums).await?;
+        // mistake in the selection, not one still to arrive. One that was
+        // deleted in iCloud must not hold up the other albums.
+        let plan::UnmatchedNames { missing, deleted } =
+            plan::unmatched_named_albums(state, &config.albums).await?;
         if !missing.is_empty() {
             let pending = state.completeness().await?.pending;
             state
@@ -551,6 +563,12 @@ async fn cycle(
                 }
             );
         }
+        for name in deleted {
+            tracing::warn!(
+                "Album \"{name}\" was deleted in iCloud. kei keeps the copies it saved and syncs \
+                 everything else. To stop this warning, remove the name from [filters].albums."
+            );
+        }
         unreadable =
             upgrade::settle_sizes(state, &config.directory, config.concurrency, cancel).await?;
     }
@@ -568,6 +586,13 @@ async fn cycle(
         // frame is left out only while another saved record, possibly in
         // another library, holds its photo.
         let mut ready = vec![false; libraries.len()];
+        // See `unfinished` in [`plan::plan_zone`].
+        let unfinished: std::collections::HashSet<String> = report
+            .zones
+            .iter()
+            .filter(|zone| !zone.caught_up || zone.indexing)
+            .map(|zone| zone.zone.clone())
+            .collect();
         for ((library, zone_report), ready) in libraries
             .iter()
             .zip(report.zones.iter_mut())
@@ -583,8 +608,15 @@ async fn cycle(
                 );
                 continue;
             }
-            zone_report.plan =
-                plan::plan_zone(state, zone, config, plan::Pass::Ordinary, unreadable).await?;
+            zone_report.plan = plan::plan_zone(
+                state,
+                zone,
+                config,
+                plan::Pass::Ordinary,
+                unreadable,
+                &unfinished,
+            )
+            .await?;
             *ready = true;
         }
         let planned: std::collections::HashSet<String> = libraries
@@ -617,9 +649,14 @@ async fn cycle(
                 view: view.as_ref(),
                 planned: &planned,
             };
-            let stats = plan::plan_zone(state, zone, config, pass, unreadable).await?;
+            let stats = plan::plan_zone(state, zone, config, pass, unreadable, &unfinished).await?;
             zone_report.indexing |= stats.deferred > 0;
             zone_report.plan.add(stats);
+        }
+        for zone in &report.zones {
+            zone.plan
+                .waits
+                .warn(&zone.zone, !unfinished.contains(&zone.zone));
         }
     }
 

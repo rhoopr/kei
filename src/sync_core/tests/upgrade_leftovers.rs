@@ -57,6 +57,62 @@ async fn upgrade_leftovers_are_listed_until_dismissed() {
     assert_eq!(h.file("2023/IMG_0001.JPG"), Some(jpeg("one")));
 }
 
+/// The exception to the contract (#1485): iCloud no longer sends the album
+/// the only copy was saved in. The photo is downloaded once more, outside
+/// albums, and the album copy stays as a leftover, which the album takes up
+/// again if it arrives after all. With no other place for the photo, it waits
+/// with its copy instead.
+#[tokio::test]
+async fn contract_upgrade_keeps_saved_copies_except_in_an_album_icloud_does_not_send() {
+    for unfiled in [true, false] {
+        let h = Harness::new().await;
+        if !unfiled {
+            *h.tweak.lock().unwrap() = Some(|config| config.unfiled = false);
+        }
+        let saved = "Trip/IMG_0001.JPG";
+        let (zone, id, path, bytes, checksum) = saved_album_photos(&h, &[(1, &["AL"], &["Trip"])])
+            .await
+            .remove(0);
+        upgrade_from(&h, &[(zone, &id, path, bytes, checksum)]).await;
+        let photos = h.photos();
+        let before = snapshot(&photos);
+
+        let report = h.run().await;
+        let state = h.state().await;
+        let finished = upgrade::finish(&state, &photos, &h.zone_names())
+            .await
+            .unwrap()
+            .unwrap();
+        if unfiled {
+            assert!(report.complete(), "{report:?}");
+            assert_eq!(downloads(&report), 1);
+            assert_eq!(sorted_files(&photos), ["2023/IMG_0001.JPG", saved]);
+            assert_eq!(finished.leftovers, 1);
+        } else {
+            assert_eq!(backup_reasons(&report), [("waiting_for_album", 1)]);
+            assert_eq!(downloads(&report), 0);
+            assert_eq!(finished.leftovers, 0);
+            assert!(state.has_imported().await.unwrap());
+        }
+        drop(state);
+        let after = snapshot(&photos);
+        assert!(
+            before
+                .iter()
+                .all(|(path, file)| after.get(path) == Some(file)),
+            "the saved copy is unchanged"
+        );
+
+        // Repeated cycles add nothing, and the late album uses its old copy.
+        assert_eq!(downloads(&h.run().await), 0);
+        h.push(album("AL", "Trip"));
+        let report = h.run().await;
+        assert!(report.complete(), "{report:?}");
+        assert_eq!(downloads(&report), 0);
+        assert_eq!(snapshot(&photos), after);
+    }
+}
+
 /// The download folder goes away after a full cycle and before the upgrade
 /// cleanup runs, or comes back as an empty mount point. The cleanup waits:
 /// the previous state file stays and no carried-over file is forgotten.
@@ -455,7 +511,7 @@ async fn a_photo_deleted_after_its_copy_was_saved_is_recorded_as_deleted() {
 
     // #1457: once iCloud removes the photo for good, the copy is still
     // recorded as a deleted photo's.
-    h.push(json!({"recordName": "A1", "deleted": true}));
+    h.push(purged("A1"));
     let report = h.run().await;
     assert!(report.complete(), "{report:?}");
     let (_, _, file_state, wanted) = only_row(&h, "A1").await;
@@ -574,10 +630,7 @@ async fn a_deleted_photo_stops_being_wanted_while_its_album_name_is_unknown() {
     let before = snapshot(&h.photos());
 
     // Deleted, and now in an album whose name iCloud has not sent.
-    h.push(json!({
-        "recordName": "AL", "recordType": "CPLAlbum",
-        "fields": {"albumType": {"value": 0}}
-    }));
+    h.push(nameless_album("AL"));
     h.push(member("A1", "AL"));
     h.push(deleted(asset("A1", "M1")));
     let report = h.run().await;

@@ -87,6 +87,9 @@ CREATE TABLE IF NOT EXISTS albums (
     folder TEXT,
     PRIMARY KEY (zone, name)
 ) STRICT;
+-- Added without a schema bump: it finds the albums in a folder, and older
+-- builds ignore it.
+CREATE INDEX IF NOT EXISTS albums_by_parent ON albums (zone, parent);
 CREATE TABLE IF NOT EXISTS memberships (
     zone TEXT NOT NULL,
     relation TEXT NOT NULL,

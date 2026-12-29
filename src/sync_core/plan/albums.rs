@@ -9,11 +9,34 @@ use std::path::{Path, PathBuf};
 
 /// Album rows with their resolved selection, keyed by `(zone, album)`.
 pub(super) struct Albums {
-    pub(super) rows: HashMap<(String, String), AlbumRow>,
+    rows: HashMap<(String, String), AlbumRow>,
     selected: HashSet<(String, String)>,
+    /// See `unfinished` in [`super::plan_zone`].
+    unfinished: HashSet<String>,
+    selector: AlbumSelector,
+    /// Named albums that match no album kei ever knew, so each may be one
+    /// kei cannot place.
+    unmatched: Vec<String>,
     /// Folders chosen this plan for selected albums that have none fixed
     /// yet. Each is fixed when the album's first copy is planned.
     assigned: HashMap<(String, String), Vec<String>>,
+}
+
+/// What kei knows about an album a photo is in. A photo's membership can
+/// name an album iCloud never sends, or sends without its name or a folder
+/// above it, so each case needs its own answer.
+pub(super) enum AlbumFact {
+    /// The album, its name or a folder above it is missing, and its zone is
+    /// still being read.
+    Expected,
+    /// One of those is missing although the zone was read to the end, as
+    /// when it was deleted for good and what pointed at it was left behind.
+    Missing,
+    /// Deleted, a folder that holds albums, or not chosen by the settings.
+    NotSelected,
+    Selected {
+        folder: Vec<String>,
+    },
 }
 
 /// An album without a fixed folder, and the ` (N)` variant it is given.
@@ -25,23 +48,33 @@ struct Claimant {
 }
 
 impl Albums {
-    pub(super) fn new(rows: Vec<AlbumRow>, selector: &AlbumSelector) -> Self {
+    pub(super) fn new(
+        rows: Vec<AlbumRow>,
+        selector: &AlbumSelector,
+        unfinished: &HashSet<String>,
+    ) -> Self {
         let rows: HashMap<_, _> = rows
             .into_iter()
             .map(|row| ((row.zone.clone(), row.name.clone()), row))
             .collect();
-        let selected = rows
-            .iter()
-            .filter(|(_, row)| !row.deleted && !row.is_folder)
-            .filter(|(key, _)| {
-                components(&rows, key).is_some_and(|components| selects(selector, &components))
+        let live = placed_albums(&rows, false);
+        let unmatched = unmatched_names(selector, &rows, &live).missing;
+        let selected = live
+            .into_iter()
+            .filter(|(_, components)| {
+                components
+                    .as_ref()
+                    .is_some_and(|components| selects(selector, components))
             })
             .map(|(key, _)| key.clone())
             .collect();
         Self {
-            rows,
             selected,
+            unfinished: unfinished.clone(),
+            selector: selector.clone(),
+            unmatched,
             assigned: HashMap::new(),
+            rows,
         }
     }
 
@@ -178,26 +211,53 @@ impl Albums {
         Ok(())
     }
 
-    /// The album has a fixed folder, or a name for it and every parent.
-    pub(super) fn resolved(&self, zone: &str, album: &str) -> bool {
-        self.folder(zone, album).is_some()
+    /// What kei knows about an album a photo is in.
+    pub(super) fn fact(&self, zone: &str, album: &str) -> AlbumFact {
+        let key = (zone.to_owned(), album.to_owned());
+        if self
+            .rows
+            .get(&key)
+            .is_some_and(|row| row.deleted || row.is_folder)
+        {
+            return AlbumFact::NotSelected;
+        }
+        // Without its current name and place the album cannot be matched
+        // against the selection, even when its folder is fixed.
+        match components(&self.rows, &key) {
+            Some(_) if !self.selected.contains(&key) => AlbumFact::NotSelected,
+            Some(current) => AlbumFact::Selected {
+                folder: self.folder(zone, album).unwrap_or(current),
+            },
+            None if self.unfinished.contains(zone) => AlbumFact::Expected,
+            None => AlbumFact::Missing,
+        }
     }
 
-    /// Live albums whose name or parent iCloud has not reported.
-    pub(super) fn unresolved(&self) -> usize {
-        self.rows
-            .iter()
-            .filter(|(key, row)| {
-                !row.deleted
-                    && !row.is_folder
-                    && row.folder.is_none()
-                    && components(&self.rows, key).is_none()
-            })
-            .count()
-    }
-
-    pub(super) fn selected(&self, zone: &str, album: &str) -> bool {
-        self.selected.contains(&(zone.to_owned(), album.to_owned()))
+    /// Whether the settings may select an album whose fact is
+    /// [`AlbumFact::Missing`]. One that lacks only a folder above it still
+    /// has its own name, which can select it or rule it out.
+    pub(super) fn may_select_missing(&self, zone: &str, album: &str) -> bool {
+        let title = self
+            .rows
+            .get(&(zone.to_owned(), album.to_owned()))
+            .and_then(|row| row.title.as_ref());
+        match (&self.selector, title) {
+            (AlbumSelector::None, _) => false,
+            (AlbumSelector::All { .. }, None) => true,
+            (AlbumSelector::Named { .. }, None) => !self.unmatched.is_empty(),
+            (AlbumSelector::All { .. }, Some(title)) => {
+                selects(&self.selector, std::slice::from_ref(title))
+            }
+            (AlbumSelector::Named { excluded, .. }, Some(title)) => {
+                let below_a_folder = format!("/{title}");
+                selects(&self.selector, std::slice::from_ref(title))
+                    || (!excluded.contains(title)
+                        && self
+                            .unmatched
+                            .iter()
+                            .any(|name| name.ends_with(&below_a_folder)))
+            }
+        }
     }
 
     /// The album's fixed folder, else the one chosen this plan, else its
@@ -421,35 +481,75 @@ pub(super) fn components(
     Some(out)
 }
 
-/// Named albums that match no live album, so a typo in `[filters].albums`
-/// cannot silently leave an album out. Empty while some album's name is
-/// still unknown, since a missing name may be that album's.
-pub(crate) async fn missing_named_albums(
+/// Named albums in `[filters].albums` that match no live album.
+#[derive(Default)]
+pub(crate) struct UnmatchedNames {
+    /// They match no album kei ever knew, so a typo cannot silently leave an
+    /// album out. Empty while some album's name is still unknown, since a
+    /// missing name may be that album's.
+    pub(crate) missing: Vec<String>,
+    /// They match an album deleted in iCloud, so there is nothing to find.
+    pub(crate) deleted: Vec<String>,
+}
+
+pub(crate) async fn unmatched_named_albums(
     state: &State,
     selector: &AlbumSelector,
-) -> anyhow::Result<Vec<String>> {
-    let AlbumSelector::Named { included, .. } = selector else {
-        return Ok(Vec::new());
-    };
+) -> anyhow::Result<UnmatchedNames> {
+    if !matches!(selector, AlbumSelector::Named { .. }) {
+        return Ok(UnmatchedNames::default());
+    }
     let rows: HashMap<_, _> = state
         .albums()
         .await?
         .into_iter()
         .map(|row| ((row.zone.clone(), row.name.clone()), row))
         .collect();
-    let Some(live) = rows
-        .iter()
-        .filter(|(_, row)| !row.deleted && !row.is_folder)
-        .map(|(key, _)| components(&rows, key))
-        .collect::<Option<Vec<_>>>()
-    else {
-        return Ok(Vec::new());
+    let live = placed_albums(&rows, false);
+    let mut unmatched = unmatched_names(selector, &rows, &live);
+    if live.iter().any(|(_, components)| components.is_none()) {
+        unmatched.missing.clear();
+    }
+    Ok(unmatched)
+}
+
+type PlacedAlbum<'a> = (&'a (String, String), Option<Vec<String>>);
+
+/// The [`components`] of every album that is `deleted` or is not, `None` for
+/// one kei cannot place.
+fn placed_albums(
+    rows: &HashMap<(String, String), AlbumRow>,
+    deleted: bool,
+) -> Vec<PlacedAlbum<'_>> {
+    rows.iter()
+        .filter(|(_, row)| row.deleted == deleted && !row.is_folder)
+        .map(|(key, _)| (key, components(rows, key)))
+        .collect()
+}
+
+/// Named albums in `selector` that match none of `live`, the live albums of
+/// `rows`.
+fn unmatched_names(
+    selector: &AlbumSelector,
+    rows: &HashMap<(String, String), AlbumRow>,
+    live: &[PlacedAlbum<'_>],
+) -> UnmatchedNames {
+    let AlbumSelector::Named { included, .. } = selector else {
+        return UnmatchedNames::default();
     };
-    Ok(included
+    let is_one_of = |name: &str, albums: &[PlacedAlbum<'_>]| {
+        albums
+            .iter()
+            .filter_map(|(_, components)| components.as_ref())
+            .any(|components| names(name, components))
+    };
+    let gone = placed_albums(rows, true);
+    let (deleted, missing) = included
         .iter()
-        .filter(|name| !live.iter().any(|components| names(name, components)))
+        .filter(|name| !is_one_of(name, live))
         .cloned()
-        .collect())
+        .partition(|name| is_one_of(name, &gone));
+    UnmatchedNames { missing, deleted }
 }
 
 /// `name` selects the album at `components`: its own name, or its full

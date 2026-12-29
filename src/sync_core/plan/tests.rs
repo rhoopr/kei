@@ -3,7 +3,7 @@
 // file as test-only for `tests/branch_static.rs`, which scans `src/` files.
 
 use super::albums::{
-    Listings, album_anchor, folder_key, listed_as_written, ordinal_in, with_ordinal,
+    AlbumFact, Listings, album_anchor, folder_key, listed_as_written, ordinal_in, with_ordinal,
 };
 use super::*;
 use crate::sync_core::state::{AlbumRow, ImportedCopy};
@@ -91,8 +91,11 @@ fn selection_matches_leaf_names_and_full_paths() {
     let mut folder = row("F", "Travel", None);
     folder.is_folder = true;
     let rows = vec![folder, row("A", "Paris", Some("F")), row("B", "Home", None)];
-    let all = Albums::new(rows.clone(), &AlbumSelector::default());
-    assert!(all.selected("Z", "A") && all.selected("Z", "B") && !all.selected("Z", "F"));
+    let selected = |albums: &Albums, album: &str| {
+        matches!(albums.fact("Z", album), AlbumFact::Selected { .. })
+    };
+    let all = Albums::new(rows.clone(), &AlbumSelector::default(), &HashSet::new());
+    assert!(selected(&all, "A") && selected(&all, "B") && !selected(&all, "F"));
     assert_eq!(
         all.folder("Z", "A").unwrap(),
         vec!["Travel".to_owned(), "Paris".to_owned()]
@@ -102,13 +105,14 @@ fn selection_matches_leaf_names_and_full_paths() {
         included: ["Travel/Paris".to_owned()].into(),
         excluded: Default::default(),
     };
-    let named = Albums::new(rows.clone(), &named);
-    assert!(named.selected("Z", "A") && !named.selected("Z", "B"));
+    let named = Albums::new(rows.clone(), &named, &HashSet::new());
+    assert!(selected(&named, "A") && !selected(&named, "B"));
 
     let excluded = AlbumSelector::All {
         excluded: ["Home".to_owned()].into(),
     };
-    assert!(!Albums::new(rows, &excluded).selected("Z", "B"));
+    let excluded = Albums::new(rows, &excluded, &HashSet::new());
+    assert!(!selected(&excluded, "B"));
 }
 
 #[test]
@@ -165,7 +169,7 @@ async fn albums_with_one_long_name_each_get_a_folder() {
         held.folder = Some(with_ordinal(std::slice::from_ref(&title), 1));
         rows.push(held);
         let names: Vec<String> = rows.iter().map(|row| row.name.clone()).collect();
-        let mut albums = Albums::new(rows, &AlbumSelector::default());
+        let mut albums = Albums::new(rows, &AlbumSelector::default(), &HashSet::new());
         let state = State::open_in_memory().unwrap();
         albums
             .assign_folders(&state, Path::new("."), "{album}")

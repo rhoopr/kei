@@ -684,6 +684,75 @@ fn mark_linked_dirty(tx: &rusqlite::Transaction<'_>, zone: &str, name: &str) -> 
     Ok(())
 }
 
+/// Whether kei knows the name of an album or folder and of every folder
+/// above it, as planning needs to place an album.
+fn has_known_place(tx: &rusqlite::Transaction<'_>, zone: &str, name: &str) -> anyhow::Result<bool> {
+    let mut name = name.to_owned();
+    // As far up as planning looks, so a loop of folders ends.
+    for _ in 0..=32 {
+        let row = tx
+            .query_row(
+                "SELECT title IS NOT NULL, parent FROM albums WHERE zone = ?1 AND name = ?2",
+                params![zone, name],
+                |row| Ok((row.get::<_, bool>(0)?, row.get::<_, Option<String>>(1)?)),
+            )
+            .optional()?;
+        match row {
+            Some((true, None)) => return Ok(true),
+            Some((true, Some(parent))) => name = parent,
+            _ => return Ok(false),
+        }
+    }
+    Ok(false)
+}
+
+/// Mark the photos in every album below `folder` for planning.
+fn mark_albums_below_dirty(
+    tx: &rusqlite::Transaction<'_>,
+    zone: &str,
+    folder: &str,
+) -> anyhow::Result<()> {
+    // `UNION` drops repeats, so a loop of folders ends. `CROSS JOIN` keeps
+    // SQLite from scanning every album of the zone for each step.
+    let below = tx
+        .prepare(
+            "WITH RECURSIVE below(name) AS (
+                 SELECT name FROM albums WHERE zone = ?1 AND parent = ?2
+                 UNION
+                 SELECT al.name FROM below CROSS JOIN albums al
+                 ON al.zone = ?1 AND al.parent = below.name)
+             SELECT name FROM below",
+        )?
+        .query_map(params![zone, folder], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for album in below {
+        mark_members_dirty(tx, zone, &album)?;
+    }
+    Ok(())
+}
+
+/// Mark the photos in an album for planning, also those that stand-ins put
+/// there.
+fn mark_members_dirty(
+    tx: &rusqlite::Transaction<'_>,
+    zone: &str,
+    album: &str,
+) -> anyhow::Result<()> {
+    tx.execute(
+        "UPDATE assets SET dirty = 1 WHERE zone = ?1 AND name IN
+             (SELECT asset FROM memberships WHERE zone = ?1 AND album = ?2)",
+        params![zone, album],
+    )?;
+    tx.execute(
+        "UPDATE assets SET dirty = 1 WHERE (zone, name) IN
+             (SELECT a.link_zone, a.link_name FROM assets a
+              JOIN memberships ms ON ms.zone = a.zone AND ms.asset = a.name
+              WHERE ms.zone = ?1 AND ms.album = ?2)",
+        params![zone, album],
+    )?;
+    Ok(())
+}
+
 fn apply_observation(
     tx: &rusqlite::Transaction<'_>,
     zone: &str,
@@ -742,6 +811,7 @@ fn apply_observation(
             is_folder,
             deleted,
         } => {
+            let placed_before = has_known_place(tx, zone, &name)?;
             tx.execute(
                 "INSERT INTO albums (zone, name, parent, title, is_folder, deleted)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -752,18 +822,13 @@ fn apply_observation(
                      deleted = excluded.deleted",
                 params![zone, name, parent, title, i64::from(is_folder), i64::from(deleted)],
             )?;
-            tx.execute(
-                "UPDATE assets SET dirty = 1 WHERE zone = ?1 AND name IN
-                     (SELECT asset FROM memberships WHERE zone = ?1 AND album = ?2)",
-                params![zone, name],
-            )?;
-            tx.execute(
-                "UPDATE assets SET dirty = 1 WHERE (zone, name) IN
-                     (SELECT a.link_zone, a.link_name FROM assets a
-                      JOIN memberships ms ON ms.zone = a.zone AND ms.asset = a.name
-                      WHERE ms.zone = ?1 AND ms.album = ?2)",
-                params![zone, name],
-            )?;
+            mark_members_dirty(tx, zone, &name)?;
+            // Photos below a folder that had no name, or was itself below a
+            // missing one, were placed without their album (#1485). Now the
+            // album can take them.
+            if !placed_before && has_known_place(tx, zone, &name)? {
+                mark_albums_below_dirty(tx, zone, &name)?;
+            }
         }
         Observation::Membership {
             relation,
@@ -796,6 +861,15 @@ fn apply_observation(
                 "UPDATE assets SET dirty = 1 WHERE zone = ?1 AND master = ?2",
                 params![zone, name],
             )?;
+            // iCloud sends no type with a purged record, so it can be an
+            // album too.
+            let albums = tx.execute(
+                "UPDATE albums SET deleted = 1 WHERE zone = ?1 AND name = ?2 AND deleted = 0",
+                params![zone, name],
+            )?;
+            if albums > 0 {
+                mark_members_dirty(tx, zone, &name)?;
+            }
         }
     }
     Ok(())

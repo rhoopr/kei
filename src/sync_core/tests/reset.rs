@@ -27,7 +27,7 @@ async fn a_reset_takes_over_a_copy_saved_under_a_collision_suffix() {
     );
 
     // The photo under the plain name goes away, in iCloud and on disk.
-    h.push(json!({"recordName": "A1", "deleted": true}));
+    h.push(purged("A1"));
     std::fs::remove_file(h.photos().join("2023/IMG_0001.JPG")).unwrap();
     let reset = upgrade::reset(
         &harness_location(&h),
@@ -223,6 +223,39 @@ async fn a_reset_keeps_the_copy_of_a_photo_deleted_in_icloud() {
     assert_eq!(snapshot(&h.photos()), before);
 }
 
+/// #1485: a reset forgets an album iCloud no longer sends. Its photo is saved
+/// once more outside albums, and the album copy becomes a leftover, as after
+/// an upgrade.
+#[tokio::test]
+async fn a_reset_saves_a_photo_again_when_icloud_no_longer_sends_its_album() {
+    let h = Harness::new().await;
+    let owner = account("reset@example.invalid");
+    bind_harness(&h, &owner).await;
+    saved_in_an_album(&h).await;
+    no_longer_listed(&h, "PrimarySync", &["AL"]);
+    assert_eq!(reset_state(&h, &owner).await, (1, 0));
+
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(downloads(&report), 1);
+    assert_eq!(
+        sorted_files(&h.photos()),
+        ["2023/IMG_0001.JPG", "Trip/IMG_0001.JPG"]
+    );
+    assert_eq!(leftovers_after_cleanup(&h).await, ["Trip/IMG_0001.JPG"]);
+    assert_eq!(downloads(&h.run().await), 0);
+}
+
+/// The photo `A1`, saved only in the folder of the album `AL`.
+async fn saved_in_an_album(h: &Harness) {
+    h.push(album("AL", "Trip"));
+    for record in photo_in_album(h).await {
+        h.push(record);
+    }
+    assert!(h.run().await.complete());
+    assert_eq!(sorted_files(&h.photos()), ["Trip/IMG_0001.JPG"]);
+}
+
 /// iCloud removes `names` for good and no longer lists them, not even as
 /// removed: a listing from the start says nothing about them.
 fn no_longer_listed(h: &Harness, zone: &str, names: &[&str]) {
@@ -280,8 +313,8 @@ async fn a_reset_keeps_the_copy_of_a_photo_icloud_removed_for_good() {
     // A1 is deleted, then removed for good. A2 leaves the album.
     h.push(deleted(asset("A1", "M1")));
     assert!(h.run().await.complete());
-    h.push(json!({"recordName": "A1", "deleted": true}));
-    h.push(json!({"recordName": "M1", "deleted": true}));
+    h.push(purged("A1"));
+    h.push(purged("M1"));
     h.push(deleted(member("A2", "AL")));
     assert!(h.run().await.complete());
     assert_eq!(
@@ -345,7 +378,7 @@ async fn a_reset_keeps_the_copy_of_a_photo_deleted_in_the_shared_library() {
     h.push_to(SHARED, asset("S1", "MS1"));
     h.push(super::selection::stand_in("A1", "S1"));
     assert!(h.run().await.complete());
-    h.push_to(SHARED, json!({"recordName": "S1", "deleted": true}));
+    h.push_to(SHARED, purged("S1"));
     assert!(h.run().await.complete());
     assert_eq!(deleted_names(&h).await, ["A1", "S1"]);
     let copies = row_paths(&h);
@@ -455,7 +488,7 @@ async fn a_reset_keeps_an_edited_copy_of_a_deleted_photo_and_forgets_a_removed_o
     h.push(asset("A2", "M2"));
     assert!(h.run().await.complete());
     for name in ["A1", "A2"] {
-        h.push(json!({"recordName": name, "deleted": true}));
+        h.push(purged(name));
     }
     assert!(h.run().await.complete());
     let edited = b"edited by hand, another size".to_vec();
@@ -645,7 +678,7 @@ async fn contract_download_folder_must_hold_saved_copies_a_reset_keeps_the_only_
     let h = Harness::new().await;
     let owner = account("reset@example.invalid");
     saved_photo(&h, &owner).await;
-    h.push(json!({"recordName": "A1", "deleted": true}));
+    h.push(purged("A1"));
     assert!(h.run().await.complete());
     no_longer_listed(&h, "PrimarySync", &["A1", "M1"]);
     let location = harness_location(&h);

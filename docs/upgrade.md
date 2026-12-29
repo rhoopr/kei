@@ -106,6 +106,10 @@ If beta.4 also cleaned up the old state (see [Cleaning up the old state](#cleani
 
 v0.30 saves a photo that is in a selected album only in that album's folder; only photos in no selected album go to `folder_structure`, such as `2023/`. The previous release could have saved an album photo only in its date folder. The first sync then downloads that photo again into its album's folder and leaves the date-folder copy on disk, untracked. On a library with many such photos this is a large download. The date-folder copies are listed as leftovers; see below.
 
+### Photos in an album iCloud no longer sends
+
+iCloud can still list a photo in an album it no longer sends, for example after the album was deleted. If the previous release saved the photo only in that album's folder, the first sync downloads it once more into `folder_structure`, such as `2023/`. The album copy stays on disk and is listed as a leftover; see below. The same can happen after `kei reset state` ([#1485](https://github.com/rhoopr/kei/issues/1485)).
+
 ### Original bytes
 
 To fill in a missing orientation, kei needs to know that a file still holds the bytes it downloaded. A carried-over copy keeps that proof only when the old state recorded the downloaded bytes' checksum (`source_checksum`) and it matches the copy's recorded checksum. Copies from older rows, copies whose bytes an earlier metadata write changed, and files taken over without a download start without it. kei fills in no orientation for such copies, and every other metadata field is written as usual. A copy gains the proof again when kei next downloads it.
