@@ -64,6 +64,7 @@ serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
 toml = "1"
 
 # Crypto (SRP auth)
+sha1 = "0.10"
 sha2 = "0.10"
 pbkdf2 = "0.12"
 num-bigint = "0.4"

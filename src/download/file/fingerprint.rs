@@ -5,6 +5,8 @@ use std::path::Path;
 use anyhow::Context;
 use tokio::fs;
 
+use super::icloud_checksum::{IcloudChecksum, IcloudHasher};
+
 /// Size and SHA-256 of a file's exact bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ExistingFileFingerprint {
@@ -50,6 +52,26 @@ pub(in crate::download) fn fingerprint_open_file_snapshot_blocking(
     file: &mut std::fs::File,
     path: &Path,
 ) -> anyhow::Result<ExistingFileSnapshot> {
+    read_snapshot_blocking(file, path, |_| {})
+}
+
+/// Fingerprint a finished download and compute the checksum iCloud should
+/// have given for it, in one read.
+pub(super) fn fingerprint_download_blocking(
+    file: &mut std::fs::File,
+    path: &Path,
+) -> anyhow::Result<(ExistingFileFingerprint, IcloudChecksum)> {
+    let mut icloud = IcloudHasher::new();
+    let snapshot = read_snapshot_blocking(file, path, |bytes| icloud.update(bytes))?;
+    Ok((snapshot.fingerprint, icloud.finish()))
+}
+
+/// Read `file` to its end once, giving each block to `also` as well.
+fn read_snapshot_blocking(
+    file: &mut std::fs::File,
+    path: &Path,
+    mut also: impl FnMut(&[u8]),
+) -> anyhow::Result<ExistingFileSnapshot> {
     use sha2::{Digest, Sha256};
 
     let mut size = 0_u64;
@@ -81,7 +103,9 @@ pub(in crate::download) fn fingerprint_open_file_snapshot_blocking(
             clippy::indexing_slicing,
             reason = "`n` is bounded by buf.len() because read() returns bytes written"
         )]
-        sha256.update(&buf[..n]);
+        let block = &buf[..n];
+        sha256.update(block);
+        also(block);
     }
     #[cfg(test)]
     full_reads::record(path);

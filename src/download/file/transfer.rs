@@ -18,7 +18,8 @@ use crate::download::limiter::BandwidthLimiter;
 use crate::fs_util::{ConfinedPath, file_identity};
 use crate::retry::RetryConfig;
 
-use super::fingerprint::{ExistingFileFingerprint, fingerprint_open_file_snapshot_blocking};
+use super::fingerprint::{ExistingFileFingerprint, fingerprint_download_blocking};
+use super::icloud_checksum::IcloudChecksum;
 use super::publication::publish_part_to_final;
 use super::replacement::{Entries, FinalPublication};
 use super::validation::{
@@ -98,8 +99,8 @@ impl DownloadClient for Client {
 }
 
 /// Derive a bounded staging filename from the lossless absolute destination
-/// and provider content generation. MMCS checksums identify generations; they
-/// are not local content hashes. Legacy checksum-only paths are not adopted.
+/// and iCloud's checksum of this version, whatever format that has. Legacy
+/// checksum-only paths are not adopted.
 pub(in crate::download) fn temp_download_path(
     download_path: &Path,
     checksum: &str,
@@ -252,9 +253,9 @@ const SYNC_EVERY: u64 = if cfg!(test) { 2 } else { 8 * 1024 * 1024 };
 
 /// How much of the end of a .part file kei downloads again. After a power
 /// cut or an unplugged drive a file can keep its length while the bytes that
-/// had not reached the disk read as zeros, and iCloud gives no checksum to
-/// find them. Everything before this was synced: at most [`SYNC_EVERY`] plus
-/// one chunk was not.
+/// had not reached the disk read as zeros. The checksum would find them, but
+/// only once the whole file is down. Everything before this was synced: at
+/// most [`SYNC_EVERY`] plus one chunk was not.
 const UNSYNCED_TAIL: u64 = 2 * SYNC_EVERY;
 
 /// Single download attempt with resume support.
@@ -620,23 +621,26 @@ async fn attempt_download<C: DownloadClient>(
 
 /// Remove the `.part` file at `entry` while it is still the file `identity`
 /// names, the one this attempt opened. Anything else at the name is left
-/// alone. A failure is logged, not returned.
-async fn remove_part(entry: &ConfinedPath, identity: Option<crate::fs_util::FileIdentity>) {
+/// alone. A failure is logged. Returns whether that file is gone.
+async fn remove_part(entry: &ConfinedPath, identity: Option<crate::fs_util::FileIdentity>) -> bool {
     let Some(identity) = identity else {
-        return;
+        return false;
     };
     let owned = entry.clone();
     let removed = crate::fs_util::run_blocking(move || owned.remove_regular(identity))
         .await
         .and_then(|removed| removed);
-    if let Err(error) = removed
-        && error.kind() != std::io::ErrorKind::NotFound
-    {
-        tracing::warn!(target: "kei::download::file",
-            path = %entry.path().display(),
-            %error,
-            "Could not remove a file kei no longer needs; it is safe to delete while kei is not running"
-        );
+    match removed {
+        Ok(()) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Err(error) => {
+            tracing::warn!(target: "kei::download::file",
+                path = %entry.path().display(),
+                %error,
+                "Could not remove a file kei no longer needs; it is safe to delete while kei is not running"
+            );
+            false
+        }
     }
 }
 
@@ -658,21 +662,24 @@ pub(in crate::download) struct DownloadedFile {
 
 impl DownloadedFile {
     /// Remove a download that will not be published, while its path still
-    /// names the file kei wrote. Any other file there is left alone.
-    pub(in crate::download) async fn discard(self) {
+    /// names the file kei wrote. Any other file there is left alone. Returns
+    /// whether the file is gone, so the next download cannot resume it.
+    pub(in crate::download) async fn discard(self) -> bool {
         let retained = self.retained;
-        remove_part(&retained.path, file_identity(&retained.file).ok()).await;
+        remove_part(&retained.path, file_identity(&retained.file).ok()).await
     }
 
-    pub(in crate::download) async fn fingerprint(&self) -> anyhow::Result<ExistingFileFingerprint> {
+    /// The staged file's size and SHA-256, and the checksum iCloud should
+    /// have given for its bytes.
+    pub(in crate::download) async fn fingerprint(
+        &self,
+    ) -> anyhow::Result<(ExistingFileFingerprint, IcloudChecksum)> {
         let retained = Arc::clone(&self.retained);
         tokio::task::spawn_blocking(move || {
             let mut file = retained
                 .path
                 .validate_identity(file_identity(&retained.file)?)?;
-            let fingerprint =
-                fingerprint_open_file_snapshot_blocking(&mut file, retained.path.path())?
-                    .fingerprint;
+            let fingerprint = fingerprint_download_blocking(&mut file, retained.path.path())?;
             retained
                 .path
                 .validate_identity(file_identity(&retained.file)?)?;

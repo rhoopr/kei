@@ -26,6 +26,7 @@ use super::{
 };
 
 mod cancellation;
+mod checksum;
 mod publication;
 mod resume;
 mod retry;

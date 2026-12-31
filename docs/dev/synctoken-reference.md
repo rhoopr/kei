@@ -450,7 +450,7 @@ Resource fields follow a naming convention: `res{SizeVariant}{Property}`, where 
 
 | Property suffix | Type | Description |
 |----------------|------|-------------|
-| `Res` | object | Contains `size` (bytes), `downloadURL`, `fileChecksum`, and optionally `wrappingKey` |
+| `Res` | object | Contains `size` (bytes), `downloadURL`, `fileChecksum` ([a hash of the file's bytes](architecture.md#download_checked_against_icloud_checksum)), and optionally `wrappingKey` |
 | `FileType` | STRING | UTI string for this variant's format |
 | `Fingerprint` | STRING | Content fingerprint |
 | `Width` | INT64 | Width in pixels |

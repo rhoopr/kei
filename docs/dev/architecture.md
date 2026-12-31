@@ -32,9 +32,9 @@ kei syncs iCloud Photos media and metadata to local storage. Use this map to fin
 - Downloads look up current records in batches for fresh URLs.
 - When iCloud refuses the session, the runner signs in again and repeats the cycle from the saved positions.
 
-**Local delivery.** A download is written beside its destination and checked against the size iCloud reported. It is rejected if it is empty or an error page (HTML, XML or JSON in place of a photo). A complete download of a type kei does not know is saved with a warning. The file is given its capture time and published without replacing anything, and its parent directory, with the parents of any folders created for it, is synced before the row is marked done.
+**Local delivery.** A download is written beside its destination and checked against the size iCloud reported. It is rejected if it is empty or an error page (HTML, XML or JSON in place of a photo). A complete download of a type kei does not know is saved with a warning. Its bytes are then compared with iCloud's checksum. The file is given its capture time and published without replacing anything, and its parent directory, with the parents of any folders created for it, is synced before the row is marked done.
 
-iCloud's checksum identifies a version, not the bytes, so kei cannot check a download's bytes against iCloud. The SHA-256 it records is of the bytes it published. A file already at the planned path with the expected size is therefore a weaker match: it is adopted after hashing, but kei does not replace or rewrite it in place until the user hands it over. Which filesystems these guarantees cover is in [storage support](../storage.md).
+iCloud's checksum is a SHA-1 of a fixed prefix and the file's bytes. kei uses it only to check downloads; everywhere else it identifies a version. The SHA-256 kei records is of the bytes it published. A file already at the planned path with the expected size is not compared with iCloud's checksum, so it is a weaker match: it is adopted after hashing, but kei does not replace or rewrite it in place until the user hands it over. Which filesystems these guarantees cover is in [storage support](../storage.md).
 
 **Upgrade.** A previous release's state file is opened read-only and its ownership checked. Verified copies inside the download directory are imported into a scratch file, which is integrity-checked and renamed into place. Planning takes over a carried-over copy of the same photo and rendition without downloading it again. The old file is removed only after the first cycle in which every zone listed to the end without error. `kei reset state` hands its saved copies to the new state the same way, except those of photos kei recorded as deleted in iCloud: their rows and their photos' records go over instead, because iCloud may never list such a photo again. [The sync core](sync-core.md#upgrade) has the matching rules.
 
@@ -61,6 +61,7 @@ Stable IDs connect safety rules to production owners and focused tests.
 | Contract | Owner | Required behavior |
 |----------|-------|-------------------|
 | `FILE_PUBLISH_NO_OVERWRITE` | `src/download/file/publication.rs`, `src/download/core_io.rs` | Publication never replaces an existing file unless replacement is authorized by exact recorded bytes. A no-replace collision succeeds only when the verified download and destination bytes are identical. |
+| `DOWNLOAD_CHECKED_AGAINST_ICLOUD_CHECKSUM` | `src/download/core_io.rs` | A finished download is published only after its bytes were compared with iCloud's checksum. One that does not match is discarded and downloaded again from the start, and is published without a match only when two downloads in a row gave the same bytes. A checksum of an unknown format is not compared. [Details](#download_checked_against_icloud_checksum). |
 | `REPLACE_REQUIRES_RECORDED_BYTES` | `src/sync_core/drain.rs` | A new iCloud version replaces a local copy only while the copy hashes to the SHA-256 kei recorded. A changed copy is kept and marked locally modified. |
 | `ADOPTED_COPY_REPLACE_REQUIRES_EXPLICIT_IMPORT` | `src/sync_core/drain.rs`, `src/sync_core/metadata.rs` | A file sync adopted on its own is never replaced by a new iCloud version or rewritten in place by an embedded metadata write until `kei import-existing` or `kei reconcile --confirm-damage` hands it to kei. It is kept, downloads nothing, and is reported as not written by kei. A found file kei had not hashed yet when a new version arrived is hashed, kept and reported the same way, never downloaded over. Copies kei downloaded, adopted through `import-existing` or carried over from an earlier release keep their permission. |
 | `READ_ONLY_COPY_IS_NEVER_REPLACED` | `src/sync_core/drain.rs`, `src/sync_core/metadata.rs`, `src/download/core_io.rs` | A copy without the owner write bit, or with the Windows read-only attribute, is never replaced or rewritten in place, whoever wrote it. A download checks it when its batch is prepared and again just before the new version is published. An embedded metadata write checks it only when the pass reaches the copy. A copy that turns read-only after its last check is replaced. A download refused this way is discarded. The copy is kept, is reported as read-only, and is owed again once it is writable. |
@@ -96,6 +97,17 @@ These IDs name what a user can rely on across cycles, restarts and upgrades. Eac
 ### Contract details
 
 The tables summarize these contracts. The full required behavior is below, and it is the contract.
+
+#### `DOWNLOAD_CHECKED_AGAINST_ICLOUD_CHECKSUM`
+
+iCloud's `fileChecksum` is base64 of `0x01` and `SHA1("com.apple.XattrObjectSalt\0com.apple.DataObjectSalt\0" || file bytes)`. Apple does not document it. It matched all 717 real files it was checked against, up to 4.1 GB (#1452); files over 4 GiB and GIFs were not tested. A checksum kei cannot confirm must therefore never keep a photo out of the backup.
+
+- The checksum is compared after the size and content checks, in the read that computes the SHA-256, and before anything is recorded for a replacement or published.
+- A download that does not match is removed with its `.kei-tmp` file, and the next one starts at byte 0. When the file cannot be removed, the copy fails, because resuming it would make its bytes pass for a second download.
+- The same bytes twice in a row are published with a warning. At least one more download is made even when retries are off, since only a second one can tell a damaged download from a checksum kei misreads.
+- Different bytes each time use the normal retries and pauses, then the copy is marked failed and stays owed. Nothing is published.
+- A checksum that is not 21 bytes starting with `0x01` is not compared, and the other checks decide.
+- Checksums never appear in logs or reports.
 
 #### `ADOPTION_NEEDS_ONE_CLAIMANT`
 

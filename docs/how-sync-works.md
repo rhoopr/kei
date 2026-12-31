@@ -45,17 +45,22 @@ kei downloads each file to a temporary `.kei-tmp` file beside its final path. Be
 - the number of bytes matches what iCloud said, both for this response and for the file's size in iCloud;
 - the file is not empty;
 - the file is not an error page: a response that says it is HTML or JSON, or a file that starts like a web page or a JSON error, is rejected, and so is XML or any other JSON in place of a photo or video;
-- the first bytes match the file type for JPEG, PNG, GIF, TIFF, DNG, WebP, HEIC, HEIF, MP4, M4V and MOV. If they match another of these types instead, kei logs a warning and saves the file anyway. If they match none, kei saves the complete file too, with a warning that asks you to check it. Other file types are not checked this way.
+- the first bytes match the file type for JPEG, PNG, GIF, TIFF, DNG, WebP, HEIC, HEIF, MP4, M4V and MOV. If they match another of these types instead, kei logs a warning and saves the file anyway. If they match none, kei saves the complete file too, with a warning that asks you to check it. Other file types are not checked this way;
+- the file's bytes match the checksum iCloud gave for it.
+
+When the checksum does not match, kei discards the download and downloads the file again from the start. If iCloud sends exactly the same bytes a second time, kei saves them with a warning that asks you to check the file: Apple does not document the checksum, and one kei cannot confirm must not keep a photo out of your backup. If the bytes are different each time, the copy is marked failed and a later sync tries again. A checksum in a format kei does not know is not compared.
+
+The checksum was checked against several hundred real files up to 4.1 GB. GIFs and larger files were not among them.
 
 A rejected download is not published and counts as a failed attempt. A download that passes is flushed to disk and published under its final name without replacing any file already there. kei then syncs the folder (on Linux and macOS) and records the file's SHA-256. See [Storage support](storage.md#publishing-a-download-without-replacing-anything) for what happens when a file is already there.
 
-iCloud does not give a content checksum that kei can compare with. The SHA-256 kei records is of the file it saved. `kei verify --checksums` compares each file with that SHA-256, which finds files changed or damaged after kei saved them.
+The SHA-256 kei records is of the file it saved, not a value from iCloud. `kei verify --checksums` compares each file with that SHA-256, which finds files changed or damaged after kei saved them.
 
 ## Retries
 
 Retries happen at three levels:
 
-- **Within a download.** A download that fails with HTTP 429, an HTTP 5xx status, a network error, a wrong size or rejected content is tried up to 3 more times. The pause starts at about 5 seconds and doubles, up to about 60 seconds. A disk error is not retried this way.
+- **Within a download.** A download that fails with HTTP 429, an HTTP 5xx status, a network error, a wrong size, rejected content or a checksum that does not match is tried up to 3 more times. The pause starts at about 5 seconds and doubles, up to about 60 seconds. A disk error is not retried this way.
 - **Within a cycle.** When iCloud refuses a download link, kei fetches a fresh link once and tries again in the same cycle. A second refusal marks the copy failed.
 - **Across cycles.** A failed copy is tried again on each of the next three cycles, then after an hour, with the wait doubling up to once a day. A new version of the photo in iCloud resets the wait.
 

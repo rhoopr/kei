@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use rusqlite::Connection;
 use serde_json::{Value, json};
+use sha1::Sha1;
 use sha2::{Digest, Sha256};
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
@@ -46,6 +47,14 @@ pub fn corpus(file: &str) -> Vec<u8> {
             .join(file),
     )
     .unwrap()
+}
+
+/// The `fileChecksum` iCloud gives a file holding `bytes`.
+pub fn icloud_checksum(bytes: &[u8]) -> String {
+    let hash = Sha1::new_with_prefix(b"com.apple.XattrObjectSalt\0com.apple.DataObjectSalt\0")
+        .chain_update(bytes)
+        .finalize();
+    base64::engine::general_purpose::STANDARD.encode([&[0x01], hash.as_slice()].concat())
 }
 
 pub fn photo(name: &str, filename: &str, file: &str) -> Photo {
@@ -181,8 +190,7 @@ impl FakeICloud {
                 gone(photo.name.clone()),
             ];
         }
-        let checksum =
-            base64::engine::general_purpose::STANDARD.encode(Sha256::digest(&photo.bytes));
+        let checksum = icloud_checksum(&photo.bytes);
         [
             json!({"recordName": format!("{}-master", photo.name), "recordType": "CPLMaster", "zoneID": zone,
             "fields": {
@@ -515,8 +523,7 @@ impl Fixture {
                 .find(|photo| row.path.ends_with(&photo.filename))
                 .cloned()
                 .unwrap();
-            let checksum =
-                base64::engine::general_purpose::STANDARD.encode(Sha256::digest(&photo.bytes));
+            let checksum = icloud_checksum(&photo.bytes);
             let local = self.photos_dir.join(&row.path);
             conn.execute(
                 "INSERT INTO assets(library, id, version_size, checksum, filename, created_at,

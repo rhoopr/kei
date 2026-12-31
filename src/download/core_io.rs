@@ -10,8 +10,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::error::DownloadError;
 use super::file::{
-    DownloadClient, DownloadLimits, DownloadOpts, ExistingFileFingerprint, FinalPublication,
-    PublicationOutcome, download_file,
+    DownloadClient, DownloadLimits, DownloadOpts, DownloadedFile, ExistingFileFingerprint,
+    FinalPublication, IcloudChecksum, PublicationOutcome, download_file,
 };
 use super::filter::{PathDerivationConfig, derive_expected_paths, is_asset_filtered};
 use crate::icloud::photos::PhotoAsset;
@@ -106,15 +106,89 @@ pub(crate) struct Fetch<'a, C> {
     pub(crate) bandwidth: Option<&'a super::BandwidthLimiter>,
 }
 
-/// Download one copy, verify it, publish it and sync its parent directory.
-/// Returns the published bytes' SHA-256 and the bytes received. Before replacing
-/// an existing copy, `before_replace` receives the verified bytes' SHA-256
-/// so the caller can record them first.
-pub(crate) async fn fetch<C: DownloadClient>(
-    request: Fetch<'_, C>,
-    before_replace: impl AsyncFnOnce(&str) -> anyhow::Result<()>,
-) -> Result<Fetched, FetchError> {
-    let result = download_file(
+/// Download one copy to its staging file and check it against iCloud's
+/// checksum. Returns the file, its fingerprint and every byte received.
+// CONTRACT: DOWNLOAD_CHECKED_AGAINST_ICLOUD_CHECKSUM
+// A download that does not match is discarded and downloaded again from the
+// start. It is kept without a match only when iCloud's checksum has an
+// unknown format, or when two downloads in a row gave the same bytes: then
+// the formula, not the download, is the likely cause, and a checksum kei
+// cannot confirm must never keep a photo out of the backup.
+async fn download_checked<C: DownloadClient>(
+    request: &Fetch<'_, C>,
+) -> Result<(DownloadedFile, ExistingFileFingerprint, u64), FetchError> {
+    let expected = IcloudChecksum::parse(request.checksum);
+    let mut received = 0;
+    let mut refused = None;
+    let mut attempt = 0;
+    loop {
+        let downloaded = download_staged(request).await?;
+        received += downloaded.bytes_fetched;
+        let (fingerprint, actual) = downloaded.fingerprint().await.map_err(FetchError::Failed)?;
+        // The transfer counted the bytes it wrote. The file itself is longer
+        // when an earlier release of kei with its own data folder, which
+        // appends, wrote to the same partial file.
+        if fingerprint.size != request.size {
+            downloaded.discard().await;
+            return Err(FetchError::Failed(
+                DownloadError::ContentLengthMismatch {
+                    path: request.path.display().to_string().into(),
+                    expected: request.size,
+                    received: fingerprint.size,
+                }
+                .into(),
+            ));
+        }
+        if expected.is_none_or(|expected| expected == actual) {
+            return Ok((downloaded, fingerprint, received));
+        }
+        if refused == Some(fingerprint.sha256) {
+            tracing::warn!(target: "kei::download::file",
+                path = %request.path.display(),
+                "iCloud sent the same file twice, but it does not match iCloud's checksum. kei saves it anyway; open it to check that it is not damaged"
+            );
+            return Ok((downloaded, fingerprint, received));
+        }
+        refused = Some(fingerprint.sha256);
+        // A damaged file left at the staging path would be resumed, and its
+        // bytes would then pass for a second download.
+        if !downloaded.discard().await {
+            return Err(FetchError::Failed(anyhow::anyhow!(
+                "The download of {} does not match iCloud's checksum, and kei could not remove \
+                 its temporary file",
+                request.path.display()
+            )));
+        }
+        // One more download is made even without retries: only a second one
+        // can tell a damaged download from a checksum kei misreads.
+        if attempt >= request.retry.max_retries.max(1) {
+            return Err(FetchError::Failed(
+                DownloadError::ChecksumMismatch {
+                    path: request.path.display().to_string().into(),
+                }
+                .into(),
+            ));
+        }
+        let delay = request.retry.delay_for_retry(attempt);
+        tracing::warn!(target: "kei::download::file",
+            path = %request.path.display(),
+            retry_delay_secs = delay.as_secs(),
+            "The download does not match iCloud's checksum, so it may be damaged; downloading it again from the start"
+        );
+        tokio::select! {
+            biased;
+            () = request.cancel.cancelled() => return Err(FetchError::Interrupted),
+            () = tokio::time::sleep(delay) => {}
+        }
+        attempt += 1;
+    }
+}
+
+/// Download one copy to its staging file, with the transfer's own retries.
+async fn download_staged<C: DownloadClient>(
+    request: &Fetch<'_, C>,
+) -> Result<DownloadedFile, FetchError> {
+    download_file(
         request.client,
         request.url,
         request.path,
@@ -130,28 +204,23 @@ pub(crate) async fn fetch<C: DownloadClient>(
             bandwidth_limiter: request.bandwidth,
         },
     )
-    .await;
-    let mut downloaded = match result {
-        Ok(downloaded) => downloaded,
-        Err(DownloadError::Interrupted { .. }) => return Err(FetchError::Interrupted),
-        Err(error) if error.is_refused_url() => return Err(FetchError::Expired),
-        Err(error) => return Err(FetchError::Failed(error.into())),
-    };
-    let fingerprint = downloaded.fingerprint().await.map_err(FetchError::Failed)?;
-    // The transfer counted the bytes it wrote. The file itself is longer when
-    // an earlier release of kei with its own data folder, which appends,
-    // wrote to the same partial file.
-    if fingerprint.size != request.size {
-        downloaded.discard().await;
-        return Err(FetchError::Failed(
-            DownloadError::ContentLengthMismatch {
-                path: request.path.display().to_string().into(),
-                expected: request.size,
-                received: fingerprint.size,
-            }
-            .into(),
-        ));
-    }
+    .await
+    .map_err(|error| match error {
+        DownloadError::Interrupted { .. } => FetchError::Interrupted,
+        error if error.is_refused_url() => FetchError::Expired,
+        error => FetchError::Failed(error.into()),
+    })
+}
+
+/// Download one copy, verify it, publish it and sync its parent directory.
+/// Returns the published bytes' SHA-256 and the bytes received. Before replacing
+/// an existing copy, `before_replace` receives the verified bytes' SHA-256
+/// so the caller can record them first.
+pub(crate) async fn fetch<C: DownloadClient>(
+    request: Fetch<'_, C>,
+    before_replace: impl AsyncFnOnce(&str) -> anyhow::Result<()>,
+) -> Result<Fetched, FetchError> {
+    let (mut downloaded, fingerprint, received) = Box::pin(download_checked(&request)).await?;
     downloaded
         .set_times(file_times(request.modified))
         .await
@@ -201,7 +270,7 @@ pub(crate) async fn fetch<C: DownloadClient>(
         .map_err(|error| FetchError::Failed(error.into()))?;
     Ok(Fetched {
         sha256,
-        bytes: downloaded.bytes_fetched,
+        bytes: received,
     })
 }
 
@@ -211,7 +280,7 @@ pub(crate) struct Fetched {
     /// The saved bytes' SHA-256, lowercase hex.
     pub(crate) sha256: String,
     /// Bytes received from the server for this copy; a resumed download
-    /// counts only the rest.
+    /// counts only the rest, and one discarded for its checksum counts too.
     pub(crate) bytes: u64,
 }
 

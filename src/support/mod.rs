@@ -189,7 +189,7 @@ pub(crate) fn download_error_fields(
         DownloadError::ContentLengthMismatch { .. } => {
             json!({"operation": operation, "class": "size_mismatch"})
         }
-        DownloadError::InvalidContent { .. } => {
+        DownloadError::InvalidContent { .. } | DownloadError::ChecksumMismatch { .. } => {
             json!({"operation": operation, "class": "invalid_content"})
         }
         DownloadError::Other(error) => classify_support_error(operation, error),
