@@ -969,3 +969,63 @@ async fn contract_adoption_needs_one_claimant_third_photo_and_import_existing_se
         assert_eq!(report.zones[0].plan.contested, 1, "{report:?}");
     }
 }
+
+/// Regression test (#1508): when an earlier cycle left a contested file alone,
+/// and a later cycle plans a non-matching photo before the matching owner and
+/// another record of the same version in one batch, the matching owner clears
+/// `taken.contested` so `plan.contested` stays 0 and the duplicate record takes
+/// a collision name instead of hitting a UNIQUE path error.
+#[tokio::test]
+async fn contract_adoption_needs_one_claimant_later_cycle_batch_clears_contested_for_proven_owner()
+{
+    let (a, b, c, d) = (jpeg("aaaa"), jpeg("bbbb"), jpeg("cccc"), jpeg("dddd"));
+
+    // Cycle 1: A1 (a) and A2 (b) contest IMG_0001.JPG holding d -> leave it untracked.
+    let h = Harness::new().await;
+    for (m, asst, bytes) in [("M1", "A1", &a), ("M2", "A2", &b)] {
+        let master = h.master(m, "IMG_0001.JPG", bytes).await;
+        h.push(master);
+        h.push(asset(asst, m));
+    }
+    write_files(&h, &[("2023/IMG_0001.JPG", d.clone())]);
+    let first = h.run().await;
+    assert_eq!(
+        (
+            first.zones[0].drain.adopted,
+            first.zones[0].drain.downloaded
+        ),
+        (0, 2),
+        "{first:?}"
+    );
+    assert_eq!(first.zones[0].plan.contested, 1);
+
+    // Cycle 2: one batch has A3 (c, mismatch), A4 (d, proven owner), and A5 (d,
+    // another record of the same version). A4 adopts IMG_0001.JPG, A3 and A5
+    // download to collision names, and `plan.contested` is 0.
+    let m3 = h.master("M3", "IMG_0001.JPG", &c).await;
+    let m4 = h.master("M4", "IMG_0001.JPG", &d).await;
+    let m5 = h.master("M5", "IMG_0001.JPG", &d).await;
+    h.push(m3);
+    h.push(asset("A3", "M3"));
+    h.push(m4);
+    h.push(asset("A4", "M4"));
+    h.push(m5);
+    h.push(asset("A5", "M5"));
+
+    let second = h.run().await;
+    assert!(second.complete(), "{second:?}");
+    assert_eq!(
+        (
+            second.zones[0].drain.adopted,
+            second.zones[0].drain.downloaded
+        ),
+        (1, 2),
+        "{second:?}"
+    );
+    assert_eq!(second.zones[0].plan.contested, 0, "{second:?}");
+    let owned = row_at(&h, "2023/IMG_0001.JPG").await;
+    assert_eq!(owned.asset, "A4");
+    assert!(owned.may_replace);
+    assert_eq!(sorted_files(&h.photos()).len(), 5);
+    assert_quiet(&h, 0).await;
+}

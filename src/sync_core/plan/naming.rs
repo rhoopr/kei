@@ -215,6 +215,9 @@ pub(super) async fn choose_path(
                 if !contests {
                     match listed_as_written(directory, &components, &mut taken.listings).await {
                         Ok(true) => {
+                            if proven {
+                                taken.contested.remove(&candidate);
+                            }
                             return Ok(Some(Chosen {
                                 path: candidate,
                                 adopt: true,
@@ -314,6 +317,9 @@ async fn contests_claim(
         checksum,
         ..
     } = *collision;
+    if matches!(taken.adopted.get(candidate), Some(claim) if claim.proven) {
+        return Ok(Contest::HolderProven);
+    }
     if taken.contested.get(candidate) == Some(&size) {
         if file_matches_checksum(directory, candidate, size, checksum, taken).await {
             let components: Vec<&str> = candidate.split('/').collect();
@@ -329,7 +335,6 @@ async fn contests_claim(
         return Ok(Contest::Contested);
     }
     let holder = match taken.adopted.get(candidate) {
-        Some(claim) if claim.proven => return Ok(Contest::HolderProven),
         Some(claim) if claim.size == size && claim.checksum != checksum && claim.asset != asset => {
             Some((
                 None,
