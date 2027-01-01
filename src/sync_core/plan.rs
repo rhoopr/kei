@@ -417,14 +417,21 @@ impl Walk<'_> {
                 );
             }
             // A claim given up earlier in this batch is not in the state
-            // yet: its copy is planned at its new name instead.
+            // yet: its copy is planned at its new name instead. Scope by
+            // `claim.asset` so a newcomer that took over `claim.from` in the
+            // same batch keeps its adopted path.
             let mut given_up = Vec::new();
             for claim in taken.given_up {
                 let Some(id) = claim.row else {
-                    for file in plans.iter_mut().flat_map(|(_, wanted, _)| wanted) {
-                        if file.adopt && file.path == claim.from {
-                            file.path.clone_from(&claim.to);
-                            file.adopt = false;
+                    for (asset_name, wanted, _) in &mut plans {
+                        if *asset_name != claim.asset {
+                            continue;
+                        }
+                        for file in wanted {
+                            if file.adopt && file.path == claim.from {
+                                file.path.clone_from(&claim.to);
+                                file.adopt = false;
+                            }
                         }
                     }
                     continue;
@@ -628,12 +635,12 @@ async fn plan_asset(
             let mut imported = None;
             let mut row = None;
             let mut missing = false;
-            let (path, adopt) =
+            let (path, adopt, proven) =
                 if let Some(existing) = matching_row(&existing, &claimed, &placement.key, &file) {
                     claimed.insert(existing.id);
                     row = Some(existing.id);
                     missing = comes_back_without_file(&config.directory, existing).await;
-                    (existing.path.clone(), false)
+                    (existing.path.clone(), false, false)
                 } else if let Some(copy) = carried_over(
                     state,
                     &config.directory,
@@ -647,7 +654,7 @@ async fn plan_asset(
                 {
                     let path = copy.path.clone();
                     imported = Some(copy);
-                    (path, false)
+                    (path, false, false)
                 } else {
                     let Some(chosen) = choose_path(
                         state,
@@ -667,7 +674,7 @@ async fn plan_asset(
                     else {
                         return Ok(Plan::Wait(Wait::Path));
                     };
-                    chosen
+                    (chosen.path, chosen.adopt, chosen.proven)
                 };
             taken.insert(&path);
             if adopt {
@@ -678,6 +685,7 @@ async fn plan_asset(
                         asset_id: photo.id().to_owned(),
                         size: file.size,
                         checksum: file.checksum.clone(),
+                        proven,
                     },
                 );
             }

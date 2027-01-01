@@ -223,7 +223,10 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        state.mark_adopted(row.id, &sha256, false).await.unwrap();
+        state
+            .mark_adopted(row.id, &sha256, false, false)
+            .await
+            .unwrap();
         let token = format!("{sha256}:{size}");
 
         inspect(&state, &photos, &path, Some(&token)).await.unwrap();
@@ -273,7 +276,10 @@ mod tests {
             .await
             .unwrap();
         let row = state.file_at("b.jpg").await.unwrap().unwrap();
-        state.mark_adopted(row.id, &sha256, false).await.unwrap();
+        state
+            .mark_adopted(row.id, &sha256, false, false)
+            .await
+            .unwrap();
         state.mark_modified(row.id).await.unwrap();
         inspect(&state, &photos, &other, Some(&token))
             .await

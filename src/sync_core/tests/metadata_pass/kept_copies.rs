@@ -6,8 +6,17 @@ async fn held(h: &Harness) -> state::HeldCopies {
     h.state().await.held_copies().await.unwrap()
 }
 
-/// #1048: kei does not embed metadata into a file sync found in place;
-/// its sidecar is still written. After `kei import-existing` the next
+/// A valid JPEG with the exact same byte length as [`small_jpeg`] but different
+/// contents, so sync adopts it by name and size without proving it against
+/// iCloud's checksum.
+fn unproven_small_jpeg() -> Vec<u8> {
+    let mut bytes = small_jpeg();
+    bytes[15] = 0x47;
+    bytes
+}
+
+/// #1048 / #1452: kei does not embed metadata into an unproven file sync found
+/// in place; its sidecar is still written. After `kei import-existing` the next
 /// sync embeds it.
 #[tokio::test]
 #[tracing_test::traced_test]
@@ -18,14 +27,15 @@ async fn contract_adopted_copy_replace_requires_explicit_import_embedded_metadat
     let m1 = h.master("M1", "IMG_0001.JPG", &small_jpeg()).await;
     h.push(m1);
     h.push(favorite("A1", "M1", true));
-    write_files(&h, &[("2023/IMG_0001.JPG", small_jpeg())]);
+    let found = unproven_small_jpeg();
+    write_files(&h, &[("2023/IMG_0001.JPG", found.clone())]);
 
     let report = h.run().await;
     assert!(report.complete(), "{report:?}");
     assert_eq!(report.zones[0].drain.adopted, 1);
     assert_eq!(report.zones[0].metadata.held, 1, "{report:?}");
     assert_eq!(report.zones[0].metadata.failed, 0, "{report:?}");
-    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), small_jpeg());
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), found);
     assert_eq!(
         sorted_files(&h.photos()),
         ["2023/IMG_0001.JPG", "2023/IMG_0001.JPG.xmp"],
@@ -34,7 +44,7 @@ async fn contract_adopted_copy_replace_requires_explicit_import_embedded_metadat
     assert!(logs_contain("their sidecars were still written"));
     assert_eq!(
         recorded(&h, "2023/IMG_0001.JPG").await,
-        (Some(sha256_hex(&small_jpeg())), FileState::Done)
+        (Some(sha256_hex(&found)), FileState::Done)
     );
     assert_eq!(held(&h).await.not_written_by_kei, 1);
     let before = snapshot(&h.photos());
@@ -54,12 +64,41 @@ async fn contract_adopted_copy_replace_requires_explicit_import_embedded_metadat
     let report = h.run().await;
     assert_eq!(report.zones[0].metadata.written, 1, "{report:?}");
     let written = h.file("2023/IMG_0001.JPG").unwrap();
-    assert_ne!(written, small_jpeg());
+    assert_ne!(written, found);
     assert_eq!(
         recorded(&h, "2023/IMG_0001.JPG").await,
         (Some(sha256_hex(&written)), FileState::Done)
     );
     assert_eq!(held(&h).await, state::HeldCopies::default());
+    let quiet = h.run().await;
+    assert_eq!(quiet.zones[0].metadata, Default::default(), "{quiet:?}");
+}
+
+/// #1452 PR 3: a file sync finds in place whose bytes match iCloud's checksum
+/// is proven to be iCloud's bytes, so opt-in metadata embedding runs directly
+/// without holding the file as "not written by kei; needs you".
+#[tokio::test]
+async fn contract_adopted_copy_replace_requires_explicit_import_proven_found_file_embeds_immediately()
+ {
+    let h = Harness::new().await;
+    *h.tweak.lock().unwrap() = Some(rating_and_sidecar);
+    let m1 = h.master("M1", "IMG_0001.JPG", &small_jpeg()).await;
+    h.push(m1);
+    h.push(favorite("A1", "M1", true));
+    write_files(&h, &[("2023/IMG_0001.JPG", small_jpeg())]);
+
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.zones[0].drain.adopted, 1);
+    assert_eq!(report.zones[0].metadata.held, 0, "{report:?}");
+    assert_eq!(report.zones[0].metadata.written, 1, "{report:?}");
+    assert_eq!(held(&h).await, state::HeldCopies::default());
+    let written = h.file("2023/IMG_0001.JPG").unwrap();
+    assert_ne!(written, small_jpeg());
+    assert_eq!(
+        recorded(&h, "2023/IMG_0001.JPG").await,
+        (Some(sha256_hex(&written)), FileState::Done)
+    );
     let quiet = h.run().await;
     assert_eq!(quiet.zones[0].metadata, Default::default(), "{quiet:?}");
 }
@@ -130,7 +169,7 @@ async fn an_embedded_write_keeps_the_copy_permissions() {
     );
 }
 
-/// #1048: a copy kept from an iCloud update leaves the backup
+/// #1048 / #1452: an unproven copy kept from an iCloud update leaves the backup
 /// incomplete with `needs_you`, and the recorded run follows. A copy
 /// whose embedded metadata was held stays complete: metadata never
 /// affects the backup. Neither is a failure. Handing the copy over and
@@ -142,9 +181,10 @@ async fn a_copy_kept_from_a_newer_version_leaves_the_backup_incomplete_until_han
     let m1 = h.master("M1", "IMG_0001.JPG", &small_jpeg()).await;
     h.push(m1);
     h.push(favorite("A1", "M1", true));
-    write_files(&h, &[("2023/IMG_0001.JPG", small_jpeg())]);
+    let found = unproven_small_jpeg();
+    write_files(&h, &[("2023/IMG_0001.JPG", found.clone())]);
 
-    // Sync adopts the file on its own and holds only its metadata rewrite.
+    // Sync adopts the unproven file on its own and holds only its metadata rewrite.
     let report = h.run().await;
     assert_eq!(report.zones[0].drain.adopted, 1, "{report:?}");
     assert_eq!(report.zones[0].metadata.held, 1, "{report:?}");
@@ -174,7 +214,7 @@ async fn a_copy_kept_from_a_newer_version_leaves_the_backup_incomplete_until_han
     );
     assert_eq!(report.health_problem(), None);
     assert_eq!(media_requests(&h).await, media, "nothing was downloaded");
-    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), small_jpeg());
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), found);
     assert_eq!(super::last_outcome(&h).await.as_deref(), Some("incomplete"));
     let state = h.state().await;
     assert_eq!(state.completeness().await.unwrap().needs_you, 1);
@@ -210,7 +250,7 @@ async fn a_copy_kept_from_a_newer_version_leaves_the_backup_incomplete_until_han
     assert_eq!(super::last_outcome(&h).await.as_deref(), Some("complete"));
     assert_eq!(held(&h).await, state::HeldCopies::default());
     let written = h.file("2023/IMG_0001.JPG").unwrap();
-    assert_ne!(written, small_jpeg());
+    assert_ne!(written, found);
     assert_eq!(
         recorded(&h, "2023/IMG_0001.JPG").await,
         (Some(sha256_hex(&written)), FileState::Done)
