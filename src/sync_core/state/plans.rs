@@ -66,6 +66,25 @@ impl State {
         .await
     }
 
+    /// Whether another copy row (not `row_id`), or a carried-over copy not yet
+    /// taken over, holds a path whose [`paths::path_key`] is `key`.
+    pub(crate) async fn path_key_taken_by_other(
+        &self,
+        key: &str,
+        row_id: i64,
+    ) -> anyhow::Result<bool> {
+        let key = key.to_owned();
+        self.with(move |conn| {
+            Ok(conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM files WHERE path_key = ?1 AND id != ?2)
+                     OR EXISTS (SELECT 1 FROM imported WHERE path_key = ?1)",
+                params![key, row_id],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+    }
+
     /// Whether a copy row, or a carried-over copy not yet taken over, holds
     /// a path whose [`paths::path_key`] is `key` and recorded `sha256` for
     /// its file.

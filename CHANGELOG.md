@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `kei import-existing --match-adjacent-days` now finds and adopts existing files in adjacent date folders (and under other filenames in the expected folder) when their contents match iCloud's checksum, keeping the files at their current paths without moving or deleting them. Add `--offline` to run this against an already-imported state database without signing in or listing iCloud again, and `--dry-run` to preview verified matches first ([#1502](https://github.com/rhoopr/kei/issues/1502)).
+
 ### Fixed
 
 - kei now compares every download with iCloud's checksum before it saves the file. Before, a download damaged on the way was saved and counted as backed up when its size was right. A damaged download is now downloaded again, and marked failed if it keeps arriving damaged ([#1476](https://github.com/rhoopr/kei/issues/1476)).

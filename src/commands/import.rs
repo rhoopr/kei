@@ -11,13 +11,14 @@ use crate::systemd::SystemdNotifier;
 
 use crate::startup::{init_photos_service, resolve_libraries};
 
+use super::{LISTING_CAP, print_truncation_tail};
+
 pub(crate) async fn run_import_existing(
     args: cli::ImportArgs,
     globals: &config::GlobalArgs,
     toml: Option<&config::TomlConfig>,
     input_mode: crate::InputMode,
 ) -> anyhow::Result<()> {
-    let sources = config::resolve_password_sources(globals, &args.password, toml)?;
     let shutdown_token = crate::shutdown::install_signal_handler(
         SystemdNotifier::new(false),
         crate::personality::Mode::Off,
@@ -36,6 +37,11 @@ pub(crate) async fn run_import_existing(
         ),
     }
 
+    if args.offline {
+        return run_import_adjacent_offline(args, globals, toml, path_config, shutdown_token).await;
+    }
+
+    let sources = config::resolve_password_sources(globals, &args.password, toml)?;
     let (username, password, domain, cookie_directory) =
         config::resolve_auth(globals, &args.password, toml)?;
     let location =
@@ -102,26 +108,7 @@ pub(crate) async fn run_import_existing(
         }
         None => crate::sync_core::access::open_or_create(&location, &owner, &directory).await?,
     };
-    let core = crate::sync_core::CoreConfig {
-        directory: directory.clone(),
-        paths: path_config,
-        albums: selection.albums.clone(),
-        smart_folders: selection.smart_folders.clone(),
-        unfiled: selection.unfiled,
-        temp_suffix: ".kei-part".to_owned(),
-        concurrency: 4,
-        retry: retry::RetryConfig::default(),
-        transfer: if args.dry_run {
-            crate::sync_core::Transfer::None
-        } else {
-            crate::sync_core::Transfer::AdoptOnly
-        },
-        bandwidth: None,
-        metadata: None,
-        refresh_metadata: false,
-        min_free_bytes: crate::disk_space::MIN_FREE_BYTES,
-        personality: crate::personality::Mode::Off,
-    };
+    let core = build_import_core_config(directory, path_config, &selection, args.dry_run);
     let client = shared_session.read().await.download_client().clone();
     let library_names: Vec<&str> = libraries
         .iter()
@@ -129,23 +116,37 @@ pub(crate) async fn run_import_existing(
         .collect();
     let unshortened_folders = find_unshortened_library_folders(&core, &library_names).await;
     warn_unshortened_library_folders(&core.directory, &unshortened_folders);
-    let (report, granted) = match import_cycle(&state, &libraries, &core, &client, &shutdown_token)
+    let (report, granted) =
+        match import_cycle(&state, &libraries, &core, &client, &shutdown_token).await {
+            Ok(result) => result,
+            Err(failure) => {
+                cleanup_after_failure(state, scratch.as_deref()).await;
+                return Err(failure);
+            }
+        };
+
+    let adjacent = if args.match_adjacent_days {
+        let zones: Vec<String> = library_names
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect();
+        match crate::sync_core::adjacent::match_adjacent_days(
+            &state,
+            &core,
+            &zones,
+            args.dry_run,
+            &shutdown_token,
+        )
         .await
-    {
-        Ok(result) => result,
-        Err(failure) => {
-            // Close the state, and remove a preview's scratch copy, first.
-            // The failure is what to report, whatever the cleanup does.
-            if let Err(error) = state.close().await {
-                tracing::warn!(error = %format!("{error:#}"), "Could not close the state database after import-existing failed; its error follows");
+        {
+            Ok(adjacent) => Some(adjacent),
+            Err(failure) => {
+                cleanup_after_failure(state, scratch.as_deref()).await;
+                return Err(failure);
             }
-            if let Some(scratch) = &scratch
-                && let Err(error) = remove_scratch(scratch).await
-            {
-                tracing::warn!(error = %format!("{error:#}"), "Could not delete the temporary state database copy made for --dry-run; the next dry run removes it");
-            }
-            return Err(failure);
         }
+    } else {
+        None
     };
 
     let files = state.list_files(&[]).await?;
@@ -158,13 +159,35 @@ pub(crate) async fn run_import_existing(
     if let Some(scratch) = &scratch {
         state.close().await?;
         remove_scratch(scratch).await?;
+        if let Some(adjacent) = &adjacent {
+            print_adjacent_listings(&core.directory, adjacent);
+        }
         println!("Dry run: the state database was not changed.");
         println!("  Local files that match a photo: {}", count("adopt"));
+        if let Some(adjacent) = &adjacent {
+            print_adjacent_summary_lines(adjacent, true);
+        }
         println!("  Already recorded:               {}", count("done"));
-        println!("  Copies with no local file yet:  {}", count("pending"));
+        let pending = count("pending").saturating_sub(
+            adjacent
+                .as_ref()
+                .map_or(0, |report| report.matched_pending()),
+        );
+        println!("  Copies with no local file yet:  {pending}");
     } else {
         let adopted: u64 = report.zones.iter().map(|zone| zone.drain.adopted).sum();
+        let adjacent_adopted = adjacent
+            .as_ref()
+            .map_or(0, |report| report.matched.len() as u64);
         println!("Adopted {adopted} existing local files.");
+        if let Some(adjacent) = &adjacent {
+            println!(
+                "Adopted {} verified local files from adjacent or planned folders ({}).",
+                adjacent.matched.len(),
+                crate::sync_stats::approximate_size(adjacent.matched_bytes),
+            );
+            print_adjacent_summary_lines(adjacent, false);
+        }
         if granted.copies > 0 {
             println!(
                 "  Found by an earlier sync: {} (kei now updates these like its own downloads \
@@ -172,9 +195,10 @@ pub(crate) async fn run_import_existing(
                 granted.copies, granted.released
             );
         }
+        let total_adopted = adopted.saturating_add(adjacent_adopted);
         println!(
             "  Already recorded:              {}",
-            count("done").saturating_sub(usize::try_from(adopted).unwrap_or(usize::MAX))
+            count("done").saturating_sub(usize::try_from(total_adopted).unwrap_or(usize::MAX))
         );
         println!(
             "  Copies with no local file yet: {} (run `kei sync` to download them)",
@@ -194,6 +218,248 @@ pub(crate) async fn run_import_existing(
         }
     }
     Ok(())
+}
+
+/// Offline adjacent-day discovery and adoption against an existing state
+/// database, without signing in to iCloud.
+async fn run_import_adjacent_offline(
+    args: cli::ImportArgs,
+    globals: &config::GlobalArgs,
+    toml: Option<&config::TomlConfig>,
+    path_config: PathDerivationConfig,
+    shutdown_token: tokio_util::sync::CancellationToken,
+) -> anyhow::Result<()> {
+    let directory = path_config.directory.to_path_buf();
+    let (username, _, domain, cookie_directory) =
+        config::resolve_auth(globals, &cli::PasswordArgs::default(), toml)?;
+    config::require_apple_id(&username)?;
+    let location =
+        crate::sync_core::access::Location::resolve(&cookie_directory, &username, domain.as_str())
+            .await?;
+    let owner = crate::account::AccountOwner::configured(&username, domain.as_str());
+    let toml_filters = toml.and_then(|t| t.filters.as_ref());
+    let selection = config::resolve_selection(args.libraries.clone(), toml_filters)?;
+
+    let (_lock_guard, state) = if args.dry_run {
+        let lock = crate::sync_core::access::AccountLock {
+            cookie_dir: &cookie_directory,
+            username: &username,
+            realm: domain.as_str(),
+        };
+        let state =
+            crate::sync_core::access::open_unlocked(&location, &owner, Some(&directory), lock)
+                .await?;
+        (None, state)
+    } else {
+        let guard = auth::session::SessionStateGuard::acquire(
+            &cookie_directory,
+            &username,
+            domain.as_str(),
+        )
+        .await?;
+        let state = crate::sync_core::access::open(&location, &owner, Some(&directory)).await?;
+        (Some(guard), state)
+    };
+    let Some(state) = state else {
+        anyhow::bail!(
+            "No state database was found for this account. Run `kei import-existing` once without `--offline` first, then run it again with `--match-adjacent-days --offline`."
+        );
+    };
+
+    let recorded_zones: Vec<String> = state
+        .zones()
+        .await?
+        .into_iter()
+        .map(|row| row.zone)
+        .collect();
+    for entry in &selection.libraries.named {
+        let matched = recorded_zones.iter().any(|zone| {
+            let truncated = crate::download::paths::truncate_library_zone(zone);
+            crate::selection::library_entry_matches_zone(entry, zone, truncated)
+        });
+        if !matched {
+            state.close().await?;
+            anyhow::bail!(
+                "Library \"{entry}\" is not recorded in the state database yet. Run `kei import-existing` without `--offline` first, or check `--library` and `[filters].libraries`."
+            );
+        }
+    }
+    let zones: Vec<String> = recorded_zones
+        .into_iter()
+        .filter(|zone| selection.libraries.selects_zone(zone))
+        .collect();
+    if zones.is_empty() {
+        state.close().await?;
+        anyhow::bail!(
+            "No matching libraries are recorded in the state database yet. Run `kei import-existing` without `--offline` first, or check `--library` and `[filters].libraries`."
+        );
+    }
+
+    let core = build_import_core_config(directory, path_config, &selection, args.dry_run);
+    let adjacent = match crate::sync_core::adjacent::match_adjacent_days(
+        &state,
+        &core,
+        &zones,
+        args.dry_run,
+        &shutdown_token,
+    )
+    .await
+    {
+        Ok(report) => report,
+        Err(failure) => {
+            cleanup_after_failure(state, None).await;
+            return Err(failure);
+        }
+    };
+
+    let counts = state.zone_wanted_state_counts(zones).await?;
+    state.close().await?;
+
+    if args.dry_run {
+        print_adjacent_listings(&core.directory, &adjacent);
+        println!("Dry run: the state database was not changed.");
+        print_adjacent_summary_lines(&adjacent, true);
+        println!("  Already recorded:               {}", counts.done);
+        let remaining = counts.pending.saturating_sub(adjacent.matched_pending());
+        println!("  Copies with no local file yet:  {remaining}");
+    } else {
+        println!(
+            "Adopted {} verified local files from adjacent or planned folders ({}).",
+            adjacent.matched.len(),
+            crate::sync_stats::approximate_size(adjacent.matched_bytes),
+        );
+        print_adjacent_summary_lines(&adjacent, false);
+        println!(
+            "  Already recorded:              {}",
+            counts.done.saturating_sub(adjacent.matched.len())
+        );
+        println!(
+            "  Copies with no local file yet: {} (run `kei sync` to download them)",
+            counts.pending
+        );
+    }
+    Ok(())
+}
+
+fn build_import_core_config(
+    directory: std::path::PathBuf,
+    paths: PathDerivationConfig,
+    selection: &crate::selection::Selection,
+    dry_run: bool,
+) -> crate::sync_core::CoreConfig {
+    crate::sync_core::CoreConfig {
+        directory,
+        paths,
+        albums: selection.albums.clone(),
+        smart_folders: selection.smart_folders.clone(),
+        unfiled: selection.unfiled,
+        temp_suffix: ".kei-part".to_owned(),
+        concurrency: 4,
+        retry: retry::RetryConfig::default(),
+        transfer: if dry_run {
+            crate::sync_core::Transfer::None
+        } else {
+            crate::sync_core::Transfer::AdoptOnly
+        },
+        bandwidth: None,
+        metadata: None,
+        refresh_metadata: false,
+        min_free_bytes: crate::disk_space::MIN_FREE_BYTES,
+        personality: crate::personality::Mode::Off,
+    }
+}
+
+async fn cleanup_after_failure(state: crate::sync_core::State, scratch: Option<&std::path::Path>) {
+    if let Err(error) = state.close().await {
+        tracing::warn!(error = %format!("{error:#}"), "Could not close the state database after import-existing failed; its error follows");
+    }
+    if let Some(scratch) = scratch
+        && let Err(error) = remove_scratch(scratch).await
+    {
+        tracing::warn!(error = %format!("{error:#}"), "Could not delete the temporary state database copy made for --dry-run; the next dry run removes it");
+    }
+}
+
+fn print_adjacent_listings(
+    directory: &std::path::Path,
+    report: &crate::sync_core::adjacent::AdjacentReport,
+) {
+    for item in report.matched.iter().take(LISTING_CAP) {
+        println!(
+            "MATCH: {} (expected {})",
+            directory.join(&item.candidate).display(),
+            item.planned
+        );
+    }
+    print_truncation_tail(report.matched.len(), report.matched.len().min(LISTING_CAP));
+    for item in report.ambiguous.iter().take(LISTING_CAP) {
+        let paths: Vec<String> = item
+            .candidates
+            .iter()
+            .map(|candidate| directory.join(candidate).display().to_string())
+            .collect();
+        println!(
+            "AMBIGUOUS: {} matches multiple local files: {}",
+            item.planned,
+            paths.join(", ")
+        );
+    }
+    print_truncation_tail(
+        report.ambiguous.len(),
+        report.ambiguous.len().min(LISTING_CAP),
+    );
+}
+
+fn print_adjacent_summary_lines(
+    report: &crate::sync_core::adjacent::AdjacentReport,
+    dry_run: bool,
+) {
+    if dry_run {
+        println!(
+            "  Verified matches in adjacent or planned folders: {} ({})",
+            report.matched.len(),
+            crate::sync_stats::approximate_size(report.matched_bytes),
+        );
+    }
+    if !report.ambiguous.is_empty() {
+        println!(
+            "  Ambiguous (multiple matching local files):       {} (left pending)",
+            report.ambiguous.len()
+        );
+    }
+    if report.mismatched > 0 {
+        println!(
+            "  Same size, different contents:                   {} (left pending)",
+            report.mismatched
+        );
+    }
+    if report.unverifiable > 0 {
+        println!(
+            "  Could not verify checksum format:                {} (left pending)",
+            report.unverifiable
+        );
+    }
+    if report.already_tracked > 0 {
+        println!(
+            "  Same-size files already recorded elsewhere:      {}",
+            report.already_tracked
+        );
+    }
+    if report.unreadable > 0 {
+        println!(
+            "  Could not check local file or folder:            {}",
+            report.unreadable
+        );
+    }
+    if report.interrupted {
+        if dry_run {
+            println!("  Stopped early; the state database was not changed.");
+        } else {
+            println!(
+                "  Stopped early; completed matches stay saved. Run the command again to finish."
+            );
+        }
+    }
 }
 
 /// One import-existing cycle over `libraries`: adopt files at their planned
@@ -693,5 +959,334 @@ mod library_folder_tests {
         assert!(note.contains(SHORT_SHARED), "{note}");
         assert!(note.contains("{library}"), "{note}");
         assert!(note.contains("kei import-existing"), "{note}");
+    }
+}
+
+#[cfg(test)]
+mod adjacent_offline_tests {
+    use super::run_import_existing;
+    use crate::cli::{Cli, Command};
+    use crate::config::{GlobalArgs, TomlConfig};
+    use crate::icloud::photos::feed::Observation;
+    use crate::sync_core::state::WantedFile;
+    use clap::Parser;
+    use serde_json::json;
+
+    #[test]
+    fn offline_requires_match_adjacent_days() {
+        let err = Cli::try_parse_from(["kei", "import-existing", "--offline"])
+            .expect_err("--offline without --match-adjacent-days must fail");
+        assert!(err.to_string().contains("--match-adjacent-days"), "{err}");
+
+        let ok = Cli::try_parse_from([
+            "kei",
+            "import-existing",
+            "--match-adjacent-days",
+            "--offline",
+            "--dry-run",
+        ])
+        .expect("parse --match-adjacent-days --offline --dry-run");
+        match ok.command {
+            Command::ImportExisting(args) => {
+                assert!(args.match_adjacent_days);
+                assert!(args.offline);
+                assert!(args.dry_run);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn offline_adjacent_refuses_missing_state_and_adopts_from_existing_state() {
+        let tmp = tempfile::tempdir().unwrap();
+        let photos = tmp.path().join("photos");
+        let data_dir = tmp.path().join("data");
+        std::fs::create_dir_all(&photos).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let toml: TomlConfig = toml::from_str(&format!(
+            r#"
+            [auth]
+            username = "user@example.com"
+
+            [download]
+            directory = {:?}
+            folder_structure = "%Y/%m/%d"
+            "#,
+            photos.to_string_lossy()
+        ))
+        .unwrap();
+        let globals = GlobalArgs {
+            config_source: Default::default(),
+            username: None,
+            domain: None,
+            data_dir: Some(data_dir.to_string_lossy().into_owned()),
+        };
+
+        let parse_args = |extra: &[&str]| {
+            let mut argv = vec![
+                "kei",
+                "import-existing",
+                "--match-adjacent-days",
+                "--offline",
+            ];
+            argv.extend_from_slice(extra);
+            match Cli::try_parse_from(argv).unwrap().command {
+                Command::ImportExisting(args) => args,
+                other => panic!("unexpected command: {other:?}"),
+            }
+        };
+
+        // Without any state database yet, --offline refuses cleanly.
+        let missing_err = run_import_existing(
+            parse_args(&["--dry-run"]),
+            &globals,
+            Some(&toml),
+            crate::InputMode::NoInput,
+        )
+        .await
+        .expect_err("offline without state must fail");
+        assert!(
+            format!("{missing_err:#}").contains("No state database"),
+            "{missing_err:#}"
+        );
+
+        // Seed an account-bound state database with one pending copy whose
+        // verified bytes sit at +1 day (2023/11/15/IMG_0001.JPG).
+        let location =
+            crate::sync_core::access::Location::resolve(&data_dir, "user@example.com", "com")
+                .await
+                .unwrap();
+        let owner = crate::account::AccountOwner::configured("user@example.com", "com");
+        let state = crate::sync_core::access::open_or_create(&location, &owner, &photos)
+            .await
+            .unwrap();
+        let mut bytes = vec![0xff, 0xd8, 0xff, 0xe0];
+        bytes.extend_from_slice(b"offline-adjacent-photo");
+        let checksum = crate::download::file::icloud_checksum_for_tests(&bytes);
+        let master_body = json!({
+            "recordName": "M1",
+            "fields": {
+                "filenameEnc": {"value": "IMG_0001.JPG"},
+                "itemType": {"value": "public.jpeg"},
+                "resOriginalFileType": {"value": "public.jpeg"},
+                "resOriginalRes": {"value": {"size": bytes.len(), "fileChecksum": checksum}},
+            }
+        })
+        .to_string();
+        let asset_body = json!({
+            "recordName": "A1",
+            "fields": {
+                "masterRef": {"value": {"recordName": "M1"}},
+                "assetDate": {"value": 1_700_013_600_000.0_f64},
+                "timeZoneOffset": {"value": -5 * 3600},
+            }
+        })
+        .to_string();
+        state
+            .commit_page(
+                "PrimarySync",
+                vec![
+                    Observation::Master {
+                        name: "M1".into(),
+                        body: master_body,
+                    },
+                    Observation::Asset {
+                        name: "A1".into(),
+                        master: Some("M1".into()),
+                        body: asset_body,
+                        deleted: false,
+                        hidden: false,
+                        sparse: None,
+                    },
+                ],
+                "tok1".into(),
+                true,
+            )
+            .await
+            .unwrap();
+        state
+            .apply_plan(
+                "PrimarySync",
+                "A1",
+                vec![WantedFile {
+                    rendition: "original".into(),
+                    album: String::new(),
+                    slot: String::new(),
+                    row: None,
+                    path: "2023/11/14/IMG_0001.JPG".into(),
+                    size: bytes.len() as u64,
+                    checksum: checksum.clone(),
+                    adopt: false,
+                    missing: false,
+                    imported: None,
+                    kept: false,
+                }],
+            )
+            .await
+            .unwrap();
+        state.close().await.unwrap();
+
+        std::fs::create_dir_all(photos.join("2023/11/15")).unwrap();
+        std::fs::write(photos.join("2023/11/15/IMG_0001.JPG"), &bytes).unwrap();
+
+        // Dry run succeeds without signing in and leaves state unchanged.
+        run_import_existing(
+            parse_args(&["--dry-run"]),
+            &globals,
+            Some(&toml),
+            crate::InputMode::NoInput,
+        )
+        .await
+        .unwrap();
+        let reopened = crate::sync_core::State::open(&location.current)
+            .await
+            .unwrap();
+        assert!(
+            reopened
+                .file_at("2023/11/14/IMG_0001.JPG")
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            reopened
+                .file_at("2023/11/15/IMG_0001.JPG")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        reopened.close().await.unwrap();
+
+        // While another run holds the account lock, non-dry-run offline refuses.
+        let lock =
+            crate::auth::session::SessionStateGuard::acquire(&data_dir, "user@example.com", "com")
+                .await
+                .unwrap();
+        run_import_existing(
+            parse_args(&[]),
+            &globals,
+            Some(&toml),
+            crate::InputMode::NoInput,
+        )
+        .await
+        .expect_err("offline apply must refuse while another kei holds the account lock");
+        drop(lock);
+
+        // Once unlocked, offline apply adopts the verified adjacent-day file.
+        run_import_existing(
+            parse_args(&[]),
+            &globals,
+            Some(&toml),
+            crate::InputMode::NoInput,
+        )
+        .await
+        .unwrap();
+        let verified = crate::sync_core::State::open(&location.current)
+            .await
+            .unwrap();
+        let row = verified
+            .file_at("2023/11/15/IMG_0001.JPG")
+            .await
+            .unwrap()
+            .expect("adopted at existing adjacent-day path");
+        assert_eq!(row.state, crate::sync_core::state::FileState::Done);
+        assert!(row.may_replace);
+        verified.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn offline_adjacent_rejects_unknown_named_library_and_changed_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let photos = tmp.path().join("photos");
+        let other_photos = tmp.path().join("other-photos");
+        let data_dir = tmp.path().join("data");
+        std::fs::create_dir_all(&photos).unwrap();
+        std::fs::create_dir_all(&other_photos).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let globals = GlobalArgs {
+            config_source: Default::default(),
+            username: None,
+            domain: None,
+            data_dir: Some(data_dir.to_string_lossy().into_owned()),
+        };
+
+        let location =
+            crate::sync_core::access::Location::resolve(&data_dir, "user@example.com", "com")
+                .await
+                .unwrap();
+        let owner = crate::account::AccountOwner::configured("user@example.com", "com");
+        let state = crate::sync_core::access::open_or_create(&location, &owner, &photos)
+            .await
+            .unwrap();
+        state
+            .set_kv("download_directory", &photos.to_string_lossy())
+            .await
+            .unwrap();
+        state
+            .commit_page("PrimarySync", Vec::new(), "tok1".into(), true)
+            .await
+            .unwrap();
+        state.close().await.unwrap();
+
+        let make_toml = |dir: &std::path::Path| -> TomlConfig {
+            toml::from_str(&format!(
+                r#"
+                [auth]
+                username = "user@example.com"
+
+                [download]
+                directory = {:?}
+                folder_structure = "%Y/%m/%d"
+                "#,
+                dir.to_string_lossy()
+            ))
+            .unwrap()
+        };
+        let parse_args = |extra: &[&str]| {
+            let mut argv = vec![
+                "kei",
+                "import-existing",
+                "--match-adjacent-days",
+                "--offline",
+                "--dry-run",
+            ];
+            argv.extend_from_slice(extra);
+            match Cli::try_parse_from(argv).unwrap().command {
+                Command::ImportExisting(args) => args,
+                other => panic!("unexpected command: {other:?}"),
+            }
+        };
+
+        // Named --library not in state must fail even when PrimarySync is also requested.
+        let lib_err = run_import_existing(
+            parse_args(&["--library", "primary", "--library", "SharedSync-TYPO"]),
+            &globals,
+            Some(&make_toml(&photos)),
+            crate::InputMode::NoInput,
+        )
+        .await
+        .expect_err("unknown named library must fail offline");
+        assert!(
+            format!("{lib_err:#}").contains("SharedSync-TYPO"),
+            "{lib_err:#}"
+        );
+
+        // Changed [download].directory must fail offline and name both folders.
+        let dir_err = run_import_existing(
+            parse_args(&[]),
+            &globals,
+            Some(&make_toml(&other_photos)),
+            crate::InputMode::NoInput,
+        )
+        .await
+        .expect_err("changed download folder must fail offline");
+        let dir_msg = format!("{dir_err:#}");
+        assert!(
+            dir_msg.contains(&photos.display().to_string())
+                && dir_msg.contains(&other_photos.display().to_string()),
+            "{dir_msg}"
+        );
     }
 }

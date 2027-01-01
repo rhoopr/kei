@@ -205,6 +205,62 @@ pub(super) fn fingerprint_entry_blocking(
     Ok((snapshot.fingerprint, identity))
 }
 
+/// Fingerprint a regular file below `root` without following any link along
+/// the path or at the leaf, computing both its SHA-256 and iCloud checksum in
+/// one read. Returns `Ok(None)` when the path is missing.
+pub(in crate::download) fn fingerprint_confined_with_icloud_blocking(
+    root: &Path,
+    path: &Path,
+) -> anyhow::Result<
+    Option<(
+        ExistingFileFingerprint,
+        IcloudChecksum,
+        Option<crate::fs_util::FileIdentity>,
+    )>,
+> {
+    let entry = match crate::fs_util::ConfinedPath::open(root, path) {
+        Ok(entry) => entry,
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => {
+            return Err(error).with_context(|| {
+                format!(
+                    "Could not check {} below the download folder",
+                    path.display()
+                )
+            });
+        }
+    };
+    let mut file = match entry.open_regular() {
+        Ok(file) => file,
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => {
+            return Err(error).with_context(|| {
+                format!(
+                    "Could not open {} to check its contents",
+                    entry.path().display()
+                )
+            });
+        }
+    };
+    let identity = crate::fs_util::file_identity(&file).ok();
+    let (fingerprint, icloud) = fingerprint_download_blocking(&mut file, entry.path())?;
+    Ok(Some((fingerprint, icloud, identity)))
+}
+
 pub(super) fn fingerprint_regular_file_blocking(
     path: &Path,
 ) -> anyhow::Result<ExistingFileFingerprint> {

@@ -16,6 +16,7 @@ use crate::config::resolve_path_derivation_fields;
 use crate::icloud::photos::StubIndexing;
 use crate::icloud::photos::{PhotoLibrary, PhotosSession};
 
+mod adjacent_import;
 mod adoption;
 mod album_moves;
 mod changed_folder;

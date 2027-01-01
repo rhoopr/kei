@@ -33,7 +33,7 @@ pub(crate) use self::reports::{
     Catalog, CatalogFile, Completeness, Deletions, ListedFile, RunRow, ZoneRow, saved_copy_sample,
     saved_or_held_count,
 };
-pub(crate) use self::work::{Granted, HeldCopies, Hold};
+pub(crate) use self::work::{Granted, HeldCopies, Hold, PendingCandidateRow};
 
 pub(crate) const SCHEMA_VERSION: i64 = 7;
 /// The schema v0.30.0-beta.4 wrote, the first release with this state format.

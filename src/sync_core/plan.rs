@@ -31,11 +31,13 @@ mod carried_over;
 mod naming;
 
 use self::albums::{AlbumFact, Albums};
+pub(super) use self::albums::{Listings, listed_as_written};
 pub(crate) use self::albums::{
     UnmatchedNames, album_paths, shared_album_folders, unmatched_named_albums,
 };
 use self::carried_over::{carried_over, other_days};
-use self::naming::{Claim, Collision, Taken, choose_path, relative_path, size_suffix_first};
+pub(super) use self::naming::relative_path;
+use self::naming::{Claim, Collision, Taken, choose_path, size_suffix_first};
 
 const BATCH: usize = 256;
 /// `files.album` prefix for smart folder copies.
@@ -910,6 +912,24 @@ fn matching_row<'a>(
                 .find(|row| row.slot.is_empty() && row.rendition == file.rendition)
         })
         .copied()
+}
+
+/// Reconstruct the placement path rules for a recorded `files.album` key:
+/// empty for unfiled, `smart:<name>` for a smart folder, or an album record
+/// name paired with its fixed folder components.
+pub(super) fn placement_config(
+    config: &CoreConfig,
+    zone: &str,
+    album: &str,
+    album_folder: Option<&[String]>,
+) -> Option<PathDerivationConfig> {
+    if album.is_empty() {
+        Some(unfiled_config(config, zone))
+    } else if let Some(name) = album.strip_prefix(SMART_KEY_PREFIX) {
+        Some(smart_config(config, zone, name))
+    } else {
+        album_folder.map(|folder| album_config(config, zone, folder))
+    }
 }
 
 fn unfiled_config(config: &CoreConfig, zone: &str) -> PathDerivationConfig {

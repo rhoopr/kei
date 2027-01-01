@@ -19,7 +19,9 @@ kei doctor
 kei import-existing
   --dry-run
   --library <LIBRARIES> [repeatable]
+  --match-adjacent-days
   --no-progress-bar
+  --offline
   --password, -p <PASSWORD> [env: ICLOUD_PASSWORD]
   --password-command <PASSWORD_COMMAND> [env: KEI_PASSWORD_COMMAND]
   --password-file <PASSWORD_FILE> [env: KEI_PASSWORD_FILE]
