@@ -280,7 +280,7 @@ kei import-existing --match-content --offline --dry-run
 
 | Option | What it does |
 |---|---|
-| `--dry-run` | Show how many files would be adopted, without changing what kei has recorded. Use it to check that your folder and filename settings match the files. |
+| `--dry-run` | Show how many files would be adopted, without changing what kei has recorded. Shows per-library counts when more than one library is selected, breaks down unmatched copies by size and kind, and prints up to 20 sample unmatched planned paths so you can spot folder or filename mismatches. |
 | `--match-adjacent-days` | Also search adjacent-day folders and the planned folder (in the same library and album layout) for existing files whose contents match iCloud's checksum, and adopt unique matches where they are. In `--dry-run`, prints up to 200 verified matches and ambiguous duplicates without changing state. |
 | `--match-content` | Scan the entire download folder for existing files whose contents match iCloud's checksum, whatever their name or folder, and adopt unique matches where they are. Only files whose size matches a needed photo are read. Cannot be combined with `--match-adjacent-days`. |
 | `--offline` | With `--match-adjacent-days` or `--match-content`, check unmatched copies already recorded in the state database without signing in to iCloud. |
@@ -288,7 +288,7 @@ kei import-existing --match-content --offline --dry-run
 | `--no-progress-bar` | Show plain log lines instead of the friendly progress display. |
 | `-p`, `--password`, `--password-file`, `--password-command` | Password for the sign-in. |
 
-`[download].directory` must be set and must exist. Use the same config for the import and later syncs. A file with the wrong name, folder or size is left alone and counted as unmatched, and the next sync may download another copy. When iCloud lists no photos and kei has no record of any, the import stops, because that is often a temporary iCloud or sign-in problem. Running the import also lets kei update files that an earlier sync found in place; see [copies that need you](backup-maintenance.md#copies-that-need-you). [Migrating from icloudpd](migration-from-icloudpd.md) walks through matching an existing archive.
+`[download].directory` must be set and must exist. Use the same config for the import and later syncs. A file with the wrong name, folder or size is left alone and counted as unmatched, and the next sync may download another copy. When more than one library is selected, kei prints per-library counts. When copies are unmatched, kei also prints their total size and kind (originals, edits, RAW/JPEG pairs, Live Photo videos) and up to 20 sample unmatched planned paths. After a non-dry-run import, run `kei manifest` to export every recorded and unmatched copy as JSON or CSV. When iCloud lists no photos and kei has no record of any, the import stops, because that is often a temporary iCloud or sign-in problem. Running the import also lets kei update files that an earlier sync found in place; see [copies that need you](backup-maintenance.md#copies-that-need-you). [Migrating from icloudpd](migration-from-icloudpd.md) walks through matching an existing archive.
 
 What it changes: the state database and, unless `--offline` is set, the saved session. It does not change, move or delete your files. `--strict`, `--recent` and `--force-empty` are no longer accepted.
 

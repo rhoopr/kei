@@ -701,37 +701,6 @@ impl State {
         .await
     }
 
-    /// Count wanted `files` rows in `done` and `pending` states across `zones`
-    /// without loading the whole table into memory.
-    pub(crate) async fn zone_wanted_state_counts(
-        &self,
-        zones: Vec<String>,
-    ) -> anyhow::Result<ZoneFileCounts> {
-        self.with(move |conn| {
-            let mut stmt = conn.prepare(
-                "SELECT state, COUNT(*)
-                 FROM files
-                 WHERE zone = ?1 AND wanted = 1 AND state IN ('done', 'pending')
-                 GROUP BY state",
-            )?;
-            let mut counts = ZoneFileCounts::default();
-            for zone in &zones {
-                let mut rows = stmt.query([zone])?;
-                while let Some(row) = rows.next()? {
-                    let state: String = row.get(0)?;
-                    let count = usize::try_from(row.get::<_, i64>(1)?)?;
-                    match state.as_str() {
-                        "done" => counts.done += count,
-                        "pending" => counts.pending += count,
-                        _ => {}
-                    }
-                }
-            }
-            Ok(counts)
-        })
-        .await
-    }
-
     /// Record a pending copy at an existing local path whose bytes matched
     /// iCloud's checksum (`sha256` is the SHA-256 of those exact bytes).
     ///
@@ -772,13 +741,6 @@ impl State {
         })
         .await
     }
-}
-
-/// Counts of wanted `done` and `pending` rows across a set of zones.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ZoneFileCounts {
-    pub(crate) done: usize,
-    pub(crate) pending: usize,
 }
 
 /// An unmaterialized pending copy eligible for adjacent-day candidate

@@ -587,12 +587,16 @@ async fn adjacent_tracks_failed_matches_paginates_and_counts_already_tracked_per
     }
     assert_eq!(seen_ids.len(), 3);
 
-    let counts = state
-        .zone_wanted_state_counts(vec!["PrimarySync".to_owned()])
+    let summary = state
+        .import_summary(
+            vec!["PrimarySync".to_owned()],
+            std::collections::HashSet::new(),
+            20,
+        )
         .await
         .unwrap();
-    assert_eq!(counts.done, 2);
-    assert_eq!(counts.pending, 2);
+    assert_eq!(summary.done, 2);
+    assert_eq!(summary.unmatched, 2);
 
     // Dry run distinguishes pending vs failed matches and counts A5 once in already_tracked.
     let dry = run_adjacent(&h, &["PrimarySync"], true, &CancellationToken::new()).await;
@@ -602,6 +606,15 @@ async fn adjacent_tracks_failed_matches_paginates_and_counts_already_tracked_per
         1,
         "only A1 was pending; A2 was failed: {dry:?}"
     );
+    let dry_matched_paths = dry.matched.iter().map(|m| m.planned.clone()).collect();
+    let dry_summary = state
+        .import_summary(vec!["PrimarySync".to_owned()], dry_matched_paths, 20)
+        .await
+        .unwrap();
+    assert_eq!(dry_summary.done, 2);
+    assert_eq!(dry_summary.unmatched, 1);
+    assert_eq!(dry_summary.libraries.len(), 1);
+    assert_eq!(dry_summary.libraries[0].matched_extra, 2);
     assert_eq!(
         dry.already_tracked, 1,
         "A5 saw two tracked files but is one unmatched copy: {dry:?}"
