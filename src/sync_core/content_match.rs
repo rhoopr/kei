@@ -67,6 +67,7 @@ pub(crate) struct MatchReport {
     pub(crate) interrupted: bool,
 }
 
+#[cfg(test)]
 impl MatchReport {
     /// Number of verified matches that were in `pending` state (excluding `failed` rows).
     pub(crate) fn matched_pending(&self) -> usize {

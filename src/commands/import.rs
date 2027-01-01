@@ -197,12 +197,17 @@ pub(crate) async fn run_import_existing(
         None
     };
 
-    let files = state.list_files(&[]).await?;
-    let count = |state: &str| {
-        files
-            .iter()
-            .filter(|file| file.wanted && file.state == state)
-            .count()
+    let matched_paths =
+        dry_run_matched_paths(args.dry_run, matched.as_ref().map(|(_, report)| report));
+    let summary = match state
+        .import_summary(None, matched_paths, UNMATCHED_SAMPLE_CAP)
+        .await
+    {
+        Ok(summary) => summary,
+        Err(failure) => {
+            cleanup_after_failure(state, scratch.as_deref()).await;
+            return Err(failure);
+        }
     };
     if let Some(scratch) = &scratch {
         state.close().await?;
@@ -211,17 +216,13 @@ pub(crate) async fn run_import_existing(
             print_match_listings(&core.directory, match_report);
         }
         println!("Dry run: the state database was not changed.");
-        println!("  Local files that match a photo: {}", count("adopt"));
+        println!("  Local files that match a photo: {}", summary.adopt);
         if let Some((scope, match_report)) = &matched {
             print_match_summary_lines(*scope, match_report, true);
         }
-        println!("  Already recorded:               {}", count("done"));
-        let pending = count("pending").saturating_sub(
-            matched
-                .as_ref()
-                .map_or(0, |(_, report)| report.matched_pending()),
-        );
-        println!("  Copies with no local file yet:  {pending}");
+        println!("  Already recorded:               {}", summary.done);
+        println!("{}", format_unmatched_line(&summary, true));
+        print_import_diagnostics(&summary, true);
     } else {
         let adopted: u64 = report.zones.iter().map(|zone| zone.drain.adopted).sum();
         let extra_adopted = matched
@@ -247,18 +248,18 @@ pub(crate) async fn run_import_existing(
         let total_adopted = adopted.saturating_add(extra_adopted);
         println!(
             "  Already recorded:              {}",
-            count("done").saturating_sub(usize::try_from(total_adopted).unwrap_or(usize::MAX))
+            summary
+                .done
+                .saturating_sub(usize::try_from(total_adopted).unwrap_or(usize::MAX))
         );
-        println!(
-            "  Copies with no local file yet: {} (run `kei sync` to download them)",
-            count("pending")
-        );
+        println!("{}", format_unmatched_line(&summary, false));
         if report.completeness.failed > 0 {
             println!(
                 "  Could not adopt:               {} (a different file is at the planned path)",
                 report.completeness.failed
             );
         }
+        print_import_diagnostics(&summary, false);
     }
     if !unshortened_folders.is_empty() {
         println!();
@@ -356,18 +357,26 @@ async fn run_import_offline(
             }
         };
 
-    let counts = state.zone_wanted_state_counts(zones).await?;
+    let matched_paths = dry_run_matched_paths(args.dry_run, Some(&match_report));
+    let summary = match state
+        .import_summary(Some(zones), matched_paths, UNMATCHED_SAMPLE_CAP)
+        .await
+    {
+        Ok(summary) => summary,
+        Err(failure) => {
+            cleanup_after_failure(state, None).await;
+            return Err(failure);
+        }
+    };
     state.close().await?;
 
     if args.dry_run {
         print_match_listings(&core.directory, &match_report);
         println!("Dry run: the state database was not changed.");
         print_match_summary_lines(scope, &match_report, true);
-        println!("  Already recorded:               {}", counts.done);
-        let remaining = counts
-            .pending
-            .saturating_sub(match_report.matched_pending());
-        println!("  Copies with no local file yet:  {remaining}");
+        println!("  Already recorded:               {}", summary.done);
+        println!("{}", format_unmatched_line(&summary, true));
+        print_import_diagnostics(&summary, true);
     } else {
         println!(
             "Adopted {} verified local files from {} ({}).",
@@ -378,14 +387,117 @@ async fn run_import_offline(
         print_match_summary_lines(scope, &match_report, false);
         println!(
             "  Already recorded:              {}",
-            counts.done.saturating_sub(match_report.matched.len())
+            summary.done.saturating_sub(match_report.matched.len())
         );
-        println!(
-            "  Copies with no local file yet: {} (run `kei sync` to download them)",
-            counts.pending
-        );
+        println!("{}", format_unmatched_line(&summary, false));
+        print_import_diagnostics(&summary, false);
     }
     Ok(())
+}
+
+/// Maximum number of unmatched planned paths printed in the `import-existing` summary.
+const UNMATCHED_SAMPLE_CAP: usize = 20;
+
+fn dry_run_matched_paths(
+    dry_run: bool,
+    matched: Option<&crate::sync_core::content_match::MatchReport>,
+) -> std::collections::HashSet<String> {
+    if !dry_run {
+        return std::collections::HashSet::new();
+    }
+    matched
+        .map(|report| {
+            report
+                .matched
+                .iter()
+                .map(|item| item.planned.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn format_unmatched_line(
+    summary: &crate::sync_core::state::ImportSummary,
+    dry_run: bool,
+) -> String {
+    match (dry_run, summary.unmatched_breakdown.breakdown()) {
+        (true, Some(breakdown)) => format!(
+            "  Copies with no local file yet:  {} ({breakdown})",
+            summary.unmatched
+        ),
+        (true, None) => format!("  Copies with no local file yet:  {}", summary.unmatched),
+        (false, Some(breakdown)) => format!(
+            "  Copies with no local file yet: {} ({breakdown}; run `kei sync` to download them)",
+            summary.unmatched
+        ),
+        (false, None) => format!(
+            "  Copies with no local file yet: {} (run `kei sync` to download them)",
+            summary.unmatched
+        ),
+    }
+}
+
+fn format_import_diagnostics(
+    summary: &crate::sync_core::state::ImportSummary,
+    dry_run: bool,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    if summary.libraries.len() > 1 {
+        lines.push(String::new());
+        lines.push("By library:".to_owned());
+        for lib in &summary.libraries {
+            if dry_run {
+                let matched = lib.adopt + lib.matched_extra;
+                lines.push(format!(
+                    "  {}: {matched} matched, {} already recorded, {} unmatched",
+                    lib.zone, lib.done, lib.unmatched
+                ));
+            } else {
+                lines.push(format!(
+                    "  {}: {} recorded, {} unmatched",
+                    lib.zone, lib.done, lib.unmatched
+                ));
+            }
+        }
+    }
+    if !summary.unmatched_samples.is_empty() {
+        lines.push(String::new());
+        let truncated = summary.unmatched > summary.unmatched_samples.len();
+        if truncated {
+            lines.push(format!(
+                "Sample unmatched planned paths (showing {} of {}):",
+                summary.unmatched_samples.len(),
+                summary.unmatched
+            ));
+        } else {
+            lines.push(format!(
+                "Unmatched planned paths ({}):",
+                summary.unmatched_samples.len()
+            ));
+        }
+        for sample in &summary.unmatched_samples {
+            lines.push(format!(
+                "  {} ({}, {})",
+                sample.path,
+                sample.kind.singular(),
+                crate::sync_stats::approximate_size(sample.size)
+            ));
+        }
+        if truncated && !dry_run {
+            lines.push("  Run `kei manifest` to list every copy.".to_owned());
+        }
+    }
+    lines
+}
+
+fn print_import_diagnostics(summary: &crate::sync_core::state::ImportSummary, dry_run: bool) {
+    for line in format_import_diagnostics(summary, dry_run) {
+        if line.is_empty() {
+            println!();
+        } else {
+            println!("{line}");
+        }
+    }
 }
 
 fn build_import_core_config(
@@ -1579,5 +1691,402 @@ mod adjacent_offline_tests {
         assert_eq!(row.state, crate::sync_core::state::FileState::Done);
         assert!(row.may_replace);
         verified.close().await.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod import_summary_tests {
+    use super::{format_import_diagnostics, format_unmatched_line};
+    use crate::sync_core::state::{
+        ImportSummary, LibraryImportSummary, State, UnmatchedSample, WantedFile,
+    };
+    use crate::sync_stats::{CopyKind, PlannedDownloads};
+    use std::collections::HashSet;
+
+    const SHARED: &str = "SharedSync-A1B2C3D4-E5F6-7890-ABCD-EF1234567890";
+
+    fn wanted_row(rendition: &str, path: &str, size: u64, adopt: bool) -> WantedFile {
+        WantedFile {
+            rendition: rendition.to_owned(),
+            album: String::new(),
+            slot: String::new(),
+            row: None,
+            path: path.to_owned(),
+            size,
+            checksum: format!("chk-{path}"),
+            adopt,
+            missing: false,
+            imported: None,
+            kept: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn import_summary_streams_counts_per_library_breakdown_and_round_robin_samples() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = State::open(&dir.path().join("state.db")).await.unwrap();
+
+        // PrimarySync: 1 adopt, 1 done, 6 unmatched originals, 2 unmatched edits, 1 unwanted.
+        state
+            .apply_plan(
+                "PrimarySync",
+                "A_ADOPT",
+                vec![wanted_row(
+                    "original",
+                    "PrimarySync/2020/01/01/ADOPT.JPG",
+                    1_000,
+                    true,
+                )],
+            )
+            .await
+            .unwrap();
+        state
+            .apply_plan(
+                "PrimarySync",
+                "A_DONE",
+                vec![wanted_row(
+                    "original",
+                    "PrimarySync/2020/01/01/DONE.JPG",
+                    2_000,
+                    true,
+                )],
+            )
+            .await
+            .unwrap();
+        let done_row = state
+            .file_at("PrimarySync/2020/01/01/DONE.JPG")
+            .await
+            .unwrap()
+            .unwrap();
+        state
+            .mark_adopted(done_row.id, "sha-done", true)
+            .await
+            .unwrap();
+
+        for i in 0..6 {
+            state
+                .apply_plan(
+                    "PrimarySync",
+                    &format!("A_P_ORIG_{i}"),
+                    vec![wanted_row(
+                        "original",
+                        &format!("PrimarySync/2020/01/02/IMG_{i:04}.JPG"),
+                        1_000_000,
+                        false,
+                    )],
+                )
+                .await
+                .unwrap();
+        }
+        for i in 0..2 {
+            state
+                .apply_plan(
+                    "PrimarySync",
+                    &format!("A_P_EDIT_{i}"),
+                    vec![wanted_row(
+                        "adjusted",
+                        &format!("PrimarySync/2020/01/03/IMG_{i:04}_edited.JPG"),
+                        500_000,
+                        false,
+                    )],
+                )
+                .await
+                .unwrap();
+        }
+        // An unselected asset (empty plan clears wanted on its previously planned row).
+        state
+            .apply_plan(
+                "PrimarySync",
+                "A_UNWANTED",
+                vec![wanted_row(
+                    "original",
+                    "PrimarySync/2020/01/04/UNWANTED.JPG",
+                    9_000_000,
+                    false,
+                )],
+            )
+            .await
+            .unwrap();
+        state
+            .apply_plan("PrimarySync", "A_UNWANTED", Vec::new())
+            .await
+            .unwrap();
+
+        // Shared Library: 10 unmatched originals + 2 unmatched Live Photo videos.
+        for i in 0..10 {
+            state
+                .apply_plan(
+                    SHARED,
+                    &format!("A_S_ORIG_{i}"),
+                    vec![wanted_row(
+                        "original",
+                        &format!("SharedSync-A1B2C3D4/2021/05/01/IMG_{i:04}.HEIC"),
+                        2_000_000,
+                        false,
+                    )],
+                )
+                .await
+                .unwrap();
+        }
+        for i in 0..2 {
+            state
+                .apply_plan(
+                    SHARED,
+                    &format!("A_S_LIVE_{i}"),
+                    vec![wanted_row(
+                        "live_original",
+                        &format!("SharedSync-A1B2C3D4/2021/05/02/IMG_{i:04}.MOV"),
+                        3_000_000,
+                        false,
+                    )],
+                )
+                .await
+                .unwrap();
+        }
+
+        // Plain summary across all libraries with sample cap of 4:
+        // round-robin must include all 4 (library, kind) buckets.
+        let summary = state.import_summary(None, HashSet::new(), 4).await.unwrap();
+        assert_eq!(summary.adopt, 1);
+        assert_eq!(summary.done, 1);
+        assert_eq!(summary.unmatched, 20);
+        assert_eq!(summary.unmatched_breakdown.originals, 16);
+        assert_eq!(summary.unmatched_breakdown.edits, 2);
+        assert_eq!(summary.unmatched_breakdown.live_videos, 2);
+        assert_eq!(summary.unmatched_breakdown.bytes, 33_000_000);
+        assert_eq!(summary.libraries.len(), 2);
+        assert_eq!(
+            summary.libraries[0],
+            LibraryImportSummary {
+                zone: "PrimarySync".to_owned(),
+                adopt: 1,
+                matched_extra: 0,
+                done: 1,
+                unmatched: 8,
+            }
+        );
+        assert_eq!(
+            summary.libraries[1],
+            LibraryImportSummary {
+                zone: SHARED.to_owned(),
+                adopt: 0,
+                matched_extra: 0,
+                done: 0,
+                unmatched: 12,
+            }
+        );
+        let sample_paths: Vec<&str> = summary
+            .unmatched_samples
+            .iter()
+            .map(|s| s.path.as_str())
+            .collect();
+        assert_eq!(
+            sample_paths,
+            vec![
+                "PrimarySync/2020/01/02/IMG_0000.JPG",
+                "PrimarySync/2020/01/03/IMG_0000_edited.JPG",
+                "SharedSync-A1B2C3D4/2021/05/01/IMG_0000.HEIC",
+                "SharedSync-A1B2C3D4/2021/05/02/IMG_0000.MOV",
+            ]
+        );
+
+        // Dry-run match pass paths are excluded from unmatched counts, breakdown and samples.
+        let matched_in_dry_run = HashSet::from([
+            "PrimarySync/2020/01/02/IMG_0000.JPG".to_owned(),
+            "SharedSync-A1B2C3D4/2021/05/01/IMG_0000.HEIC".to_owned(),
+        ]);
+        let after_match = state
+            .import_summary(None, matched_in_dry_run, 4)
+            .await
+            .unwrap();
+        assert_eq!(after_match.unmatched, 18);
+        assert_eq!(after_match.unmatched_breakdown.originals, 14);
+        assert_eq!(after_match.unmatched_breakdown.bytes, 30_000_000);
+        assert_eq!(after_match.libraries[0].matched_extra, 1);
+        assert_eq!(after_match.libraries[0].unmatched, 7);
+        assert_eq!(after_match.libraries[1].matched_extra, 1);
+        assert_eq!(after_match.libraries[1].unmatched, 11);
+        assert!(
+            after_match
+                .unmatched_samples
+                .iter()
+                .all(|s| s.path != "PrimarySync/2020/01/02/IMG_0000.JPG"
+                    && s.path != "SharedSync-A1B2C3D4/2021/05/01/IMG_0000.HEIC")
+        );
+
+        // Zone filter scopes offline summaries to only the requested libraries.
+        let shared_only = state
+            .import_summary(Some(vec![SHARED.to_owned()]), HashSet::new(), 20)
+            .await
+            .unwrap();
+        assert_eq!(shared_only.adopt, 0);
+        assert_eq!(shared_only.done, 0);
+        assert_eq!(shared_only.unmatched, 12);
+        assert_eq!(shared_only.libraries.len(), 1);
+        assert_eq!(shared_only.libraries[0].zone, SHARED);
+        assert_eq!(shared_only.unmatched_samples.len(), 12);
+
+        state.close().await.unwrap();
+    }
+
+    #[test]
+    fn formatting_hides_extra_sections_when_single_library_has_no_unmatched_copies() {
+        let summary = ImportSummary {
+            adopt: 12,
+            done: 3,
+            unmatched: 0,
+            unmatched_breakdown: PlannedDownloads::default(),
+            libraries: vec![LibraryImportSummary {
+                zone: "PrimarySync".to_owned(),
+                adopt: 12,
+                matched_extra: 0,
+                done: 3,
+                unmatched: 0,
+            }],
+            unmatched_samples: Vec::new(),
+        };
+        assert_eq!(
+            format_unmatched_line(&summary, true),
+            "  Copies with no local file yet:  0"
+        );
+        assert_eq!(
+            format_unmatched_line(&summary, false),
+            "  Copies with no local file yet: 0 (run `kei sync` to download them)"
+        );
+        assert!(format_import_diagnostics(&summary, true).is_empty());
+        assert!(format_import_diagnostics(&summary, false).is_empty());
+    }
+
+    #[test]
+    fn formatting_renders_breakdown_libraries_and_samples_in_plain_language() {
+        let summary = ImportSummary {
+            adopt: 100,
+            done: 5,
+            unmatched: 25,
+            unmatched_breakdown: PlannedDownloads::of([
+                ("original", 3_000_000),
+                ("adjusted", 1_500_000),
+                ("live_adjusted", 500_000),
+                ("live_original", 2_000_000),
+            ]),
+            libraries: vec![
+                LibraryImportSummary {
+                    zone: "PrimarySync".to_owned(),
+                    adopt: 100,
+                    matched_extra: 2,
+                    done: 5,
+                    unmatched: 5,
+                },
+                LibraryImportSummary {
+                    zone: SHARED.to_owned(),
+                    adopt: 0,
+                    matched_extra: 0,
+                    done: 0,
+                    unmatched: 20,
+                },
+            ],
+            unmatched_samples: vec![
+                UnmatchedSample {
+                    path: "PrimarySync/2020/08/15/IMG_0001_edited.JPG".to_owned(),
+                    kind: CopyKind::Edit,
+                    size: 1_500_000,
+                },
+                UnmatchedSample {
+                    path: "SharedSync-A1B2C3D4/2021/03/10/IMG_0002.HEIC".to_owned(),
+                    kind: CopyKind::Original,
+                    size: 3_000_000,
+                },
+            ],
+        };
+
+        let dry_unmatched = format_unmatched_line(&summary, true);
+        assert_eq!(
+            dry_unmatched,
+            "  Copies with no local file yet:  25 (7.0 MB: originals: 1, edits: 2, Live Photo videos: 1)"
+        );
+        let dry_lines = format_import_diagnostics(&summary, true).join("\n");
+        assert!(dry_lines.contains("By library:"), "{dry_lines}");
+        assert!(
+            dry_lines.contains("PrimarySync: 102 matched, 5 already recorded, 5 unmatched"),
+            "{dry_lines}"
+        );
+        assert!(
+            dry_lines.contains(&format!(
+                "{SHARED}: 0 matched, 0 already recorded, 20 unmatched"
+            )),
+            "{dry_lines}"
+        );
+        assert!(
+            dry_lines.contains("Sample unmatched planned paths (showing 2 of 25):"),
+            "{dry_lines}"
+        );
+        assert!(
+            dry_lines.contains("PrimarySync/2020/08/15/IMG_0001_edited.JPG (edit, 1.5 MB)"),
+            "{dry_lines}"
+        );
+        assert!(
+            dry_lines.contains("SharedSync-A1B2C3D4/2021/03/10/IMG_0002.HEIC (original, 3.0 MB)"),
+            "{dry_lines}"
+        );
+        assert!(
+            !dry_lines.contains("kei manifest"),
+            "dry run must not tell user to run manifest on deleted preview state: {dry_lines}"
+        );
+
+        let apply_unmatched = format_unmatched_line(&summary, false);
+        assert_eq!(
+            apply_unmatched,
+            "  Copies with no local file yet: 25 (7.0 MB: originals: 1, edits: 2, Live Photo videos: 1; run `kei sync` to download them)"
+        );
+        let apply_lines = format_import_diagnostics(&summary, false).join("\n");
+        assert!(
+            apply_lines.contains("PrimarySync: 5 recorded, 5 unmatched"),
+            "{apply_lines}"
+        );
+        assert!(
+            apply_lines.contains("Run `kei manifest` to list every copy."),
+            "{apply_lines}"
+        );
+
+        // Plain-language check: no internal names leaked to user-facing output.
+        for output in [&dry_unmatched, &dry_lines, &apply_unmatched, &apply_lines] {
+            for internal in ["zone", "rendition", "pending", "adopt", "live_adjusted"] {
+                assert!(
+                    !output.contains(internal),
+                    "unexpected internal term {internal:?} in:\n{output}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn formatting_uses_complete_header_when_all_unmatched_paths_are_shown() {
+        let summary = ImportSummary {
+            adopt: 0,
+            done: 0,
+            unmatched: 1,
+            unmatched_breakdown: PlannedDownloads::of([("alternative", 20_000_000)]),
+            libraries: vec![LibraryImportSummary {
+                zone: "PrimarySync".to_owned(),
+                adopt: 0,
+                matched_extra: 0,
+                done: 0,
+                unmatched: 1,
+            }],
+            unmatched_samples: vec![UnmatchedSample {
+                path: "2022/04/01/IMG_0010_RAW.DNG".to_owned(),
+                kind: CopyKind::Alternative,
+                size: 20_000_000,
+            }],
+        };
+
+        let lines = format_import_diagnostics(&summary, false).join("\n");
+        assert!(!lines.contains("By library:"), "{lines}");
+        assert!(lines.contains("Unmatched planned paths (1):"), "{lines}");
+        assert!(
+            lines.contains("2022/04/01/IMG_0010_RAW.DNG (RAW/JPEG pair, 20.0 MB)"),
+            "{lines}"
+        );
+        assert!(!lines.contains("kei manifest"), "{lines}");
     }
 }

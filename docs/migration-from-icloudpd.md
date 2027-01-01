@@ -47,7 +47,7 @@ kei import-existing --config ~/.config/kei/config.toml --dry-run
 
 The preview signs in and reads the selected libraries from iCloud. It records nothing and changes no files, except that signing in saves kei's session.
 
-Read the summary. If many files are unmatched, stop and check the settings before you go on. [Date folders](#date-folders) and shortened Shared Library folder names (see [Libraries and albums](#libraries-and-albums)) are the most common causes. On a large archive, check top-level folder names before starting the preview so you do not wait hours on an unmatched run.
+Read the summary. When copies are unmatched, kei breaks them down by total size, file kind (originals, edits, RAW/JPEG pairs, Live Photo videos) and library, and prints up to 20 sample planned paths it looked for. If many files are unmatched, stop and compare those sample paths against your folders before you go on. [Date folders](#date-folders) and shortened Shared Library folder names (see [Libraries and albums](#libraries-and-albums)) are the most common causes. On a large archive, check top-level folder names before starting the preview so you do not wait hours on an unmatched run.
 
 Once the preview looks right, run the import:
 

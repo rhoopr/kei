@@ -30,9 +30,11 @@ pub(crate) use self::observations::{AlbumRow, BURST_KEPT, BURST_KEY, DirtyAsset,
 use self::open::owner_only;
 pub(crate) use self::plans::{GivenUpClaim, PathKeyOwner, WantedFile};
 pub(crate) use self::reports::{
-    Catalog, CatalogFile, Completeness, Deletions, ListedFile, RunRow, ZoneRow, saved_copy_sample,
-    saved_or_held_count,
+    Catalog, CatalogFile, Completeness, Deletions, ImportSummary, ListedFile, RunRow, ZoneRow,
+    saved_copy_sample, saved_or_held_count,
 };
+#[cfg(test)]
+pub(crate) use self::reports::{LibraryImportSummary, UnmatchedSample};
 pub(crate) use self::work::{ContentCandidateRow, Granted, HeldCopies, Hold, PendingCandidateRow};
 
 pub(crate) const SCHEMA_VERSION: i64 = 7;
