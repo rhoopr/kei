@@ -95,6 +95,18 @@ pub(super) async fn check_import_folder(state: &State, directory: &Path) -> anyh
     Ok(())
 }
 
+/// Check that `dir` below `root` is reachable with no symlink or Windows
+/// junction traversal (`PUBLISH_STAYS_BELOW_DOWNLOAD_FOLDER`), flattening the
+/// blocking-task result so filesystem rejections can never be dropped.
+pub(super) async fn check_confined_folder(root: &Path, dir: &Path) -> std::io::Result<()> {
+    let root = root.to_path_buf();
+    let probe = dir.join("probe");
+    crate::fs_util::run_blocking(move || {
+        crate::fs_util::refuse_linked_folders(&root, &probe, "read")
+    })
+    .await?
+}
+
 /// Whether `name` is a temporary, staging, probe, or moved-aside file written
 /// by kei itself. Such files are never adopted as permanent photos.
 pub(super) fn is_kei_internal_file(name: &str, temp_suffix: &str) -> bool {
@@ -156,6 +168,7 @@ pub(crate) async fn match_by_content(
     let mut wanted_by_size: BTreeMap<u64, BTreeMap<IcloudChecksum, Vec<ContentCandidateRow>>> =
         BTreeMap::new();
     let mut unverifiable_by_size: HashMap<u64, Vec<i64>> = HashMap::new();
+    let mut eligible_row_ids: HashSet<i64> = HashSet::new();
     let mut total_rows = 0_u64;
 
     for zone in zones {
@@ -170,6 +183,7 @@ pub(crate) async fn match_by_content(
             for row in page {
                 after_id = row.id;
                 total_rows += 1;
+                eligible_row_ids.insert(row.id);
                 match IcloudChecksum::parse(&row.checksum) {
                     Some(checksum) => {
                         wanted_by_size
@@ -204,6 +218,7 @@ pub(crate) async fn match_by_content(
         config,
         &wanted_by_size,
         &unverifiable_by_size,
+        &eligible_row_ids,
         &mut candidates_by_size,
         &mut already_tracked_sizes,
         &mut unverifiable_hit_rows,
@@ -220,6 +235,7 @@ pub(crate) async fn match_by_content(
     let mut claimed_keys: HashSet<String> = HashSet::new();
     let mut progress = Progress::start();
     let mut checked = 0_u64;
+    let mut hashed_files = 0_u64;
 
     'sizes: for (size, checksum_groups) in wanted_by_size {
         if cancel.is_cancelled() {
@@ -242,15 +258,15 @@ pub(crate) async fn match_by_content(
             IcloudChecksum,
             Vec<(DiskCandidate, ConfinedFileHash)>,
         > = HashMap::new();
+        let mut hashed_candidates: Vec<(String, Option<i64>)> = Vec::new();
         let mut saw_unreadable = false;
-        let mut hashed_any = false;
 
         for cand in candidates {
             if cancel.is_cancelled() {
                 report.interrupted = true;
                 break 'sizes;
             }
-            if progress.due() && checked > 0 {
+            if progress.due() && (checked > 0 || hashed_files > 0) {
                 tracing::info!(
                     checked,
                     total = total_rows,
@@ -261,7 +277,8 @@ pub(crate) async fn match_by_content(
             let full = config.directory.join(&cand.rel_path);
             match core_io::hash_confined_with_icloud_checksum(&config.directory, &full).await {
                 Ok(Some(hashed)) if hashed.size == size => {
-                    hashed_any = true;
+                    hashed_files += 1;
+                    hashed_candidates.push((paths::path_key(&cand.rel_path), cand.owner_row));
                     hashed_by_checksum
                         .entry(hashed.icloud_checksum)
                         .or_default()
@@ -284,13 +301,16 @@ pub(crate) async fn match_by_content(
             }
         }
 
+        // Pass 1: resolve groups with at least one matching candidate so any
+        // claimed paths are recorded before classifying unmatched groups.
+        let mut unmatched_groups: Vec<(Vec<ContentCandidateRow>, HashSet<i64>, bool)> = Vec::new();
         for (expected_checksum, rows) in checksum_groups {
             if cancel.is_cancelled() {
                 report.interrupted = true;
                 break 'sizes;
             }
             checked += rows.len() as u64;
-            if progress.due() && checked > 0 {
+            if progress.due() && (checked > 0 || hashed_files > 0) {
                 tracing::info!(
                     checked,
                     total = total_rows,
@@ -315,19 +335,42 @@ pub(crate) async fn match_by_content(
                 matching.push((cand, hashed));
             }
 
-            resolve_checksum_group(
-                state,
-                config,
-                rows,
-                matching,
-                already_tracked_sizes.contains(&size) || saw_other_pending_owner,
-                hashed_any,
-                saw_unreadable,
-                dry_run,
-                &mut claimed_keys,
-                &mut report,
-            )
-            .await?;
+            if matching.is_empty() {
+                unmatched_groups.push((rows, row_ids, saw_other_pending_owner));
+            } else {
+                resolve_matched_group(
+                    state,
+                    config,
+                    rows,
+                    matching,
+                    dry_run,
+                    &mut claimed_keys,
+                    &mut report,
+                )
+                .await?;
+            }
+        }
+
+        // Pass 2: classify groups that had no matching candidate, excluding
+        // files already claimed by another group or owned by another row.
+        for (rows, row_ids, saw_other_pending_owner) in unmatched_groups {
+            let count = rows.len() as u64;
+            let has_unclaimed_eligible = hashed_candidates.iter().any(|(key, owner_row)| {
+                let eligible =
+                    owner_row.is_none() || owner_row.is_some_and(|id| row_ids.contains(&id));
+                eligible && !claimed_keys.contains(key)
+            });
+            let has_tracked_or_claimed = already_tracked_sizes.contains(&size)
+                || saw_other_pending_owner
+                || hashed_candidates.iter().any(|(key, owner_row)| {
+                    claimed_keys.contains(key) || owner_row.is_some_and(|id| !row_ids.contains(&id))
+                });
+            if has_tracked_or_claimed {
+                report.already_tracked += count;
+            }
+            if has_unclaimed_eligible && !saw_unreadable {
+                report.mismatched += count;
+            }
         }
     }
 
@@ -343,12 +386,24 @@ async fn scan_download_folder(
     config: &CoreConfig,
     wanted_by_size: &BTreeMap<u64, BTreeMap<IcloudChecksum, Vec<ContentCandidateRow>>>,
     unverifiable_by_size: &HashMap<u64, Vec<i64>>,
+    eligible_row_ids: &HashSet<i64>,
     candidates_by_size: &mut HashMap<u64, Vec<DiskCandidate>>,
     already_tracked_sizes: &mut HashSet<u64>,
     unverifiable_hit_rows: &mut HashSet<i64>,
     report: &mut MatchReport,
     cancel: &CancellationToken,
 ) -> anyhow::Result<()> {
+    // Check the download root itself before walking so Windows refuses a
+    // linked download folder or linked ancestor rather than listing it.
+    check_confined_folder(&config.directory, &config.directory)
+        .await
+        .map_err(|error| {
+            anyhow::anyhow!(
+                "Could not open the download folder {}: {error}",
+                config.directory.display()
+            )
+        })?;
+
     let mut stack = vec![String::new()];
     let mut progress = Progress::start();
     let mut scanned_files = 0_u64;
@@ -371,13 +426,7 @@ async fn scan_download_folder(
             config.directory.clone()
         } else {
             let full = config.directory.join(&rel_dir);
-            let root = config.directory.clone();
-            let probe = full.join("probe");
-            let confined = crate::fs_util::run_blocking(move || {
-                crate::fs_util::refuse_linked_folders(&root, &probe, "read")
-            })
-            .await;
-            if let Err(error) = confined {
+            if let Err(error) = check_confined_folder(&config.directory, &full).await {
                 if matches!(
                     error.kind(),
                     std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
@@ -488,6 +537,9 @@ async fn scan_download_folder(
                 PathKeyOwner::Taken => {
                     already_tracked_sizes.insert(size);
                 }
+                PathKeyOwner::PendingRow(owner_id) if !eligible_row_ids.contains(&owner_id) => {
+                    already_tracked_sizes.insert(size);
+                }
                 PathKeyOwner::Free => {
                     if let Some(row_ids) = unverifiable_rows {
                         unverifiable_hit_rows.extend(row_ids.iter().copied());
@@ -533,32 +585,17 @@ async fn scan_download_folder(
     Ok(())
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "resolves one deterministic (size, checksum) group against shared pass state"
-)]
-async fn resolve_checksum_group(
+async fn resolve_matched_group(
     state: &State,
     config: &CoreConfig,
     mut rows: Vec<ContentCandidateRow>,
     matching: Vec<(DiskCandidate, ConfinedFileHash)>,
-    saw_already_tracked: bool,
-    hashed_any: bool,
-    saw_unreadable: bool,
     dry_run: bool,
     claimed_keys: &mut HashSet<String>,
     report: &mut MatchReport,
 ) -> anyhow::Result<()> {
     match matching.len() {
-        0 => {
-            let count = rows.len() as u64;
-            if saw_already_tracked {
-                report.already_tracked += count;
-            }
-            if hashed_any && !saw_unreadable {
-                report.mismatched += count;
-            }
-        }
+        0 => {}
         1 => {
             let Some((cand, hashed)) = matching.into_iter().next() else {
                 return Ok(());
@@ -652,8 +689,7 @@ fn row_affinity_rank(
     let (plan_dir, plan_file) = split_parent_and_name(&row.path);
 
     let exact_path = candidate_path == row.path;
-    let same_parent_dir = !cand_dir.is_empty() && cand_dir == plan_dir
-        || (cand_dir.is_empty() && plan_dir.is_empty());
+    let same_parent_dir = paths::path_key(cand_dir) == paths::path_key(plan_dir);
     let common_prefix = common_dir_prefix_len(cand_dir, plan_dir);
     let same_library = same_library_root(&row.zone, candidate_path);
     let same_filename = paths::path_key(cand_file) == paths::path_key(plan_file);
@@ -714,6 +750,11 @@ mod tests {
         assert!(
             row_affinity_rank(&album_b, "Albums/Trip/renamed.jpg")
                 > row_affinity_rank(&album_a, "Albums/Trip/renamed.jpg")
+        );
+        // Folder comparison folds case consistently with path_key.
+        assert!(
+            row_affinity_rank(&album_b, "albums/trip/renamed.jpg")
+                > row_affinity_rank(&album_a, "albums/trip/renamed.jpg")
         );
 
         let unfiled = row(3, "PrimarySync", "2023/11/14/IMG_0001.JPG");

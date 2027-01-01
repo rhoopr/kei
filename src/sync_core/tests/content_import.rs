@@ -451,3 +451,137 @@ async fn contract_content_adoption_requires_icloud_checksum_guards_folded_keys_a
         "{err:#}"
     );
 }
+
+/// #1452 PR 2: unselected library pending rows are never hashed or adopted,
+/// same-size copies whose only candidate was claimed by another photo count as
+/// `already_tracked` (not `mismatched`), files placed at a pending row's own
+/// planned path are adopted by that row, and carried-over `imported` paths are
+/// never stolen.
+#[tokio::test]
+async fn contract_content_adoption_requires_icloud_checksum_isolates_libraries_imported_and_counts()
+{
+    let h = Harness::new().await;
+    *h.tweak.lock().unwrap() = Some(|config| config.paths.folder_structure = "%Y/%m/%d".into());
+
+    // 1. Two same-size PrimarySync copies: only photo 1's bytes exist on disk.
+    //    Photo 1 adopts it; photo 2 must count as `already_tracked`, not `mismatched`.
+    let (same_size_a, _) = push_photo(&h, 1, "IMG_0001.JPG", "same-size-aaa").await;
+    let (same_size_b, _) = push_photo(&h, 2, "IMG_0002.JPG", "same-size-bbb").await;
+    assert_eq!(same_size_a.len(), same_size_b.len());
+
+    // 2. PrimarySync pending copy whose file is later placed directly at its
+    //    own planned path (`PathKeyOwner::PendingRow`).
+    let (own_planned_bytes, _) = push_photo(&h, 3, "IMG_0003.JPG", "own-planned-path").await;
+
+    // 3. PrimarySync pending copy whose bytes sit at a path held by `imported`
+    //    (carried over from an upgrade / reset state): must never be adopted.
+    let (imported_bytes, imported_ck) =
+        push_photo(&h, 4, "IMG_0004.JPG", "carried-over-copy").await;
+
+    // 4. PrimarySync pending copy with the exact same byte length as a pending
+    //    row in an UNSELECTED Shared Library (`SharedSync-OTHER`).
+    let (shared_same_len_primary, _) =
+        push_photo(&h, 5, "IMG_0005.JPG", "shared-len-primary-1").await;
+    let shared_bytes = jpeg("shared-len-unselect2");
+    assert_eq!(shared_same_len_primary.len(), shared_bytes.len());
+    let shared_checksum = crate::download::file::icloud_checksum_for_tests(&shared_bytes);
+
+    // Seed initial directory with only photo 1's relocated copy so normal
+    // import leaves all 5 PrimarySync rows pending.
+    write_files(&h, &[("relocated/photo1.jpg", same_size_a.clone())]);
+    let (import_report, _) = import_existing(&h).await;
+    assert_eq!(import_report.zones[0].drain.adopted, 0);
+    assert_eq!(import_report.completeness.pending, 5);
+
+    // Insert a pending row for an unselected Shared Library and a carried-over
+    // `imported` row directly into state, then place their files plus photo 3's
+    // file at its own planned path on disk.
+    let shared_rel = "SharedSync-OTHER/2023/11/14/SHARED.JPG";
+    let imported_rel = "legacy/carried.jpg";
+    {
+        let conn = rusqlite::Connection::open(h.state_path()).unwrap();
+        conn.execute(
+            "INSERT INTO files (zone, asset, rendition, album, slot, path, size, checksum, state, wanted, path_key)
+             VALUES (?1, 'AS1', 'original', '', '', ?2, ?3, ?4, 'pending', 1, ?5)",
+            rusqlite::params![
+                "SharedSync-OTHER",
+                shared_rel,
+                shared_bytes.len() as i64,
+                shared_checksum,
+                crate::download::paths::path_key(shared_rel),
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO imported (path, zone, master, rendition, size, sha256, checksum, path_key)
+             VALUES (?1, 'PrimarySync', 'M4', 'original', ?2, ?3, ?4, ?5)",
+            rusqlite::params![
+                imported_rel,
+                imported_bytes.len() as i64,
+                sha256_hex(&imported_bytes),
+                imported_ck,
+                crate::download::paths::path_key(imported_rel),
+            ],
+        )
+        .unwrap();
+    }
+
+    write_files(
+        &h,
+        &[
+            ("2023/11/14/IMG_0003.JPG", own_planned_bytes.clone()),
+            (imported_rel, imported_bytes),
+            (shared_rel, shared_bytes),
+        ],
+    );
+
+    let _ = full_reads::take_all(|_| true);
+
+    // Run content matching for PrimarySync only.
+    let report = run_content(&h, &["PrimarySync"], false, &CancellationToken::new()).await;
+
+    // Photo 1 (relocated) and photo 3 (own planned path) adopted; nothing else.
+    assert_eq!(report.matched.len(), 2, "{report:?}");
+    let matched_paths: Vec<&str> = report
+        .matched
+        .iter()
+        .map(|m| m.candidate.as_str())
+        .collect();
+    assert!(
+        matched_paths.contains(&"relocated/photo1.jpg"),
+        "{report:?}"
+    );
+    assert!(
+        matched_paths.contains(&"2023/11/14/IMG_0003.JPG"),
+        "{report:?}"
+    );
+
+    // Photo 2 (claimed by photo 1), photo 4 (held by `imported`), and photo 5
+    // (same size as unselected Shared Library pending row) must all count as
+    // `already_tracked` with zero false `mismatched` counts.
+    assert_eq!(report.mismatched, 0, "{report:?}");
+    assert_eq!(report.already_tracked, 3, "{report:?}");
+
+    // The unselected Shared Library's file and the `imported` file were never
+    // opened or hashed.
+    assert_eq!(
+        full_reads::take(&h.photos().join(shared_rel)),
+        0,
+        "unselected library pending row's file must not be hashed"
+    );
+    assert_eq!(
+        full_reads::take(&h.photos().join(imported_rel)),
+        0,
+        "imported table path must not be hashed"
+    );
+
+    // Durable state confirms photo 3 adopted in place and unselected row untouched.
+    let p3 = row_at(&h, "2023/11/14/IMG_0003.JPG").await;
+    assert_eq!(p3.state, state::FileState::Done);
+    assert_eq!(
+        p3.sha256.as_deref(),
+        Some(sha256_hex(&own_planned_bytes).as_str())
+    );
+    let shared_row = row_at(&h, shared_rel).await;
+    assert_eq!(shared_row.state, state::FileState::Pending);
+}

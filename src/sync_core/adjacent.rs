@@ -21,7 +21,8 @@ use crate::photo_metadata::AssetMetadata;
 
 use super::CoreConfig;
 use super::content_match::{
-    AmbiguousMatch, MatchReport, MatchedCopy, check_import_folder, is_kei_internal_file,
+    AmbiguousMatch, MatchReport, MatchedCopy, check_confined_folder, check_import_folder,
+    is_kei_internal_file,
 };
 use super::plan;
 use super::progress::Progress;
@@ -401,13 +402,7 @@ async fn read_dir_index(
         directory.join(rel_dir)
     };
 
-    let root = directory.to_path_buf();
-    let probe = full_dir.join("probe");
-    let confined = crate::fs_util::run_blocking(move || {
-        crate::fs_util::refuse_linked_folders(&root, &probe, "read")
-    })
-    .await;
-    if let Err(error) = confined {
+    if let Err(error) = check_confined_folder(directory, &full_dir).await {
         if matches!(
             error.kind(),
             std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
