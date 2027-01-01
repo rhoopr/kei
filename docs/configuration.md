@@ -194,7 +194,7 @@ libraries = ["primary"]
 | `primary` | Your personal library. |
 | `shared` | Every iCloud Shared Library you are in. |
 | `all` | Both. |
-| a library name | One library, as `kei list libraries` shows it, such as `SharedSync-A1B2C3D4`. |
+| a library name | One library, using either the full name `kei list libraries` shows (such as `SharedSync-A1B2C3D4-…`) or kei's short folder name (`SharedSync-A1B2C3D4`). |
 | `!name` | Leaves one library out. |
 
 Albums, smart folders and photos outside albums come only from the libraries you select. With `libraries = ["shared"]`, the personal library's albums and its Hidden folder are not backed up. If you select more than one library, add `{library}` to the folder templates so their files stay apart (see [More than one library](#more-than-one-library)).
@@ -387,7 +387,7 @@ folder_structure = "{library}/%Y/%m/%d"
 folder_structure_albums = "{library}/{album}"
 ```
 
-`{library}` becomes `PrimarySync` for the personal library, or a short name such as `SharedSync-A1B2C3D4` for a Shared Library. You can use that short name in `[filters].libraries`.
+`{library}` becomes `PrimarySync` for the personal library, or `SharedSync-` plus the first 8 characters of the library's UUID (such as `SharedSync-A1B2C3D4`) for a Shared Library. You can use either that short name or the full name from `kei list libraries` in `[filters].libraries`.
 
 ### Examples
 

@@ -123,6 +123,12 @@ pub(crate) async fn run_import_existing(
         personality: crate::personality::Mode::Off,
     };
     let client = shared_session.read().await.download_client().clone();
+    let library_names: Vec<&str> = libraries
+        .iter()
+        .map(|library| library.zone_name())
+        .collect();
+    let unshortened_folders = find_unshortened_library_folders(&core, &library_names).await;
+    warn_unshortened_library_folders(&core.directory, &unshortened_folders);
     let (report, granted) = match import_cycle(&state, &libraries, &core, &client, &shutdown_token)
         .await
     {
@@ -179,6 +185,12 @@ pub(crate) async fn run_import_existing(
                 "  Could not adopt:               {} (a different file is at the planned path)",
                 report.completeness.failed
             );
+        }
+    }
+    if !unshortened_folders.is_empty() {
+        println!();
+        for mismatch in &unshortened_folders {
+            println!("{}", format_unshortened_library_note(mismatch));
         }
     }
     Ok(())
@@ -239,6 +251,92 @@ async fn remove_scratch(path: &std::path::Path) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// A selected Shared Library whose full-name folder is present in the download
+/// folder while kei's shortened `{library}` folder is missing.
+#[derive(Debug, PartialEq, Eq)]
+struct UnshortenedLibraryFolder {
+    found: String,
+    expected: String,
+}
+
+fn template_uses_library(template: &str) -> bool {
+    crate::download::paths::strip_python_wrapper(template)
+        .contains(crate::download::paths::TOKEN_LIBRARY)
+}
+
+fn active_templates_use_library(core: &crate::sync_core::CoreConfig) -> bool {
+    (core.unfiled && template_uses_library(&core.paths.folder_structure))
+        || (!matches!(core.albums, crate::selection::AlbumSelector::None)
+            && template_uses_library(&core.paths.folder_structure_albums))
+        || (!matches!(
+            core.smart_folders,
+            crate::selection::SmartFolderSelector::None
+        ) && template_uses_library(&core.paths.folder_structure_smart_folders))
+}
+
+/// Find selected Shared Libraries that have a full-UUID folder directly under
+/// `core.directory` (as `icloudpd` writes) without kei's shortened `{library}`
+/// folder. Returns nothing when no active template expands `{library}`.
+async fn find_unshortened_library_folders(
+    core: &crate::sync_core::CoreConfig,
+    library_names: &[&str],
+) -> Vec<UnshortenedLibraryFolder> {
+    if !active_templates_use_library(core) {
+        return Vec::new();
+    }
+    let mut mismatches = Vec::new();
+    for &full_name in library_names {
+        let short_name = crate::download::paths::truncate_library_zone(full_name);
+        if short_name == full_name {
+            continue;
+        }
+        let expected = crate::download::paths::sanitize_path_component(short_name);
+        let found = crate::download::paths::sanitize_path_component(full_name);
+        if expected == found {
+            continue;
+        }
+        let expected_exists = tokio::fs::metadata(core.directory.join(&expected))
+            .await
+            .is_ok_and(|meta| meta.is_dir());
+        if expected_exists {
+            continue;
+        }
+        let found_exists = tokio::fs::metadata(core.directory.join(&found))
+            .await
+            .is_ok_and(|meta| meta.is_dir());
+        if found_exists {
+            mismatches.push(UnshortenedLibraryFolder { found, expected });
+        }
+    }
+    mismatches
+}
+
+fn format_unshortened_library_note(mismatch: &UnshortenedLibraryFolder) -> String {
+    format!(
+        "Note: found `{}` in the download folder, but kei looks for `{}` when expanding `{{library}}`. Rename that folder or mount it at `{}` in Docker (do not use a symlink inside the download folder), then run `kei import-existing` again.",
+        mismatch.found, mismatch.expected, mismatch.expected
+    )
+}
+
+fn warn_unshortened_library_folders(
+    directory: &std::path::Path,
+    mismatches: &[UnshortenedLibraryFolder],
+) {
+    for mismatch in mismatches {
+        tracing::warn!(
+            directory = %directory.display(),
+            found = %mismatch.found,
+            expected = %mismatch.expected,
+            "Found folder `{}` in the download folder, but kei looks for `{}` when expanding `{{library}}`. \
+             Photos in that Shared Library will not match under the longer name. \
+             kei continues this import anyway; press Ctrl-C to stop, then rename the folder to `{}` or mount it there in Docker (do not use a symlink inside the download folder).",
+            mismatch.found,
+            mismatch.expected,
+            mismatch.expected
+        );
+    }
 }
 
 /// Resolve import-existing path/filter settings from TOML.
@@ -376,5 +474,224 @@ mod build_config_tests {
                 "{label} must name the rejection and the path; got: {msg}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod library_folder_tests {
+    use super::{
+        UnshortenedLibraryFolder, build_import_path_config, find_unshortened_library_folders,
+        format_unshortened_library_note, warn_unshortened_library_folders,
+    };
+    use crate::config::TomlConfig;
+    use crate::selection::{AlbumSelector, SmartFolderSelector};
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
+
+    const FULL_SHARED: &str = "SharedSync-A1B2C3D4-E5F6-7890-ABCD-EF1234567890";
+    const SHORT_SHARED: &str = "SharedSync-A1B2C3D4";
+
+    fn core_for(
+        dir: &Path,
+        body: &str,
+        albums: AlbumSelector,
+        smart_folders: SmartFolderSelector,
+        unfiled: bool,
+    ) -> crate::sync_core::CoreConfig {
+        let toml: TomlConfig = toml::from_str(&format!(
+            "[download]\ndirectory = {:?}\n{body}\n",
+            dir.to_string_lossy()
+        ))
+        .expect("parse TOML");
+        let paths = build_import_path_config(Some(&toml)).expect("build import path config");
+        crate::sync_core::CoreConfig {
+            directory: dir.to_path_buf(),
+            paths,
+            albums,
+            smart_folders,
+            unfiled,
+            temp_suffix: ".kei-part".to_owned(),
+            concurrency: 4,
+            retry: crate::retry::RetryConfig::default(),
+            transfer: crate::sync_core::Transfer::None,
+            bandwidth: None,
+            metadata: None,
+            refresh_metadata: false,
+            min_free_bytes: crate::disk_space::MIN_FREE_BYTES,
+            personality: crate::personality::Mode::Off,
+        }
+    }
+
+    #[tokio::test]
+    async fn detects_full_uuid_shared_folder_when_shortened_folder_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("PrimarySync")).unwrap();
+        std::fs::create_dir(dir.path().join(FULL_SHARED)).unwrap();
+
+        let core = core_for(
+            dir.path(),
+            r#"folder_structure = "{library}/%Y/%m/%d""#,
+            AlbumSelector::None,
+            SmartFolderSelector::None,
+            true,
+        );
+
+        let found = find_unshortened_library_folders(&core, &["PrimarySync", FULL_SHARED]).await;
+        assert_eq!(
+            found,
+            vec![UnshortenedLibraryFolder {
+                found: FULL_SHARED.to_owned(),
+                expected: SHORT_SHARED.to_owned(),
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn silent_when_shortened_folder_exists_or_full_folder_is_not_a_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(FULL_SHARED)).unwrap();
+        std::fs::create_dir(dir.path().join(SHORT_SHARED)).unwrap();
+
+        let core = core_for(
+            dir.path(),
+            r#"folder_structure = "{library}/%Y/%m/%d""#,
+            AlbumSelector::None,
+            SmartFolderSelector::None,
+            true,
+        );
+        assert!(
+            find_unshortened_library_folders(&core, &["PrimarySync", FULL_SHARED])
+                .await
+                .is_empty()
+        );
+
+        let file_dir = tempfile::tempdir().unwrap();
+        std::fs::write(file_dir.path().join(FULL_SHARED), b"not a folder").unwrap();
+        let file_core = core_for(
+            file_dir.path(),
+            r#"folder_structure = "{library}/%Y/%m/%d""#,
+            AlbumSelector::None,
+            SmartFolderSelector::None,
+            true,
+        );
+        assert!(
+            find_unshortened_library_folders(&file_core, &[FULL_SHARED])
+                .await
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn checks_only_active_templates_that_use_library_token() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(FULL_SHARED)).unwrap();
+
+        // `{library}` only appears in `folder_structure_albums`, but albums are disabled.
+        let inactive = core_for(
+            dir.path(),
+            r#"
+            folder_structure = "%Y/%m/%d"
+            folder_structure_albums = "{library}/{album}"
+            "#,
+            AlbumSelector::None,
+            SmartFolderSelector::None,
+            true,
+        );
+        assert!(
+            find_unshortened_library_folders(&inactive, &[FULL_SHARED])
+                .await
+                .is_empty()
+        );
+
+        // Enabling albums activates `folder_structure_albums`.
+        let albums_active = core_for(
+            dir.path(),
+            r#"
+            folder_structure = "%Y/%m/%d"
+            folder_structure_albums = "{library}/{album}"
+            "#,
+            AlbumSelector::default(),
+            SmartFolderSelector::None,
+            false,
+        );
+        assert_eq!(
+            find_unshortened_library_folders(&albums_active, &[FULL_SHARED])
+                .await
+                .len(),
+            1
+        );
+
+        // Smart folders template with `{library}` activates when smart folders are selected.
+        let smart_active = core_for(
+            dir.path(),
+            r#"
+            folder_structure = "%Y/%m/%d"
+            folder_structure_smart_folders = "{library}/{smart-folder}"
+            "#,
+            AlbumSelector::None,
+            SmartFolderSelector::All {
+                include_sensitive: false,
+                excluded: Default::default(),
+            },
+            false,
+        );
+        assert_eq!(
+            find_unshortened_library_folders(&smart_active, &[FULL_SHARED])
+                .await
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn warning_and_summary_note_name_both_folders_and_stay_in_plain_language() {
+        #[derive(Clone)]
+        struct Capture(Arc<Mutex<Vec<u8>>>);
+        struct GuardWriter(Arc<Mutex<Vec<u8>>>);
+
+        impl std::io::Write for GuardWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
+            type Writer = GuardWriter;
+            fn make_writer(&'a self) -> Self::Writer {
+                GuardWriter(Arc::clone(&self.0))
+            }
+        }
+
+        let mismatch = UnshortenedLibraryFolder {
+            found: FULL_SHARED.to_owned(),
+            expected: SHORT_SHARED.to_owned(),
+        };
+
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(Capture(Arc::clone(&buf)))
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            warn_unshortened_library_folders(Path::new("/photos"), std::slice::from_ref(&mismatch));
+        });
+        let logged = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+        assert!(logged.contains(FULL_SHARED), "{logged}");
+        assert!(logged.contains(SHORT_SHARED), "{logged}");
+        assert!(logged.contains("{library}"), "{logged}");
+        assert!(logged.contains("symlink"), "{logged}");
+        assert!(!logged.contains("zone"), "{logged}");
+
+        let note = format_unshortened_library_note(&mismatch);
+        assert!(note.contains(FULL_SHARED), "{note}");
+        assert!(note.contains(SHORT_SHARED), "{note}");
+        assert!(note.contains("{library}"), "{note}");
+        assert!(note.contains("kei import-existing"), "{note}");
     }
 }
