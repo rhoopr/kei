@@ -1,3 +1,6 @@
+#![cfg(test)]
+// The parent already gates this module; the inner attribute also marks the
+// file as test-only for `tests/branch_static.rs`, which scans `src/` files.
 //! Checking a finished download against iCloud's checksum.
 
 use super::super::super::icloud_checksum::icloud_checksum_for_tests;
@@ -13,7 +16,6 @@ const DAMAGED_AGAIN: &[u8] = b"\xFF\xD8\xFF\xE0 the_photo";
 struct Bodies {
     bodies: Vec<&'static [u8]>,
     requests: Mutex<Vec<Option<u64>>>,
-    served: tokio::sync::Notify,
 }
 
 impl Bodies {
@@ -21,7 +23,6 @@ impl Bodies {
         Self {
             bodies: bodies.to_vec(),
             requests: Mutex::default(),
-            served: tokio::sync::Notify::new(),
         }
     }
 
@@ -38,7 +39,6 @@ impl DownloadClient for Bodies {
             requests.push(resume);
             self.bodies[(requests.len() - 1).min(self.bodies.len() - 1)]
         };
-        self.served.notify_one();
         let start = resume.unwrap_or(0);
         let rest = body[usize::try_from(start).unwrap()..].to_vec();
         Ok(DownloadResponse {
@@ -100,6 +100,7 @@ async fn contract_download_checked_against_icloud_checksum_saves_bytes_icloud_se
 
 #[tokio::test]
 async fn contract_download_checked_against_icloud_checksum_fails_when_every_download_differs() {
+    let (capture, _guard) = crate::test_helpers::TracingCapture::install();
     let case = photo().with_retries(2);
     let client = Bodies::new(&[DAMAGED, DAMAGED_AGAIN, DAMAGED, DAMAGED_AGAIN]);
     let error = download_error(case.fetch(&client).await);
@@ -111,6 +112,23 @@ async fn contract_download_checked_against_icloud_checksum_fails_when_every_down
     assert_eq!(client.requests(), [None, None, None]);
     case.assert_nothing_published();
     assert!(!case.part().exists(), "a damaged download is not kept");
+
+    let events = capture.events();
+    let support_errors = events
+        .iter()
+        .filter(|event| {
+            event.field("diagnostic") == Some("support_task_error_v1")
+                && event.field("support_fields")
+                    == Some(r#"{"class":"invalid_content","operation":"download"}"#)
+        })
+        .count();
+    assert_eq!(support_errors, 3, "each mismatch records a support error");
+    assert!(
+        events
+            .iter()
+            .all(|event| event.fields.values().all(|v| !v.contains(&case.checksum))),
+        "checksum must stay out of logs and support events"
+    );
 }
 
 #[tokio::test]
@@ -140,18 +158,30 @@ async fn a_resumed_download_with_a_damaged_start_is_downloaded_from_the_start() 
 /// starts over.
 #[tokio::test]
 async fn a_stop_between_the_two_downloads_leaves_nothing_behind() {
+    let (capture, _guard) = crate::test_helpers::TracingCapture::install();
     let mut case = photo().with_retries(3);
     case.retry.base_delay_secs = 3600;
     case.retry.max_delay_secs = 3600;
     let client = Bodies::new(&[DAMAGED]);
     let (result, ()) = tokio::join!(case.fetch(&client), async {
-        client.served.notified().await;
-        // Long enough to refuse the first download; the pause after it is
-        // an hour.
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        // Wait until the first download has been discarded and the retry
+        // pause has started (the pause itself is an hour).
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !capture.contains_event(|event| {
+                event.level == tracing::Level::WARN
+                    && event.message().is_some_and(|message| {
+                        message.contains("downloading it again from the start")
+                    })
+            }) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("first download never entered the checksum retry pause");
         case.cancel.cancel();
     });
     assert!(matches!(result, Err(FetchError::Interrupted)), "{result:?}");
+    assert_eq!(client.requests(), [None]);
     case.assert_nothing_published();
     assert!(!case.part().exists());
 
@@ -160,6 +190,64 @@ async fn a_stop_between_the_two_downloads_leaves_nothing_behind() {
     let fetched = case.fetch(&client).await.unwrap();
     case.assert_published(&fetched, GOOD);
     assert_eq!(client.requests(), [None]);
+}
+
+/// If another file takes the staging path before discard, kei leaves that
+/// file alone and reports that the staging path is not clear to resume.
+#[tokio::test]
+async fn discard_returns_false_when_another_file_replaces_the_partial_file() {
+    let case = photo();
+    let downloaded = case
+        .download_file(&Bodies::new(&[DAMAGED]), DownloadLimits::default())
+        .await
+        .unwrap();
+    std::fs::rename(case.part(), case.root.join("moved-aside")).unwrap();
+    std::fs::write(case.part(), b"foreign").unwrap();
+
+    assert!(
+        !downloaded.discard().await,
+        "a foreign file at the staging path must not report as removed"
+    );
+    assert_eq!(std::fs::read(case.part()).unwrap(), b"foreign");
+}
+
+/// When a damaged partial file cannot be removed, the copy fails instead of
+/// resuming it and mistaking its bytes for a second download.
+#[tokio::test]
+#[cfg(unix)]
+async fn a_damaged_download_fails_when_its_temporary_file_cannot_be_removed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut case = FetchCase::new("locked/photo.jpg", GOOD.len() as u64).with_retries(3);
+    case.checksum = icloud_checksum_for_tests(GOOD);
+    let locked = case.root.join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::write(case.part(), b"\xFF\xD8\xFF\xE0?the p").unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let probe = locked.join("probe");
+    if std::fs::write(&probe, b"").is_ok() {
+        // Mode bits do not stop root.
+        let _ = std::fs::remove_file(&probe);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+
+    let client = Bodies::new(&[GOOD]);
+    let result = case.fetch(&client).await;
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let Err(FetchError::Failed(error)) = result else {
+        panic!("expected failure when temporary file cannot be removed, got {result:?}");
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("could not remove its temporary file"),
+        "{error:#}"
+    );
+    assert_eq!(client.requests().len(), 1, "must not retry and resume");
+    case.assert_nothing_published();
+    assert!(case.part().exists());
 }
 
 /// The bytes recorded before a replacement are the checked ones, never the

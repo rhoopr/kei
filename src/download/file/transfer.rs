@@ -621,18 +621,28 @@ async fn attempt_download<C: DownloadClient>(
 
 /// Remove the `.part` file at `entry` while it is still the file `identity`
 /// names, the one this attempt opened. Anything else at the name is left
-/// alone. A failure is logged. Returns whether that file is gone.
+/// alone. A failure is logged. Returns whether the staging path is clear
+/// (removed or already absent), so the next download cannot resume it.
 async fn remove_part(entry: &ConfinedPath, identity: Option<crate::fs_util::FileIdentity>) -> bool {
     let Some(identity) = identity else {
         return false;
     };
     let owned = entry.clone();
-    let removed = crate::fs_util::run_blocking(move || owned.remove_regular(identity))
-        .await
-        .and_then(|removed| removed);
+    let removed = crate::fs_util::run_blocking(move || match owned.remove_regular(identity) {
+        Ok(()) => Ok(true),
+        // `remove_regular` uses `NotFound` both when the file is already gone
+        // and when a different file took its name; only an absent path is safe
+        // to download into again.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(matches!(
+            std::fs::symlink_metadata(owned.path()),
+            Err(meta_err) if meta_err.kind() == std::io::ErrorKind::NotFound
+        )),
+        Err(error) => Err(error),
+    })
+    .await
+    .and_then(|removed| removed);
     match removed {
-        Ok(()) => true,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Ok(gone) => gone,
         Err(error) => {
             tracing::warn!(target: "kei::download::file",
                 path = %entry.path().display(),
@@ -663,10 +673,15 @@ pub(in crate::download) struct DownloadedFile {
 impl DownloadedFile {
     /// Remove a download that will not be published, while its path still
     /// names the file kei wrote. Any other file there is left alone. Returns
-    /// whether the file is gone, so the next download cannot resume it.
+    /// whether the staging path is clear, so the next download cannot resume
+    /// it.
     pub(in crate::download) async fn discard(self) -> bool {
-        let retained = self.retained;
-        remove_part(&retained.path, file_identity(&retained.file).ok()).await
+        let path = self.retained.path.clone();
+        let identity = file_identity(&self.retained.file).ok();
+        // Close the handle before unlinking, so Windows and NFS do not see an
+        // open handle while removing the file.
+        drop(self.retained);
+        remove_part(&path, identity).await
     }
 
     /// The staged file's size and SHA-256, and the checksum iCloud should

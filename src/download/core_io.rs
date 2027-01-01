@@ -130,14 +130,16 @@ async fn download_checked<C: DownloadClient>(
         // appends, wrote to the same partial file.
         if fingerprint.size != request.size {
             downloaded.discard().await;
-            return Err(FetchError::Failed(
-                DownloadError::ContentLengthMismatch {
-                    path: request.path.display().to_string().into(),
-                    expected: request.size,
-                    received: fingerprint.size,
-                }
-                .into(),
-            ));
+            let error = DownloadError::ContentLengthMismatch {
+                path: request.path.display().to_string().into(),
+                expected: request.size,
+                received: fingerprint.size,
+            };
+            crate::support::observe(
+                "support_task_error_v1",
+                crate::support::download_error_fields("download", &error),
+            );
+            return Err(FetchError::Failed(error.into()));
         }
         if expected.is_none_or(|expected| expected == actual) {
             return Ok((downloaded, fingerprint, received));
@@ -159,15 +161,17 @@ async fn download_checked<C: DownloadClient>(
                 request.path.display()
             )));
         }
+        let error = DownloadError::ChecksumMismatch {
+            path: request.path.display().to_string().into(),
+        };
+        crate::support::observe(
+            "support_task_error_v1",
+            crate::support::download_error_fields("download", &error),
+        );
         // One more download is made even without retries: only a second one
         // can tell a damaged download from a checksum kei misreads.
         if attempt >= request.retry.max_retries.max(1) {
-            return Err(FetchError::Failed(
-                DownloadError::ChecksumMismatch {
-                    path: request.path.display().to_string().into(),
-                }
-                .into(),
-            ));
+            return Err(FetchError::Failed(error.into()));
         }
         let delay = request.retry.delay_for_retry(attempt);
         tracing::warn!(target: "kei::download::file",
