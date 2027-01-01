@@ -86,21 +86,21 @@ Once a zone has finished a full listing, compute the wanted copies of each marke
 
 **Collision names.** The default file-match policy tries `<stem>-<size><ext>` first, as icloudpd and earlier kei did, then the asset ID, then numbered asset-ID suffixes. Live Photo videos and `name-id7` start at the asset ID.
 
-**Files already there.** A file already at a new copy's free path with the expected size is adopted after hashing, but only when the download folder lists it under that exact spelling. On storage that ignores case or Unicode form, a file found under another spelling belongs to another path, such as a leftover, and the next suffix is tried. Anything else there is left alone.
+**Files already there.** A file already at a new copy's free path with the expected size is adopted after hashing, but only when the download folder lists it under that exact spelling. On storage that ignores case or Unicode form, a file found under another spelling belongs to another path, such as a leftover, and the next suffix is tried. During hashing, kei compares the file's bytes with iCloud's `0x01` checksum. When they match, kei records `source_sha` and `may_replace = 1` and treats the copy as its own. When the bytes do not match, or iCloud's checksum is in an unknown format, kei still adopts the file by name and size with `may_replace = 0` and `source_sha = NULL`. Anything else at the path is left alone.
 
-**A file two photos could own** (`ADOPTION_NEEDS_ONE_CLAIMANT`, [#1321](https://github.com/rhoopr/kei/issues/1321)). Suppose another photo holds the candidate path only because a file with that name and size was found there, and the two photos have the same size and different iCloud checksums. The file could be either photo's, so:
+**A file two photos could own** (`ADOPTION_NEEDS_ONE_CLAIMANT`, [#1321](https://github.com/rhoopr/kei/issues/1321), [#1452](https://github.com/rhoopr/kei/issues/1452)). Suppose another photo holds the candidate path only because an unproven file with that name and size was found there, and the two photos have the same size and different iCloud checksums. Planning reads the file below the download folder (refusing links) and compares it with iCloud's `0x01` checksum:
 
-- the holder's row moves to a name with its photo's ID and is owed, in the same transaction as the batch that found it;
-- the file stays as it is with no row;
-- the photo being planned adopts nothing on the rest of its way;
-- a photo planned later does not adopt a file while another photo's copy with the same size and a different checksum sits at one of the path's collision names.
+- if the file matches the holder's checksum, the holder keeps the path and the newcomer moves to a collision name;
+- if the file matches the newcomer's checksum, the holder's row moves to a name with its photo's ID and is owed in the same transaction, and the newcomer adopts the file at the candidate path (provided its exact spelling is listed);
+- if the file matches neither checksum, or the checksum format is unknown, or the file cannot be verified, neither photo adopts it: the holder's row moves to a name with its photo's ID and is owed, the file stays as it is with no row, and the newcomer adopts nothing on the rest of its way;
+- a photo planned later while another photo's copy with the same size and a different checksum sits at one of the path's collision names adopts the file only when the file matches its own `0x01` checksum; otherwise it leaves the file alone and downloads to a collision name.
 
 ### Download
 
 Drain owed `files` through one queue with `[download].threads` slots.
 
 - **Batches.** Owed copies are grouped into batches of 50 photos. Each batch looks up its current records for download URLs while the batch before it downloads, so no slot waits for a lookup or for another batch's slowest file. At most one looked-up batch waits ahead, so URLs stay fresh. A URL iCloud refuses gets one fresh lookup in the same cycle.
-- **Publication.** Each download is written to a `.kei-tmp` file beside its destination, checked for size, content and [iCloud's checksum](architecture.md#download_checked_against_icloud_checksum), and published without overwriting. The parent directory is synced, then the SHA-256 is recorded. Files already at their planned paths are hashed and adopted in the same slots.
+- **Publication.** Each download is written to a `.kei-tmp` file beside its destination, checked for size, content and [iCloud's checksum](architecture.md#download_checked_against_icloud_checksum), and published without overwriting. The parent directory is synced, then the SHA-256 is recorded. Files already at their planned paths are hashed and adopted in the same slots, comparing against iCloud's checksum in the same read.
 - **Replacement.** Replacing a copy first settles any replacement a crash interrupted at that path.
 - **Failures** stay owed. A failed copy is tried again on each of the next three cycles, then after one hour, doubling to at most once a day. A new version from iCloud resets the wait.
 - **Bandwidth.** The configured limit is one budget shared by every download.
@@ -127,7 +127,7 @@ Failed downloads and failed metadata writes make the cycle a partial failure and
 
 ## Adopted and read-only copies
 
-A file sync adopts on its own matched only by name and size: planning does not compare the file with iCloud's checksum ([#1452](https://github.com/rhoopr/kei/issues/1452)). kei records its bytes but does not treat it as its own. A read-only copy (no owner write bit, or the Windows read-only attribute) is treated the same way, whoever wrote it.
+When a sync adopts a file it found at a planned path, it checks the file against iCloud's `0x01` checksum in the same read that hashes it ([#1452](https://github.com/rhoopr/kei/issues/1452)). If the checksum matches, kei records `source_sha` and `may_replace = 1` and treats the copy as its own: future iCloud versions can replace it and opt-in metadata embedding can rewrite it while it still holds the recorded bytes. If the bytes do not match, or iCloud's checksum is in an unknown format, or a new version arrived before the found file was hashed, kei records its bytes (`may_replace = 0`, `source_sha = NULL`) and does not treat it as its own. A read-only copy (no owner write bit, or the Windows read-only attribute) is treated the same way, whoever wrote it.
 
 **What is held back.** kei does not replace such a copy with a new iCloud version, including the plain filename with `edited_as_primary`, and does not embed metadata into it. Its sidecar is still written.
 
@@ -140,9 +140,9 @@ A file sync adopts on its own matched only by name and size: planning does not c
 
 **When it is checked.** Each cycle checks the kept copies. One whose file is gone is owed again and downloaded to its path. One kept for being read-only is owed again once it is writable. Read-only is checked when a batch is prepared and again just before a new version is published; a download that finds the copy read-only then is discarded. An embedded metadata write checks only when the pass reaches the copy. A copy that turns read-only after its last check is replaced.
 
-**Handing a copy over.** `kei import-existing` hands over the files it adopts, and the files an earlier sync adopted in the selected libraries that are still selected and not locally modified. `kei reconcile --confirm-damage` hands over one copy, even while it holds its recorded bytes. A copy handed over in an earlier run is the user's decision, so a second photo with the same path and size does not contest it. A copy handed over is still replaced only while it holds the bytes kei recorded.
+**Handing a copy over.** `kei import-existing` hands over the files it adopts, and the files an earlier sync adopted in the selected libraries that are still selected and not locally modified. `kei reconcile --confirm-damage` hands over one copy, even while it holds its recorded bytes. A copy proven by iCloud's checksum or handed over in an earlier run is not contested by a second photo with the same path and size. A copy handed over is still replaced only while it holds the bytes kei recorded.
 
-Copies kei downloaded, and copies carried over from an earlier release or by `kei reset state`, keep the permission they had. A state file from schema 4 or earlier cannot tell which of its copies sync adopted on its own, so all of them keep the permission they had.
+Copies kei downloaded, copies proven against iCloud's checksum during adoption, and copies carried over from an earlier release or by `kei reset state`, keep the permission they had. A state file from schema 4 or earlier cannot tell which of its copies sync adopted on its own, so all of them keep the permission they had.
 
 A hardlinked copy is replaced like any other. The replacement puts a new file at the path, so other links to the old file keep the old bytes.
 

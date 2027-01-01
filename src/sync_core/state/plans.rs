@@ -206,8 +206,9 @@ impl State {
     /// Another photo's copy that holds `path` only because a file with its
     /// name and size was found there (see [`FOUND_FILE_CLAIM`]), when that
     /// photo has this `size` and a different iCloud `checksum`: the file
-    /// could be either photo's. Returns the row and its photo's master
-    /// record name, or its asset record name while the master is unknown.
+    /// could be either photo's. Returns the row, its photo's master record
+    /// name (or asset record name while the master is unknown), and the
+    /// holder's iCloud checksum.
     pub(crate) async fn found_file_claim(
         &self,
         path: &str,
@@ -215,14 +216,15 @@ impl State {
         checksum: &str,
         zone: &str,
         asset: &str,
-    ) -> anyhow::Result<Option<(i64, String)>> {
+    ) -> anyhow::Result<Option<(i64, String, String)>> {
         let (path, checksum) = (path.to_owned(), checksum.to_owned());
         let (zone, asset) = (zone.to_owned(), asset.to_owned());
         self.with(move |conn| {
             Ok(conn
                 .query_row(
                     &format!(
-                        "SELECT files.id, COALESCE(assets.master, files.asset) FROM files
+                        "SELECT files.id, COALESCE(assets.master, files.asset), files.checksum
+                         FROM files
                          LEFT JOIN assets
                              ON assets.zone = files.zone AND assets.name = files.asset
                          WHERE files.path = ?1 AND files.size = ?2 AND files.checksum != ?3
@@ -230,7 +232,7 @@ impl State {
                              AND {FOUND_FILE_CLAIM}"
                     ),
                     params![path, i64::try_from(size)?, checksum, zone, asset],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )
                 .optional()?)
         })

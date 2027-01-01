@@ -344,14 +344,20 @@ async fn only_bytes_kei_downloaded_count_as_original_after_an_upgrade() {
         ("M2", "TWO"),
         ("M3", "THREE"),
         ("M4", "FOUR"),
+        ("M5", "FIVE"),
     ] {
         let bytes = jpeg(name);
         let record = h.master(master, &format!("{name}.JPG"), &bytes).await;
         let checksum = checksum_of(&record);
         h.push(record);
         h.push(asset(&format!("A-{master}"), master));
-        std::fs::write(photos.join(format!("2023/{name}.JPG")), &bytes).unwrap();
-        if master != "M4" {
+        let on_disk = if master == "M5" {
+            jpeg("EVIF")
+        } else {
+            bytes.clone()
+        };
+        std::fs::write(photos.join(format!("2023/{name}.JPG")), &on_disk).unwrap();
+        if master != "M4" && master != "M5" {
             legacy_rows.push((
                 master,
                 photos.join(format!("2023/{name}.JPG")),
@@ -403,7 +409,7 @@ async fn only_bytes_kei_downloaded_count_as_original_after_an_upgrade() {
     .unwrap();
     assert!(report.complete(), "{report:?}");
     assert_eq!(report.zones[0].drain.downloaded, 0);
-    assert_eq!(report.zones[0].drain.adopted, 1, "M4 had no record");
+    assert_eq!(report.zones[0].drain.adopted, 2, "M4 and M5 had no record");
     drop(state);
 
     let db = rusqlite::Connection::open(&target).unwrap();
@@ -420,8 +426,13 @@ async fn only_bytes_kei_downloaded_count_as_original_after_an_upgrade() {
     assert_eq!(source("2023/THREE.JPG"), None);
     assert_eq!(
         source("2023/FOUR.JPG"),
+        Some(sha256_hex(&jpeg("FOUR"))),
+        "an adopted file proven against iCloud's checksum records source_sha"
+    );
+    assert_eq!(
+        source("2023/FIVE.JPG"),
         None,
-        "an adopted file was not downloaded by kei"
+        "an unproven adopted file does not record source_sha"
     );
 }
 

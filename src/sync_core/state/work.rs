@@ -150,26 +150,32 @@ impl State {
         .await
     }
 
-    /// Take ownership of a file kei found already in place. Its bytes are
-    /// recorded, but not as bytes kei downloaded: kei cannot tell where
-    /// they came from. `grant` lets kei replace or rewrite it later, as
-    /// `kei import-existing` does; otherwise the copy keeps the permission
-    /// its row was planned with.
+    /// Take ownership of a file kei found already in place.
+    ///
+    /// When `proven` is true, the file's bytes matched iCloud's `fileChecksum`,
+    /// so `source_sha` records `sha256` and `may_replace` is granted. Otherwise
+    /// `source_sha` stays `NULL` (kei cannot prove the bytes came from iCloud):
+    /// `grant` lets kei replace or rewrite it later, as `kei import-existing`
+    /// does, and without `grant` the copy keeps the permission its row was
+    /// planned with.
     pub(crate) async fn mark_adopted(
         &self,
         id: i64,
         sha256: &str,
         grant: bool,
+        proven: bool,
     ) -> anyhow::Result<()> {
         let sha256 = sha256.to_owned();
         self.with(move |conn| {
             conn.execute(
-                &format!(
-                    "UPDATE files SET state = 'done', {FOUND_BYTES},
-                         may_replace = CASE WHEN ?3 THEN 1 ELSE may_replace END, held = NULL
-                     WHERE id = ?1"
-                ),
-                params![id, sha256, grant],
+                "UPDATE files SET state = 'done', sha256 = ?2,
+                     source_sha = CASE WHEN ?4 THEN ?2 ELSE NULL END,
+                     last_error = NULL, pending_sha = NULL, pending_fields = NULL,
+                     meta_dirty = 1, meta_hash = NULL, meta_fields = NULL,
+                     may_replace = CASE WHEN ?3 OR ?4 THEN 1 ELSE may_replace END,
+                     held = NULL
+                 WHERE id = ?1",
+                params![id, sha256, grant, proven],
             )?;
             Ok(())
         })

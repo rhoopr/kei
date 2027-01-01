@@ -81,9 +81,9 @@ The next sync downloads the current version from iCloud and puts it in place of 
 
 kei keeps two kinds of files exactly as they are until you act. `kei status` and the JSON report count them.
 
-**Not written by kei; needs you.** A sync found the file already at its planned path with the expected size and adopted it. Name and size can match a different photo, or a file you edited. So kei does not replace it with a new iCloud version, does not give its plain filename to an edit with `edited_as_primary`, and does not embed metadata into it. Its sidecar is still written.
+**Not written by kei; needs you.** A sync found the file already at its planned path with the expected size, but could not prove from iCloud's checksum that it is the exact copy from iCloud (for example, its contents differ or its checksum format is unknown). Because name and size alone can match a different photo or a file you edited, kei keeps the file as it is: it does not replace it with a new iCloud version, does not give its plain filename to an edit with `edited_as_primary`, and does not embed metadata into it. Its sidecar is still written. A found file whose contents do match iCloud's checksum is recognized as kei's copy automatically and is not held back.
 
-- To hand over all such files, run `kei import-existing` with the same configuration. This covers the selected libraries, except copies no longer selected or locally modified. The next sync downloads any new version kept back.
+- To hand over all held files, run `kei import-existing` with the same configuration. This covers the selected libraries, except copies no longer selected or locally modified. The next sync downloads any new version kept back.
 - To hand over one file, use [`kei reconcile --inspect-path` and `--confirm-damage`](#repair-a-confirmed-damaged-copy). This works even while the file holds the bytes kei recorded.
 
 **Read-only; needs you.** The file has no owner write permission, or has the Windows read-only attribute. kei never changes it, even if kei wrote it. Make it writable if kei should update it, and the next sync checks it again.
@@ -97,7 +97,7 @@ What a kept copy means for the backup:
 
 ### A file two photos could own
 
-If two photos in iCloud have the same name and size, and a file with that name and size is already in the folder, kei cannot tell which photo it is. Neither `kei sync` nor `kei import-existing` adopts it. kei leaves the file as it is and downloads both photos under other names, such as `IMG_0001-2048576.JPG`. The file then duplicates one of the two downloads. kei does not track it; you can compare and remove it.
+If two photos in iCloud have the same name and size, and a file with that name and size is already in the folder, kei checks the file against iCloud's checksum. If it matches one of the photos, kei adopts the file for that photo and downloads the other photo under a collision name, such as `IMG_0001-2048576.JPG`. If the file matches neither photo, or its checksum format is unknown, neither `kei sync` nor `kei import-existing` adopts it: kei leaves the file as it is and downloads both photos under other names. The file may then duplicate one of the two downloads; kei does not track it, so you can compare and remove it.
 
 ### Hard-linked files
 

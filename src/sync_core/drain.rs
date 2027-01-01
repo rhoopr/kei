@@ -506,14 +506,22 @@ fn found_claim(row: &FileRow) -> bool {
 }
 
 /// Hash a file already at a new copy's path and take ownership of it.
-/// `kei import-existing` also lets kei replace or rewrite it later; a file
-/// sync finds on its own stays the user's.
+///
+/// When the file's bytes match iCloud's `0x01` `fileChecksum`, ownership is
+/// proven (`source_sha = sha256`, `may_replace = 1`). Otherwise, `kei
+/// import-existing` grants replacement permission while a file sync found on
+/// its own stays the user's (`may_replace = 0`, `source_sha = NULL`).
 async fn adopt(state: &State, config: &CoreConfig, row: &FileRow) -> anyhow::Result<Adopted> {
     let grant = config.transfer == super::Transfer::AdoptOnly;
+    let full = config.directory.join(&row.path);
     Ok(
-        match core_io::hash_file(&config.directory.join(&row.path)).await {
-            Ok(Some((size, sha256))) if size == row.size => {
-                state.mark_adopted(row.id, &sha256, grant).await?;
+        match core_io::hash_file_for_adoption(&config.directory, &full).await {
+            Ok(Some(hashed)) if hashed.size == row.size => {
+                let proven = crate::download::file::IcloudChecksum::parse(&row.checksum)
+                    .is_some_and(|expected| expected == hashed.icloud_checksum);
+                state
+                    .mark_adopted(row.id, &hashed.sha256, grant, proven)
+                    .await?;
                 Adopted::Done
             }
             // CONTRACT: ADOPTED_COPY_REPLACE_REQUIRES_EXPLICIT_IMPORT
@@ -522,8 +530,8 @@ async fn adopt(state: &State, config: &CoreConfig, row: &FileRow) -> anyhow::Res
             // kept and recorded as not written by kei, as a found file with
             // a new version is, instead of failing a download over it every
             // cycle. Only the user hands it to kei.
-            Ok(Some((_size, sha256))) => {
-                state.hold_found(row.id, &sha256).await?;
+            Ok(Some(hashed)) => {
+                state.hold_found(row.id, &hashed.sha256).await?;
                 Adopted::Held
             }
             Ok(None) => {
