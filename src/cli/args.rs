@@ -254,14 +254,23 @@ pub struct ImportArgs {
     /// Useful when migrating an icloudpd archive whose date folders used
     /// another time zone. Files are verified against iCloud's checksum and are
     /// never moved, renamed or deleted.
-    #[arg(long)]
+    #[arg(long, group = "content_match")]
     pub match_adjacent_days: bool,
+
+    /// Search the entire download folder for existing files that match iCloud's
+    /// checksum, and adopt them where they are
+    ///
+    /// Useful when importing a renamed or differently organized backup. Only
+    /// files whose size matches a needed photo are read. Files are verified
+    /// against iCloud's checksum and are never moved, renamed or deleted.
+    #[arg(long, group = "content_match")]
+    pub match_content: bool,
 
     /// Check the saved state database without signing in to iCloud
     ///
-    /// Requires --match-adjacent-days and a state database from an earlier
-    /// import or sync.
-    #[arg(long, requires = "match_adjacent_days")]
+    /// Requires --match-adjacent-days or --match-content and a state database
+    /// from an earlier import or sync.
+    #[arg(long, requires = "content_match")]
     pub offline: bool,
 }
 

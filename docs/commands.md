@@ -275,13 +275,15 @@ Adopts photos already in your download folder, such as an icloudpd archive, so t
 kei import-existing --dry-run
 kei import-existing
 kei import-existing --match-adjacent-days --offline --dry-run
+kei import-existing --match-content --offline --dry-run
 ```
 
 | Option | What it does |
 |---|---|
 | `--dry-run` | Show how many files would be adopted, without changing what kei has recorded. Use it to check that your folder and filename settings match the files. |
 | `--match-adjacent-days` | Also search adjacent-day folders and the planned folder (in the same library and album layout) for existing files whose contents match iCloud's checksum, and adopt unique matches where they are. In `--dry-run`, prints up to 200 verified matches and ambiguous duplicates without changing state. |
-| `--offline` | With `--match-adjacent-days`, check unmatched copies already recorded in the state database without signing in to iCloud. |
+| `--match-content` | Scan the entire download folder for existing files whose contents match iCloud's checksum, whatever their name or folder, and adopt unique matches where they are. Only files whose size matches a needed photo are read. Cannot be combined with `--match-adjacent-days`. |
+| `--offline` | With `--match-adjacent-days` or `--match-content`, check unmatched copies already recorded in the state database without signing in to iCloud. |
 | `--library <NAME>` | Library to import; repeat for more. Takes `primary`, `shared`, `all`, a name from `kei list libraries`, or `!name`. Replaces `[filters].libraries` for this run. |
 | `--no-progress-bar` | Show plain log lines instead of the friendly progress display. |
 | `-p`, `--password`, `--password-file`, `--password-command` | Password for the sign-in. |

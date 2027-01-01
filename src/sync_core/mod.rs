@@ -6,6 +6,7 @@
 
 pub(crate) mod access;
 pub(crate) mod adjacent;
+pub(crate) mod content_match;
 pub(crate) mod drain;
 mod fold_wait;
 mod indexing;

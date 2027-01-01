@@ -20,6 +20,9 @@ use crate::icloud::photos::asset::f64_to_millis_datetime;
 use crate::photo_metadata::AssetMetadata;
 
 use super::CoreConfig;
+use super::content_match::{
+    AmbiguousMatch, MatchReport, MatchedCopy, check_import_folder, is_kei_internal_file,
+};
 use super::plan;
 use super::progress::Progress;
 use super::state::{PendingCandidateRow, State};
@@ -27,53 +30,11 @@ use super::state::{PendingCandidateRow, State};
 /// Number of pending copies fetched per keyset page from the state database.
 const PAGE_SIZE: usize = 256;
 
-/// A pending copy verified against an existing local file by iCloud's checksum.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AdjacentMatch {
-    /// The path kei originally planned for the copy.
-    pub(crate) planned: String,
-    /// The existing local file that matched iCloud's checksum.
-    pub(crate) candidate: String,
-    pub(crate) size: u64,
-    /// Whether the copy was in `failed` state rather than `pending` before adoption.
-    pub(crate) was_failed: bool,
-}
+/// Alias kept for adjacent-day callers and tests.
+pub(crate) type AdjacentMatch = MatchedCopy;
 
-/// A pending copy that matched more than one untracked local file with
-/// identical bytes. Left pending so kei never guesses or deletes duplicates.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AmbiguousMatch {
-    pub(crate) planned: String,
-    pub(crate) candidates: Vec<String>,
-}
-
-/// Outcome of an adjacent-day candidate pass over pending copies.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(crate) struct AdjacentReport {
-    /// Verified matches (adopted unless `dry_run`).
-    pub(crate) matched: Vec<AdjacentMatch>,
-    /// Total bytes across `matched`.
-    pub(crate) matched_bytes: u64,
-    /// Copies that matched two or more byte-identical untracked local files.
-    pub(crate) ambiguous: Vec<AmbiguousMatch>,
-    /// Copies with untracked size-matched files where none matched iCloud's checksum.
-    pub(crate) mismatched: u64,
-    /// Copies whose iCloud checksum has an unrecognized format (fail closed).
-    pub(crate) unverifiable: u64,
-    /// Unmatched copies whose same-size candidate files were already recorded elsewhere.
-    pub(crate) already_tracked: u64,
-    /// Candidate folders or files that could not be read or were refused as links.
-    pub(crate) unreadable: u64,
-    /// Stopped early because cancellation was requested.
-    pub(crate) interrupted: bool,
-}
-
-impl AdjacentReport {
-    /// Number of verified matches that were in `pending` state (excluding `failed` rows).
-    pub(crate) fn matched_pending(&self) -> usize {
-        self.matched.iter().filter(|m| !m.was_failed).count()
-    }
-}
+/// Alias kept for adjacent-day callers and tests.
+pub(crate) type AdjacentReport = MatchReport;
 
 enum DirScan {
     Missing,
@@ -108,21 +69,7 @@ pub(crate) async fn match_adjacent_days(
     dry_run: bool,
     cancel: &CancellationToken,
 ) -> anyhow::Result<AdjacentReport> {
-    if let Some(recorded) = state
-        .get_kv(super::DIRECTORY_KEY)
-        .await?
-        .filter(|dir| !dir.is_empty())
-        && !super::same_directory(Some(&recorded), &config.directory)
-    {
-        anyhow::bail!(
-            "The state database tracks {}, but [download].directory is set to {}. Point [download].directory at the recorded folder, or run `kei sync` or `kei reconcile` to handle the folder change first.",
-            recorded,
-            config.directory.display()
-        );
-    }
-    if let Some(problem) = super::unmounted_folder(state, &config.directory).await? {
-        anyhow::bail!("{problem}");
-    }
+    check_import_folder(state, &config.directory).await?;
     let total = state
         .pending_adoption_candidate_count(zones.to_vec())
         .await?;
@@ -258,7 +205,15 @@ async fn check_row(
     let mut untracked = Vec::new();
     let mut saw_already_tracked = false;
     for rel_dir in &search_dirs {
-        let scan = scan_dir(&config.directory, rel_dir, listings, dir_cache, report).await;
+        let scan = scan_dir(
+            &config.directory,
+            rel_dir,
+            &config.temp_suffix,
+            listings,
+            dir_cache,
+            report,
+        )
+        .await;
         let DirScan::Entries(by_size) = scan else {
             continue;
         };
@@ -398,12 +353,13 @@ fn relative_dir(directory: &Path, dir: &Path) -> anyhow::Result<String> {
 async fn scan_dir<'a>(
     directory: &Path,
     rel_dir: &str,
+    temp_suffix: &str,
     listings: &mut plan::Listings,
     cache: &'a mut HashMap<String, DirScan>,
     report: &mut AdjacentReport,
 ) -> &'a DirScan {
     if !cache.contains_key(rel_dir) {
-        let scan = read_dir_index(directory, rel_dir, listings).await;
+        let scan = read_dir_index(directory, rel_dir, temp_suffix, listings).await;
         if matches!(scan, DirScan::Unreadable) {
             report.unreadable += 1;
         }
@@ -412,7 +368,12 @@ async fn scan_dir<'a>(
     cache.get(rel_dir).unwrap_or(&DirScan::Missing)
 }
 
-async fn read_dir_index(directory: &Path, rel_dir: &str, listings: &mut plan::Listings) -> DirScan {
+async fn read_dir_index(
+    directory: &Path,
+    rel_dir: &str,
+    temp_suffix: &str,
+    listings: &mut plan::Listings,
+) -> DirScan {
     let full_dir = if rel_dir.is_empty() {
         directory.to_path_buf()
     } else {
@@ -506,6 +467,9 @@ async fn read_dir_index(directory: &Path, rel_dir: &str, listings: &mut plan::Li
         let Some(name) = name.to_str() else {
             continue;
         };
+        if is_kei_internal_file(name, temp_suffix) {
+            continue;
+        }
         let Ok(meta) = entry.metadata().await else {
             continue;
         };

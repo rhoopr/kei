@@ -649,6 +649,52 @@ impl State {
         .await
     }
 
+    /// One keyset-paginated page of unmaterialized pending or failed copies in
+    /// `zone` after `after_id` for full-folder content matching.
+    pub(crate) async fn pending_content_candidates_page(
+        &self,
+        zone: &str,
+        after_id: i64,
+        limit: usize,
+    ) -> anyhow::Result<Vec<ContentCandidateRow>> {
+        let zone = zone.to_owned();
+        self.with(move |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, zone, path, size, checksum, state = 'failed'
+                 FROM files
+                 WHERE zone = ?1 AND id > ?2 AND wanted = 1
+                   AND state IN ('pending', 'failed')
+                   AND sha256 IS NULL AND source_sha IS NULL
+                 ORDER BY id LIMIT ?3",
+            )?;
+            let rows = stmt
+                .query_map(params![zone, after_id, i64::try_from(limit)?], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, i64>(5)? != 0,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut out = Vec::with_capacity(rows.len());
+            for (id, zone, path, size, checksum, was_failed) in rows {
+                out.push(ContentCandidateRow {
+                    id,
+                    zone,
+                    path,
+                    size: u64::try_from(size)?,
+                    checksum,
+                    was_failed,
+                });
+            }
+            Ok(out)
+        })
+        .await
+    }
+
     /// Count wanted `files` rows in `done` and `pending` states across `zones`
     /// without loading the whole table into memory.
     pub(crate) async fn zone_wanted_state_counts(
@@ -687,6 +733,7 @@ impl State {
     /// `source_sha IS NULL`) and refuses to claim a `path_key` already held by
     /// another `files` row or carried-over copy.
     // CONTRACT: ADJACENT_DAY_ADOPTION_REQUIRES_ICLOUD_CHECKSUM
+    // CONTRACT: CONTENT_ADOPTION_REQUIRES_ICLOUD_CHECKSUM
     // State updates an unmaterialized pending copy to an existing path only
     // with the verified SHA-256 recorded as both `sha256` and `source_sha`,
     // while no other `files` or `imported` row holds the destination path key.
@@ -742,6 +789,17 @@ pub(crate) struct PendingCandidateRow {
     pub(crate) was_failed: bool,
     pub(crate) asset_date_ms: Option<f64>,
     pub(crate) timezone_offset: Option<i32>,
+}
+
+/// An unmaterialized pending copy eligible for full-folder content matching.
+#[derive(Debug, Clone)]
+pub(crate) struct ContentCandidateRow {
+    pub(crate) id: i64,
+    pub(crate) zone: String,
+    pub(crate) path: String,
+    pub(crate) size: u64,
+    pub(crate) checksum: String,
+    pub(crate) was_failed: bool,
 }
 
 /// Seconds before a copy that has failed `attempts` times is tried again.
