@@ -478,3 +478,145 @@ async fn contract_adjacent_day_adoption_requires_icloud_checksum_respects_bounda
         );
     }
 }
+
+/// Regression proof for changed download folder guard: adjacent-day matching
+/// must refuse when `[download].directory` differs from the folder recorded in
+/// the state database, rather than silently adopting files from another folder.
+#[tokio::test]
+async fn adjacent_refuses_changed_download_directory() {
+    let h = Harness::new().await;
+    *h.tweak.lock().unwrap() = Some(|config| config.paths.folder_structure = "%Y/%m/%d".into());
+
+    let (bytes, _) = push_dated(&h, 1, -5 * 3600, "IMG_0001.JPG", "moved-dir-photo").await;
+    std::fs::create_dir_all(h.photos()).unwrap();
+    import_existing(&h).await;
+
+    let other_dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(other_dir.path().join("2023/11/15")).unwrap();
+    std::fs::write(other_dir.path().join("2023/11/15/IMG_0001.JPG"), &bytes).unwrap();
+
+    let state = h.state().await;
+    let mut config = h.config();
+    config.directory = other_dir.path().to_path_buf();
+    let err = adjacent::match_adjacent_days(
+        &state,
+        &config,
+        &["PrimarySync".to_owned()],
+        false,
+        &CancellationToken::new(),
+    )
+    .await
+    .expect_err("changed download folder must be refused");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains(&h.photos().display().to_string())
+            && msg.contains(&other_dir.path().display().to_string()),
+        "error should name both folders: {msg}"
+    );
+    assert_eq!(
+        row_at(&h, "2023/11/14/IMG_0001.JPG").await.state,
+        state::FileState::Pending,
+        "state must remain untouched"
+    );
+}
+
+/// Regression proof for failed-row `matched_pending()` accounting, keyset
+/// pagination over pending candidates, SQL state counts, and per-copy
+/// `already_tracked` counting.
+#[tokio::test]
+async fn adjacent_tracks_failed_matches_paginates_and_counts_already_tracked_per_copy() {
+    let h = Harness::new().await;
+    *h.tweak.lock().unwrap() = Some(|config| config.paths.folder_structure = "%Y/%m/%d".into());
+
+    // A1 (pending) and A2 (will be marked failed with sha256 = NULL): both have
+    // verified adjacent-day files.
+    let (pending_bytes, _) = push_dated(&h, 1, -5 * 3600, "IMG_0001.JPG", "pending-row-1").await;
+    let (failed_bytes, _) = push_dated(&h, 2, -5 * 3600, "IMG_0002.JPG", "failed-row-two").await;
+
+    // A3 and A4 are already tracked at their exact paths with the exact same byte
+    // length as A5 (pending), so A5 sees TWO tracked same-size files in its
+    // search folders -> `already_tracked` must count 1 unmatched copy, not 2 files.
+    let (tracked_a, _) = push_dated(&h, 3, 9 * 3600, "IMG_0003.JPG", "same-len-a-12345").await;
+    let (tracked_b, _) = push_dated(&h, 4, 9 * 3600, "IMG_0004.JPG", "same-len-b-12345").await;
+    let (unmatched_bytes, _) =
+        push_dated(&h, 5, -5 * 3600, "IMG_0005.JPG", "same-len-c-12345").await;
+    assert_eq!(tracked_a.len(), unmatched_bytes.len());
+    assert_eq!(tracked_b.len(), unmatched_bytes.len());
+
+    write_files(
+        &h,
+        &[
+            ("2023/11/15/IMG_0001.JPG", pending_bytes),
+            ("2023/11/15/IMG_0002.JPG", failed_bytes),
+            ("2023/11/15/IMG_0003.JPG", tracked_a),
+            ("2023/11/15/IMG_0004.JPG", tracked_b),
+        ],
+    );
+    import_existing(&h).await;
+
+    // Mark A2 as failed (still unmaterialized: sha256 IS NULL).
+    let a2_id = row_at(&h, "2023/11/14/IMG_0002.JPG").await.id;
+    h.state()
+        .await
+        .mark_failed(a2_id, "HTTP 503")
+        .await
+        .unwrap();
+
+    // Keyset pagination yields all 3 unmaterialized candidates across 1-row pages.
+    let state = h.state().await;
+    assert_eq!(
+        state
+            .pending_adoption_candidate_count(vec!["PrimarySync".to_owned()])
+            .await
+            .unwrap(),
+        3
+    );
+    let mut after_id = 0_i64;
+    let mut seen_ids = Vec::new();
+    loop {
+        let page = state
+            .pending_adoption_candidates_page("PrimarySync", after_id, 1)
+            .await
+            .unwrap();
+        if page.is_empty() {
+            break;
+        }
+        assert_eq!(page.len(), 1);
+        after_id = page[0].id;
+        seen_ids.push(after_id);
+    }
+    assert_eq!(seen_ids.len(), 3);
+
+    let counts = state
+        .zone_wanted_state_counts(vec!["PrimarySync".to_owned()])
+        .await
+        .unwrap();
+    assert_eq!(counts.done, 2);
+    assert_eq!(counts.pending, 2);
+
+    // Dry run distinguishes pending vs failed matches and counts A5 once in already_tracked.
+    let dry = run_adjacent(&h, &["PrimarySync"], true, &CancellationToken::new()).await;
+    assert_eq!(dry.matched.len(), 2, "{dry:?}");
+    assert_eq!(
+        dry.matched_pending(),
+        1,
+        "only A1 was pending; A2 was failed: {dry:?}"
+    );
+    assert_eq!(
+        dry.already_tracked, 1,
+        "A5 saw two tracked files but is one unmatched copy: {dry:?}"
+    );
+
+    // Real run adopts both A1 and failed A2.
+    let applied = run_adjacent(&h, &["PrimarySync"], false, &CancellationToken::new()).await;
+    assert_eq!(applied.matched.len(), 2);
+    assert_eq!(applied.matched_pending(), 1);
+    assert_eq!(
+        row_at(&h, "2023/11/15/IMG_0001.JPG").await.state,
+        state::FileState::Done
+    );
+    assert_eq!(
+        row_at(&h, "2023/11/15/IMG_0002.JPG").await.state,
+        state::FileState::Done
+    );
+}

@@ -207,6 +207,15 @@ pub(crate) fn other_day_dirs(
     let (Some(created), Some(local)) = (asset.created(), asset.created_local()) else {
         return Vec::new();
     };
+    other_day_dirs_for_time(created, &local, config)
+}
+
+/// [`other_day_dirs`] from a resolved capture instant and capture-local time.
+pub(crate) fn other_day_dirs_for_time(
+    created: crate::dates::Timestamp,
+    local: &crate::dates::LocalTime,
+    config: &PathDerivationConfig,
+) -> Vec<PathBuf> {
     let dir = |at: &crate::dates::LocalTime| {
         paths::local_download_dir(
             &config.directory,
@@ -215,7 +224,7 @@ pub(crate) fn other_day_dirs(
             config.album_name.as_deref(),
         )
     };
-    let current = dir(&local);
+    let current = dir(local);
     let mut dirs: Vec<PathBuf> = Vec::new();
     // A date only moves forward as the offset grows, so whole hours reach
     // every date any offset in the range gives.

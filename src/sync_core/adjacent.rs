@@ -14,14 +14,18 @@ use tokio_util::sync::CancellationToken;
 
 use crate::download::core_io::{self, ConfinedFileHash};
 use crate::download::file::IcloudChecksum;
-use crate::download::filter::other_day_dirs;
+use crate::download::filter::other_day_dirs_for_time;
 use crate::download::paths;
-use crate::icloud::photos::feed::stored_asset;
+use crate::icloud::photos::asset::f64_to_millis_datetime;
+use crate::photo_metadata::AssetMetadata;
 
 use super::CoreConfig;
 use super::plan;
 use super::progress::Progress;
 use super::state::{PendingCandidateRow, State};
+
+/// Number of pending copies fetched per keyset page from the state database.
+const PAGE_SIZE: usize = 256;
 
 /// A pending copy verified against an existing local file by iCloud's checksum.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +35,8 @@ pub(crate) struct AdjacentMatch {
     /// The existing local file that matched iCloud's checksum.
     pub(crate) candidate: String,
     pub(crate) size: u64,
+    /// Whether the copy was in `failed` state rather than `pending` before adoption.
+    pub(crate) was_failed: bool,
 }
 
 /// A pending copy that matched more than one untracked local file with
@@ -54,12 +60,19 @@ pub(crate) struct AdjacentReport {
     pub(crate) mismatched: u64,
     /// Copies whose iCloud checksum has an unrecognized format (fail closed).
     pub(crate) unverifiable: u64,
-    /// Size-matched candidate files skipped because their path key is already recorded.
+    /// Unmatched copies whose same-size candidate files were already recorded elsewhere.
     pub(crate) already_tracked: u64,
     /// Candidate folders or files that could not be read or were refused as links.
     pub(crate) unreadable: u64,
     /// Stopped early because cancellation was requested.
     pub(crate) interrupted: bool,
+}
+
+impl AdjacentReport {
+    /// Number of verified matches that were in `pending` state (excluding `failed` rows).
+    pub(crate) fn matched_pending(&self) -> usize {
+        self.matched.iter().filter(|m| !m.was_failed).count()
+    }
 }
 
 enum DirScan {
@@ -75,7 +88,7 @@ enum CachedHash {
 }
 
 /// Discover and verify local candidates in each pending copy's planned folder
-/// and adjacent-day folders (`other_day_dirs`) for `zones`.
+/// and adjacent-day folders (`other_day_dirs_for_time`) for `zones`.
 ///
 /// When `dry_run` is false, each uniquely verified match updates its pending
 /// `files` row in place (`path`, `path_key`, `state = 'done'`, `sha256`,
@@ -95,10 +108,24 @@ pub(crate) async fn match_adjacent_days(
     dry_run: bool,
     cancel: &CancellationToken,
 ) -> anyhow::Result<AdjacentReport> {
+    if let Some(recorded) = state
+        .get_kv(super::DIRECTORY_KEY)
+        .await?
+        .filter(|dir| !dir.is_empty())
+        && !super::same_directory(Some(&recorded), &config.directory)
+    {
+        anyhow::bail!(
+            "The state database tracks {}, but [download].directory is set to {}. Point [download].directory at the recorded folder, or run `kei sync` or `kei reconcile` to handle the folder change first.",
+            recorded,
+            config.directory.display()
+        );
+    }
     if let Some(problem) = super::unmounted_folder(state, &config.directory).await? {
         anyhow::bail!("{problem}");
     }
-    let rows = state.pending_adoption_candidates(zones.to_vec()).await?;
+    let total = state
+        .pending_adoption_candidate_count(zones.to_vec())
+        .await?;
     let (albums_by_zone, albums_by_name) = load_album_folders(state).await?;
 
     let mut report = AdjacentReport::default();
@@ -107,35 +134,48 @@ pub(crate) async fn match_adjacent_days(
     let mut hash_cache: HashMap<String, CachedHash> = HashMap::new();
     let mut claimed_keys: HashSet<String> = HashSet::new();
     let mut progress = Progress::start();
-    let total = rows.len();
+    let mut checked = 0_u64;
 
-    for (checked, row) in rows.into_iter().enumerate() {
-        if cancel.is_cancelled() {
-            report.interrupted = true;
-            break;
+    'zones: for zone in zones {
+        let mut after_id = 0_i64;
+        loop {
+            let page = state
+                .pending_adoption_candidates_page(zone, after_id, PAGE_SIZE)
+                .await?;
+            if page.is_empty() {
+                break;
+            }
+            for row in page {
+                after_id = row.id;
+                if cancel.is_cancelled() {
+                    report.interrupted = true;
+                    break 'zones;
+                }
+                if progress.due() && checked > 0 {
+                    tracing::info!(
+                        checked,
+                        total,
+                        matched = report.matched.len(),
+                        "Checking adjacent-day folders for existing files"
+                    );
+                }
+                checked += 1;
+                check_row(
+                    state,
+                    config,
+                    &row,
+                    &albums_by_zone,
+                    &albums_by_name,
+                    dry_run,
+                    &mut listings,
+                    &mut dir_cache,
+                    &mut hash_cache,
+                    &mut claimed_keys,
+                    &mut report,
+                )
+                .await?;
+            }
         }
-        if progress.due() && checked > 0 {
-            tracing::info!(
-                checked,
-                total,
-                matched = report.matched.len(),
-                "Checking adjacent-day folders for existing files"
-            );
-        }
-        check_row(
-            state,
-            config,
-            &row,
-            &albums_by_zone,
-            &albums_by_name,
-            dry_run,
-            &mut listings,
-            &mut dir_cache,
-            &mut hash_cache,
-            &mut claimed_keys,
-            &mut report,
-        )
-        .await?;
     }
 
     Ok(report)
@@ -158,9 +198,6 @@ async fn check_row(
     claimed_keys: &mut HashSet<String>,
     report: &mut AdjacentReport,
 ) -> anyhow::Result<()> {
-    let Ok(photo) = stored_asset(&row.master_body, &row.asset_body) else {
-        return Ok(());
-    };
     let album_folder = if row.album.is_empty() || row.album.starts_with(plan::SMART_KEY_PREFIX) {
         None
     } else {
@@ -174,7 +211,16 @@ async fn check_row(
         return Ok(());
     };
 
-    let expected_dir = match photo.created_local() {
+    let created = row.asset_date_ms.and_then(f64_to_millis_datetime);
+    let created_local = created.map(|ts| {
+        AssetMetadata {
+            timezone_offset: row.timezone_offset,
+            ..AssetMetadata::default()
+        }
+        .capture_local(ts)
+    });
+
+    let expected_dir = match created_local {
         Some(local) => paths::local_download_dir(
             &config.directory,
             &placement.folder_structure,
@@ -199,16 +245,18 @@ async fn check_row(
 
     let mut search_dirs = Vec::with_capacity(3);
     search_dirs.push(expected_rel_dir);
-    for dir in other_day_dirs(&photo, &placement) {
-        if let Ok(rel) = relative_dir(&config.directory, &dir)
-            && !search_dirs.contains(&rel)
-        {
-            search_dirs.push(rel);
+    if let (Some(created), Some(local)) = (created, created_local) {
+        for dir in other_day_dirs_for_time(created, &local, &placement) {
+            if let Ok(rel) = relative_dir(&config.directory, &dir)
+                && !search_dirs.contains(&rel)
+            {
+                search_dirs.push(rel);
+            }
         }
     }
 
     let mut untracked = Vec::new();
-    let mut row_already_tracked = 0_u64;
+    let mut saw_already_tracked = false;
     for rel_dir in &search_dirs {
         let scan = scan_dir(&config.directory, rel_dir, listings, dir_cache, report).await;
         let DirScan::Entries(by_size) = scan else {
@@ -220,7 +268,7 @@ async fn check_row(
         for candidate in candidates {
             let key = paths::path_key(candidate);
             if claimed_keys.contains(&key) || state.path_key_taken_by_other(&key, row.id).await? {
-                row_already_tracked += 1;
+                saw_already_tracked = true;
                 continue;
             }
             untracked.push(candidate.clone());
@@ -228,7 +276,9 @@ async fn check_row(
     }
 
     if untracked.is_empty() {
-        report.already_tracked += row_already_tracked;
+        if saw_already_tracked {
+            report.already_tracked += 1;
+        }
         return Ok(());
     }
 
@@ -253,7 +303,9 @@ async fn check_row(
 
     match verified.len() {
         0 => {
-            report.already_tracked += row_already_tracked;
+            if saw_already_tracked {
+                report.already_tracked += 1;
+            }
             if !saw_unreadable {
                 report.mismatched += 1;
             }
@@ -270,6 +322,7 @@ async fn check_row(
                     planned: row.path.clone(),
                     candidate,
                     size: row.size,
+                    was_failed: row.was_failed,
                 });
             } else {
                 let full_path = config.directory.join(&candidate);
@@ -281,6 +334,9 @@ async fn check_row(
                 )
                 .await?;
                 if !still_same {
+                    // File changed or vanished after we hashed it; drop the
+                    // stale cached hash so later rows cannot reuse it.
+                    hash_cache.insert(candidate, CachedHash::Unreadable);
                     report.unreadable += 1;
                     return Ok(());
                 }
@@ -294,6 +350,7 @@ async fn check_row(
                         planned: row.path.clone(),
                         candidate,
                         size: row.size,
+                        was_failed: row.was_failed,
                     });
                 } else {
                     report.already_tracked += 1;
@@ -380,29 +437,29 @@ async fn read_dir_index(directory: &Path, rel_dir: &str, listings: &mut plan::Li
                 return DirScan::Unreadable;
             }
         }
-        let target = directory.join(rel_dir);
-        let root = directory.to_path_buf();
-        let probe = target.join("probe");
-        let confined = crate::fs_util::run_blocking(move || {
-            crate::fs_util::refuse_linked_folders(&root, &probe, "read")
-        })
-        .await;
-        if let Err(error) = confined {
-            if matches!(
-                error.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-            ) {
-                return DirScan::Missing;
-            }
-            tracing::warn!(
-                folder = rel_dir,
-                error = %error,
-                "Skipping a linked or unreadable folder while looking for adjacent-day matches"
-            );
-            return DirScan::Unreadable;
-        }
-        target
+        directory.join(rel_dir)
     };
+
+    let root = directory.to_path_buf();
+    let probe = full_dir.join("probe");
+    let confined = crate::fs_util::run_blocking(move || {
+        crate::fs_util::refuse_linked_folders(&root, &probe, "read")
+    })
+    .await;
+    if let Err(error) = confined {
+        if matches!(
+            error.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+        ) {
+            return DirScan::Missing;
+        }
+        tracing::warn!(
+            folder = rel_dir,
+            error = %error,
+            "Skipping a linked or unreadable folder while looking for adjacent-day matches"
+        );
+        return DirScan::Unreadable;
+    }
 
     let mut entries = match tokio::fs::read_dir(&full_dir).await {
         Ok(entries) => entries,
@@ -449,7 +506,7 @@ async fn read_dir_index(directory: &Path, rel_dir: &str, listings: &mut plan::Li
         let Some(name) = name.to_str() else {
             continue;
         };
-        let Ok(meta) = tokio::fs::symlink_metadata(entry.path()).await else {
+        let Ok(meta) = entry.metadata().await else {
             continue;
         };
         if !meta.is_file() {

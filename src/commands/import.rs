@@ -168,8 +168,11 @@ pub(crate) async fn run_import_existing(
             print_adjacent_summary_lines(adjacent, true);
         }
         println!("  Already recorded:               {}", count("done"));
-        let pending = count("pending")
-            .saturating_sub(adjacent.as_ref().map_or(0, |report| report.matched.len()));
+        let pending = count("pending").saturating_sub(
+            adjacent
+                .as_ref()
+                .map_or(0, |report| report.matched_pending()),
+        );
         println!("  Copies with no local file yet:  {pending}");
     } else {
         let adopted: u64 = report.zones.iter().map(|zone| zone.drain.adopted).sum();
@@ -263,11 +266,26 @@ async fn run_import_adjacent_offline(
         );
     };
 
-    let zones: Vec<String> = state
+    let recorded_zones: Vec<String> = state
         .zones()
         .await?
         .into_iter()
         .map(|row| row.zone)
+        .collect();
+    for entry in &selection.libraries.named {
+        let matched = recorded_zones.iter().any(|zone| {
+            let truncated = crate::download::paths::truncate_library_zone(zone);
+            crate::selection::library_entry_matches_zone(entry, zone, truncated)
+        });
+        if !matched {
+            state.close().await?;
+            anyhow::bail!(
+                "Library \"{entry}\" is not recorded in the state database yet. Run `kei import-existing` without `--offline` first, or check `--library` and `[filters].libraries`."
+            );
+        }
+    }
+    let zones: Vec<String> = recorded_zones
+        .into_iter()
         .filter(|zone| selection.libraries.selects_zone(zone))
         .collect();
     if zones.is_empty() {
@@ -294,25 +312,15 @@ async fn run_import_adjacent_offline(
         }
     };
 
-    let files = state.list_files(&[]).await?;
-    let selected_zones: std::collections::HashSet<&str> =
-        zones.iter().map(String::as_str).collect();
-    let count = |st: &str| {
-        files
-            .iter()
-            .filter(|file| {
-                file.wanted && file.state == st && selected_zones.contains(file.zone.as_str())
-            })
-            .count()
-    };
+    let counts = state.zone_wanted_state_counts(zones).await?;
     state.close().await?;
 
     if args.dry_run {
         print_adjacent_listings(&core.directory, &adjacent);
         println!("Dry run: the state database was not changed.");
         print_adjacent_summary_lines(&adjacent, true);
-        println!("  Already recorded:               {}", count("done"));
-        let remaining = count("pending").saturating_sub(adjacent.matched.len());
+        println!("  Already recorded:               {}", counts.done);
+        let remaining = counts.pending.saturating_sub(adjacent.matched_pending());
         println!("  Copies with no local file yet:  {remaining}");
     } else {
         println!(
@@ -322,8 +330,12 @@ async fn run_import_adjacent_offline(
         );
         print_adjacent_summary_lines(&adjacent, false);
         println!(
+            "  Already recorded:              {}",
+            counts.done.saturating_sub(adjacent.matched.len())
+        );
+        println!(
             "  Copies with no local file yet: {} (run `kei sync` to download them)",
-            count("pending")
+            counts.pending
         );
     }
     Ok(())
@@ -429,7 +441,7 @@ fn print_adjacent_summary_lines(
     }
     if report.already_tracked > 0 {
         println!(
-            "  Matching files already recorded elsewhere:       {}",
+            "  Same-size files already recorded elsewhere:      {}",
             report.already_tracked
         );
     }
@@ -1181,5 +1193,100 @@ mod adjacent_offline_tests {
         assert_eq!(row.state, crate::sync_core::state::FileState::Done);
         assert!(row.may_replace);
         verified.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn offline_adjacent_rejects_unknown_named_library_and_changed_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let photos = tmp.path().join("photos");
+        let other_photos = tmp.path().join("other-photos");
+        let data_dir = tmp.path().join("data");
+        std::fs::create_dir_all(&photos).unwrap();
+        std::fs::create_dir_all(&other_photos).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let globals = GlobalArgs {
+            config_source: Default::default(),
+            username: None,
+            domain: None,
+            data_dir: Some(data_dir.to_string_lossy().into_owned()),
+        };
+
+        let location =
+            crate::sync_core::access::Location::resolve(&data_dir, "user@example.com", "com")
+                .await
+                .unwrap();
+        let owner = crate::account::AccountOwner::configured("user@example.com", "com");
+        let state = crate::sync_core::access::open_or_create(&location, &owner, &photos)
+            .await
+            .unwrap();
+        state
+            .set_kv("download_directory", &photos.to_string_lossy())
+            .await
+            .unwrap();
+        state
+            .commit_page("PrimarySync", Vec::new(), "tok1".into(), true)
+            .await
+            .unwrap();
+        state.close().await.unwrap();
+
+        let make_toml = |dir: &std::path::Path| -> TomlConfig {
+            toml::from_str(&format!(
+                r#"
+                [auth]
+                username = "user@example.com"
+
+                [download]
+                directory = {:?}
+                folder_structure = "%Y/%m/%d"
+                "#,
+                dir.to_string_lossy()
+            ))
+            .unwrap()
+        };
+        let parse_args = |extra: &[&str]| {
+            let mut argv = vec![
+                "kei",
+                "import-existing",
+                "--match-adjacent-days",
+                "--offline",
+                "--dry-run",
+            ];
+            argv.extend_from_slice(extra);
+            match Cli::try_parse_from(argv).unwrap().command {
+                Command::ImportExisting(args) => args,
+                other => panic!("unexpected command: {other:?}"),
+            }
+        };
+
+        // Named --library not in state must fail even when PrimarySync is also requested.
+        let lib_err = run_import_existing(
+            parse_args(&["--library", "primary", "--library", "SharedSync-TYPO"]),
+            &globals,
+            Some(&make_toml(&photos)),
+            crate::InputMode::NoInput,
+        )
+        .await
+        .expect_err("unknown named library must fail offline");
+        assert!(
+            format!("{lib_err:#}").contains("SharedSync-TYPO"),
+            "{lib_err:#}"
+        );
+
+        // Changed [download].directory must fail offline and name both folders.
+        let dir_err = run_import_existing(
+            parse_args(&[]),
+            &globals,
+            Some(&make_toml(&other_photos)),
+            crate::InputMode::NoInput,
+        )
+        .await
+        .expect_err("changed download folder must fail offline");
+        let dir_msg = format!("{dir_err:#}");
+        assert!(
+            dir_msg.contains(&photos.display().to_string())
+                && dir_msg.contains(&other_photos.display().to_string()),
+            "{dir_msg}"
+        );
     }
 }

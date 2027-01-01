@@ -564,55 +564,118 @@ impl State {
         .await
     }
 
-    /// Pending or never-saved failed copies in `zones`, with their stored
-    /// `CPLAsset` and `CPLMaster` bodies, ordered deterministically by `id`.
-    pub(crate) async fn pending_adoption_candidates(
+    /// Count unmaterialized pending or failed copies across `zones`.
+    pub(crate) async fn pending_adoption_candidate_count(
         &self,
         zones: Vec<String>,
+    ) -> anyhow::Result<u64> {
+        self.with(move |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT COUNT(*)
+                 FROM files f
+                 JOIN assets a ON a.zone = f.zone AND a.name = f.asset
+                 WHERE f.zone = ?1 AND f.wanted = 1
+                   AND f.state IN ('pending', 'failed')
+                   AND f.sha256 IS NULL AND f.source_sha IS NULL",
+            )?;
+            let mut total = 0_u64;
+            for zone in &zones {
+                let count: i64 = stmt.query_row([zone], |row| row.get(0))?;
+                total += u64::try_from(count)?;
+            }
+            Ok(total)
+        })
+        .await
+    }
+
+    /// One keyset-paginated page of unmaterialized pending or failed copies in
+    /// `zone` after `after_id`, reading only capture date and timezone offset
+    /// from `assets.body` (avoiding full JSON deserialization and `masters`
+    /// joins so memory stays bounded on large libraries).
+    pub(crate) async fn pending_adoption_candidates_page(
+        &self,
+        zone: &str,
+        after_id: i64,
+        limit: usize,
     ) -> anyhow::Result<Vec<PendingCandidateRow>> {
+        let zone = zone.to_owned();
         self.with(move |conn| {
             let mut stmt = conn.prepare(
                 "SELECT f.id, f.zone, f.album, f.path, f.size, f.checksum,
-                        a.body, m.body
+                        f.state = 'failed',
+                        json_extract(a.body, '$.fields.assetDate.value'),
+                        json_extract(a.body, '$.fields.timeZoneOffset.value')
                  FROM files f
                  JOIN assets a ON a.zone = f.zone AND a.name = f.asset
-                 JOIN masters m ON m.zone = a.zone AND m.name = a.master
-                 WHERE f.zone = ?1 AND f.wanted = 1
+                 WHERE f.zone = ?1 AND f.id > ?2 AND f.wanted = 1
                    AND f.state IN ('pending', 'failed')
                    AND f.sha256 IS NULL AND f.source_sha IS NULL
-                 ORDER BY f.id",
+                 ORDER BY f.id LIMIT ?3",
             )?;
-            let mut out = Vec::new();
-            for zone in &zones {
-                let rows = stmt
-                    .query_map([zone], |row| {
-                        let size: i64 = row.get(4)?;
-                        Ok((
-                            row.get::<_, i64>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, String>(2)?,
-                            row.get::<_, String>(3)?,
-                            size,
-                            row.get::<_, String>(5)?,
-                            row.get::<_, String>(6)?,
-                            row.get::<_, String>(7)?,
-                        ))
-                    })?
-                    .collect::<Result<Vec<_>, _>>()?;
-                for (id, zone, album, path, size, checksum, asset_body, master_body) in rows {
-                    out.push(PendingCandidateRow {
-                        id,
-                        zone,
-                        album,
-                        path,
-                        size: u64::try_from(size)?,
-                        checksum,
-                        asset_body,
-                        master_body,
-                    });
-                }
+            let rows = stmt
+                .query_map(params![zone, after_id, i64::try_from(limit)?], |row| {
+                    let size: i64 = row.get(4)?;
+                    let asset_date_ms: Option<f64> = row.get::<_, Option<f64>>(7).ok().flatten();
+                    let tz_i64: Option<i64> = row.get::<_, Option<i64>>(8).ok().flatten();
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        size,
+                        row.get::<_, String>(5)?,
+                        row.get::<_, i64>(6)? != 0,
+                        asset_date_ms,
+                        tz_i64,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut out = Vec::with_capacity(rows.len());
+            for (id, zone, album, path, size, checksum, was_failed, asset_date_ms, tz_i64) in rows {
+                out.push(PendingCandidateRow {
+                    id,
+                    zone,
+                    album,
+                    path,
+                    size: u64::try_from(size)?,
+                    checksum,
+                    was_failed,
+                    asset_date_ms,
+                    timezone_offset: tz_i64.and_then(|v| i32::try_from(v).ok()),
+                });
             }
             Ok(out)
+        })
+        .await
+    }
+
+    /// Count wanted `files` rows in `done` and `pending` states across `zones`
+    /// without loading the whole table into memory.
+    pub(crate) async fn zone_wanted_state_counts(
+        &self,
+        zones: Vec<String>,
+    ) -> anyhow::Result<ZoneFileCounts> {
+        self.with(move |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT state, COUNT(*)
+                 FROM files
+                 WHERE zone = ?1 AND wanted = 1 AND state IN ('done', 'pending')
+                 GROUP BY state",
+            )?;
+            let mut counts = ZoneFileCounts::default();
+            for zone in &zones {
+                let mut rows = stmt.query([zone])?;
+                while let Some(row) = rows.next()? {
+                    let state: String = row.get(0)?;
+                    let count = usize::try_from(row.get::<_, i64>(1)?)?;
+                    match state.as_str() {
+                        "done" => counts.done += count,
+                        "pending" => counts.pending += count,
+                        _ => {}
+                    }
+                }
+            }
+            Ok(counts)
         })
         .await
     }
@@ -658,8 +721,16 @@ impl State {
     }
 }
 
+/// Counts of wanted `done` and `pending` rows across a set of zones.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ZoneFileCounts {
+    pub(crate) done: usize,
+    pub(crate) pending: usize,
+}
+
 /// An unmaterialized pending copy eligible for adjacent-day candidate
-/// discovery, paired with its stored `CPLAsset` and `CPLMaster` JSON.
+/// discovery, with only the capture date and timezone offset needed to render
+/// its placement folders.
 #[derive(Debug, Clone)]
 pub(crate) struct PendingCandidateRow {
     pub(crate) id: i64,
@@ -668,8 +739,9 @@ pub(crate) struct PendingCandidateRow {
     pub(crate) path: String,
     pub(crate) size: u64,
     pub(crate) checksum: String,
-    pub(crate) asset_body: String,
-    pub(crate) master_body: String,
+    pub(crate) was_failed: bool,
+    pub(crate) asset_date_ms: Option<f64>,
+    pub(crate) timezone_offset: Option<i32>,
 }
 
 /// Seconds before a copy that has failed `attempts` times is tried again.

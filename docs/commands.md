@@ -15,7 +15,7 @@ This page lists every kei command, its main options, and what it changes. Run `k
 | [`doctor`](#doctor) | Check the local setup for common problems | Only with `--live` |
 | [`support-export`](#support-export) | Save a support file for a bug report | No |
 | [`manifest`](#manifest) | List every file kei tracks, as JSON or CSV | No |
-| [`import-existing`](#import-existing) | Adopt photos already in your download folder | Yes |
+| [`import-existing`](#import-existing) | Adopt photos already in your download folder | Only without `--offline` |
 | [`verify`](#verify) | Check that saved files exist and match their checksums | No |
 | [`reconcile`](#reconcile) | Queue missing or damaged files to download again | No |
 | [`service`](#service) | Keep syncing in the background (`service run`) | Yes |
