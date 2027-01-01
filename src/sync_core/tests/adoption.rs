@@ -299,17 +299,17 @@ async fn a_reset_keeps_a_file_sync_found_in_place_the_users() {
 }
 
 /// Two photos named `IMG_0001.JPG` with the same size, and a file at that
-/// name that holds the second one's bytes (#1321).
-async fn two_photos_one_name_and_size(h: &Harness) -> (Vec<u8>, Vec<u8>) {
-    let (a, b) = (jpeg("aaaa"), jpeg("bbbb"));
+/// name whose bytes match neither photo (#1321, #1452).
+async fn two_photos_one_name_and_size(h: &Harness) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let (a, b, other) = (jpeg("aaaa"), jpeg("bbbb"), jpeg("xxxx"));
     let m1 = h.master("M1", "IMG_0001.JPG", &a).await;
     h.push(m1);
     h.push(asset("A1", "M1"));
     let m2 = h.master("M2", "IMG_0001.JPG", &b).await;
     h.push(m2);
     h.push(asset("A2", "M2"));
-    write_files(h, &[("2023/IMG_0001.JPG", b.clone())]);
-    (a, b)
+    write_files(h, &[("2023/IMG_0001.JPG", other.clone())]);
+    (a, b, other)
 }
 
 /// The saved files that hold `bytes`.
@@ -320,16 +320,15 @@ fn files_holding(h: &Harness, bytes: &[u8]) -> Vec<String> {
         .collect()
 }
 
-/// #1321: a file at a planned name was adopted for the first of two photos
-/// that share the name and size, so the other photo's bytes stood in for it
-/// and it was never downloaded. Neither photo adopts the file now: it stays
-/// as it is, untracked, and both photos are downloaded under other names.
+/// #1321 / #1452: when a file at a planned name matches neither of two photos
+/// sharing the name and size, neither photo adopts it: it stays as it is,
+/// untracked, and both photos are downloaded under other names.
 #[tokio::test]
 #[tracing_test::traced_test]
 async fn contract_adoption_needs_one_claimant_two_photos_with_one_name_and_size_are_both_downloaded()
  {
     let h = Harness::new().await;
-    let (a, b) = two_photos_one_name_and_size(&h).await;
+    let (a, b, other) = two_photos_one_name_and_size(&h).await;
 
     let report = h.run().await;
     assert!(report.complete(), "{report:?}");
@@ -346,7 +345,11 @@ async fn contract_adoption_needs_one_claimant_two_photos_with_one_name_and_size_
     );
     assert_eq!(h.file("2023/IMG_0001-M1.JPG").unwrap(), a);
     assert_eq!(h.file("2023/IMG_0001-8.JPG").unwrap(), b);
-    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), b, "left as it was");
+    assert_eq!(
+        h.file("2023/IMG_0001.JPG").unwrap(),
+        other,
+        "left as it was"
+    );
     assert!(
         h.state()
             .await
@@ -368,13 +371,13 @@ async fn contract_adoption_needs_one_claimant_two_photos_with_one_name_and_size_
     assert_eq!(sorted_files(&h.photos()), files);
 }
 
-/// #1321: once two photos left a file alone, a third photo with the same
-/// name and size, listed in a later cycle, does not adopt it either. Its
-/// path is free by then, since no row holds it.
+/// #1321 / #1452: once two photos left an unproven file alone, a third photo
+/// with the same name and size whose checksum also does not match does not
+/// adopt it either. Its path is free by then, since no row holds it.
 #[tokio::test]
 async fn contract_adoption_needs_one_claimant_a_third_photo_does_not_adopt_the_file_left_alone() {
     let h = Harness::new().await;
-    let (_, b) = two_photos_one_name_and_size(&h).await;
+    let (_, _, other) = two_photos_one_name_and_size(&h).await;
     let report = h.run().await;
     assert!(report.complete(), "{report:?}");
 
@@ -395,7 +398,11 @@ async fn contract_adoption_needs_one_claimant_a_third_photo_does_not_adopt_the_f
         ]
     );
     assert_eq!(h.file("2023/IMG_0001-M3.JPG").unwrap(), c);
-    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), b, "left as it was");
+    assert_eq!(
+        h.file("2023/IMG_0001.JPG").unwrap(),
+        other,
+        "left as it was"
+    );
     assert!(
         h.state()
             .await
@@ -408,20 +415,21 @@ async fn contract_adoption_needs_one_claimant_a_third_photo_does_not_adopt_the_f
     assert_quiet(&h, 0).await;
 }
 
-/// #1321: the first photo was planned in an earlier batch, here another
-/// library's, so its claim is a row waiting to be hashed.
+/// #1321 / #1452: the first photo was planned in an earlier batch, here another
+/// library's, so its claim is a row waiting to be hashed. When the file matches
+/// neither photo, the claim is given up and both are downloaded.
 #[tokio::test]
 async fn contract_adoption_needs_one_claimant_a_claim_planned_earlier_in_the_cycle_is_given_up() {
     let h = Harness::new().await;
     h.zones.lock().unwrap().push(SHARED.into());
-    let (a, b) = (jpeg("aaaa"), jpeg("bbbb"));
+    let (a, b, other) = (jpeg("aaaa"), jpeg("bbbb"), jpeg("xxxx"));
     let m1 = h.master("M1", "IMG_0001.JPG", &a).await;
     h.push(m1);
     h.push(asset("A1", "M1"));
     let m2 = h.master("M2", "IMG_0001.JPG", &b).await;
     h.push_to(SHARED, m2);
     h.push_to(SHARED, asset("A2", "M2"));
-    write_files(&h, &[("2023/IMG_0001.JPG", b.clone())]);
+    write_files(&h, &[("2023/IMG_0001.JPG", other.clone())]);
 
     let report = h.run().await;
     assert!(report.complete(), "{report:?}");
@@ -435,27 +443,26 @@ async fn contract_adoption_needs_one_claimant_a_claim_planned_earlier_in_the_cyc
         0
     );
     assert_eq!(files_holding(&h, &a), ["2023/IMG_0001-M1.JPG"]);
-    assert_eq!(
-        files_holding(&h, &b),
-        ["2023/IMG_0001-8.JPG", "2023/IMG_0001.JPG"]
-    );
+    assert_eq!(files_holding(&h, &b), ["2023/IMG_0001-8.JPG"]);
+    assert_eq!(files_holding(&h, &other), ["2023/IMG_0001.JPG"]);
     let quiet = h.run().await;
     assert!(quiet.complete(), "{quiet:?}");
     assert_eq!(downloads(&quiet), 0);
     assert_eq!(sorted_files(&h.photos()).len(), 3);
 }
 
-/// #1321: sync adopted the file on its own in an earlier cycle, and the
-/// second photo is listed later. The first photo's claim is given up, its
-/// own bytes are downloaded, and the file is left as it was.
+/// #1321 / #1452: sync adopted an unproven file on its own in an earlier cycle,
+/// and the second photo is listed later. When the file matches neither photo,
+/// the first photo's claim is given up, both download their own bytes, and the
+/// file is left as it was.
 #[tokio::test]
 async fn contract_adoption_needs_one_claimant_a_photo_listed_later_contests_a_file_sync_found() {
     let h = Harness::new().await;
-    let (a, b) = (jpeg("aaaa"), jpeg("bbbb"));
+    let (a, b, other) = (jpeg("aaaa"), jpeg("bbbb"), jpeg("xxxx"));
     let m1 = h.master("M1", "IMG_0001.JPG", &a).await;
     h.push(m1);
     h.push(asset("A1", "M1"));
-    write_files(&h, &[("2023/IMG_0001.JPG", b.clone())]);
+    write_files(&h, &[("2023/IMG_0001.JPG", other.clone())]);
     let first = h.run().await;
     assert!(first.complete(), "{first:?}");
     assert_eq!(first.zones[0].drain.adopted, 1);
@@ -471,10 +478,8 @@ async fn contract_adoption_needs_one_claimant_a_photo_listed_later_contests_a_fi
     let drain = report.zones[0].drain;
     assert_eq!((drain.adopted, drain.downloaded), (0, 2), "{report:?}");
     assert_eq!(files_holding(&h, &a), ["2023/IMG_0001-M1.JPG"]);
-    assert_eq!(
-        files_holding(&h, &b),
-        ["2023/IMG_0001-8.JPG", "2023/IMG_0001.JPG"]
-    );
+    assert_eq!(files_holding(&h, &b), ["2023/IMG_0001-8.JPG"]);
+    assert_eq!(files_holding(&h, &other), ["2023/IMG_0001.JPG"]);
     let row = row_at(&h, "2023/IMG_0001-M1.JPG").await;
     assert_eq!(
         (row.asset.as_str(), row.state),
@@ -485,15 +490,12 @@ async fn contract_adoption_needs_one_claimant_a_photo_listed_later_contests_a_fi
     assert_quiet(&h, 0).await;
 }
 
-/// #1321: `kei import-existing` adopted the file for the first photo and
-/// could replace it afterwards. With the second photo deleted in iCloud and
-/// a new version of the first, the next sync replaced the only local copy
-/// of the second photo. Now the import adopts the file for neither, and the
-/// sync leaves it as it was.
+/// #1321 / #1452: `kei import-existing` never adopts or hands over a contested
+/// file whose bytes match neither photo.
 #[tokio::test]
 async fn contract_adoption_needs_one_claimant_import_existing_never_hands_over_a_contested_file() {
     let h = Harness::new().await;
-    let (_a, b) = two_photos_one_name_and_size(&h).await;
+    let (_a, _b, other) = two_photos_one_name_and_size(&h).await;
 
     let (import, granted) = import_existing(&h).await;
     assert_eq!(
@@ -519,13 +521,13 @@ async fn contract_adoption_needs_one_claimant_import_existing_never_hands_over_a
     assert_eq!(report.zones[0].drain.downloaded, 1, "{report:?}");
     assert_eq!(
         h.file("2023/IMG_0001.JPG").unwrap(),
-        b,
-        "the second photo's only local copy"
+        other,
+        "unproven contested file stayed untouched"
     );
     assert_eq!(files_holding(&h, &v2), ["2023/IMG_0001-M1.JPG"]);
     assert_eq!(sorted_files(&h.photos()).len(), 2);
     assert_quiet(&h, 0).await;
-    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), b);
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), other);
 }
 
 /// A photo saved twice in iCloud is two records of one version: iCloud
@@ -560,18 +562,18 @@ async fn contract_adoption_needs_one_claimant_two_records_of_one_version_still_a
     assert_quiet(&h, 0).await;
 }
 
-/// A file sync found in place and the user then handed to kei with
+/// An unproven file sync found in place and the user then handed to kei with
 /// `kei import-existing` is not a claim by name and size: kei may replace
 /// it, as it may a copy it downloaded or carried over. A photo listed later
 /// with the same name and size takes another name and leaves it.
 #[tokio::test]
 async fn contract_adoption_needs_one_claimant_a_copy_the_user_handed_over_is_not_contested() {
     let h = Harness::new().await;
-    let (a, b) = (jpeg("aaaa"), jpeg("bbbb"));
+    let (a, b, other) = (jpeg("aaaa"), jpeg("bbbb"), jpeg("xxxx"));
     let m1 = h.master("M1", "IMG_0001.JPG", &a).await;
     h.push(m1);
     h.push(asset("A1", "M1"));
-    write_files(&h, &[("2023/IMG_0001.JPG", a.clone())]);
+    write_files(&h, &[("2023/IMG_0001.JPG", other.clone())]);
     let first = h.run().await;
     assert_eq!(first.zones[0].drain.adopted, 1, "{first:?}");
     assert!(!row_at(&h, "2023/IMG_0001.JPG").await.may_replace);
@@ -593,6 +595,437 @@ async fn contract_adoption_needs_one_claimant_a_copy_the_user_handed_over_is_not
             ("A2".to_owned(), "2023/IMG_0001-8.JPG".to_owned()),
         ]
     );
-    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), a);
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), other);
+    assert_quiet(&h, 0).await;
+}
+
+/// #1452 PR 3: a file sync finds at a planned path whose bytes match iCloud's
+/// `fileChecksum` is proven to be that photo, so kei records `source_sha = sha256`
+/// and `may_replace = 1`. Later iCloud versions replace it while untouched,
+/// without holding it as "not written by kei; needs you", and local edits
+/// afterwards are still protected by `REPLACE_REQUIRES_RECORDED_BYTES`.
+#[tokio::test]
+async fn contract_adopted_copy_replace_requires_explicit_import_checksum_proven_file_is_owned_by_kei()
+ {
+    let h = Harness::new().await;
+    library_with_album(&h).await;
+    write_files(&h, &[("2023/IMG_0001.JPG", jpeg("one"))]);
+
+    let first = h.run().await;
+    assert!(first.complete(), "{first:?}");
+    assert_eq!(
+        (
+            first.zones[0].drain.adopted,
+            first.zones[0].drain.downloaded
+        ),
+        (1, 1)
+    );
+    let row = row_at(&h, "2023/IMG_0001.JPG").await;
+    assert_eq!(row.state, state::FileState::Done);
+    assert!(row.may_replace, "proven iCloud bytes grant ownership");
+    let expected_sha = sha256_hex(&jpeg("one"));
+    assert_eq!(row.sha256.as_deref(), Some(expected_sha.as_str()));
+    let source_sha: Option<String> = rusqlite::Connection::open(h.state_path())
+        .unwrap()
+        .query_row(
+            "SELECT source_sha FROM files WHERE path = '2023/IMG_0001.JPG'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(source_sha.as_deref(), Some(expected_sha.as_str()));
+    assert_eq!(held(&h).await, state::HeldCopies::default());
+
+    // A newer version in iCloud replaces the proven file while untouched.
+    new_version_of_the_first_photo(&h).await;
+    let updated = h.run().await;
+    assert!(updated.complete(), "{updated:?}");
+    assert_eq!(updated.zones[0].drain.held, 0);
+    assert_eq!(updated.zones[0].drain.downloaded, 1);
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("one v2"));
+    assert_eq!(held(&h).await, state::HeldCopies::default());
+    assert_quiet(&h, 0).await;
+
+    // A local edit afterwards is still protected by REPLACE_REQUIRES_RECORDED_BYTES.
+    write_files(&h, &[("2023/IMG_0001.JPG", jpeg("edited"))]);
+    let m1 = h.master("M1", "IMG_0001.JPG", &jpeg("one v3")).await;
+    h.push(m1);
+    let kept = h.run().await;
+    assert_eq!(kept.zones[0].drain.downloaded, 0);
+    assert_eq!(kept.completeness.modified, 1);
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("edited"));
+    assert_eq!(held(&h).await, state::HeldCopies::default());
+}
+
+/// #1452 PR 3: an unrecognized iCloud checksum format (not 21 bytes starting
+/// with `0x01`) cannot prove ownership, so a file sync finds in place keeps
+/// `may_replace = 0` and `source_sha = NULL` and is held as not written by kei.
+#[tokio::test]
+async fn contract_adopted_copy_replace_requires_explicit_import_unknown_checksum_format_keeps_hold()
+{
+    let h = Harness::new().await;
+    let bytes = jpeg("one");
+    let mut m1 = h.master("M1", "IMG_0001.JPG", &bytes).await;
+    let mut bogus = [0x42_u8; 21];
+    bogus[0] = 0x02;
+    m1["fields"]["resOriginalRes"]["value"]["fileChecksum"] =
+        json!(base64::engine::general_purpose::STANDARD.encode(bogus));
+    h.push(m1);
+    h.push(asset("A1", "M1"));
+    write_files(&h, &[("2023/IMG_0001.JPG", bytes.clone())]);
+
+    let first = h.run().await;
+    assert!(first.complete(), "{first:?}");
+    assert_eq!(first.zones[0].drain.adopted, 1);
+    let row = row_at(&h, "2023/IMG_0001.JPG").await;
+    assert!(!row.may_replace, "unknown checksum format must fail closed");
+    let source_sha: Option<String> = rusqlite::Connection::open(h.state_path())
+        .unwrap()
+        .query_row(
+            "SELECT source_sha FROM files WHERE path = '2023/IMG_0001.JPG'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(source_sha.is_none());
+
+    new_version_of_the_first_photo(&h).await;
+    let second = h.run().await;
+    assert_eq!(second.zones[0].drain.held, 1);
+    assert_eq!(held(&h).await.not_written_by_kei, 1);
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), bytes);
+}
+
+/// #1452 PR 3: when two photos share a name and size in the same batch and the
+/// file on disk matches one photo's iCloud checksum, that photo adopts the file
+/// and the other photo takes a collision name (or adopts its own collision file).
+#[tokio::test]
+async fn contract_adoption_needs_one_claimant_matching_checksum_settles_same_batch_and_collision_name()
+ {
+    // Case 1: newcomer (A2) matches the file at the plain path.
+    let h = Harness::new().await;
+    let (a, b) = (jpeg("aaaa"), jpeg("bbbb"));
+    let m1 = h.master("M1", "IMG_0001.JPG", &a).await;
+    h.push(m1);
+    h.push(asset("A1", "M1"));
+    let m2 = h.master("M2", "IMG_0001.JPG", &b).await;
+    h.push(m2);
+    h.push(asset("A2", "M2"));
+    write_files(&h, &[("2023/IMG_0001.JPG", b.clone())]);
+
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    let drain = report.zones[0].drain;
+    assert_eq!((drain.adopted, drain.downloaded), (1, 1), "{report:?}");
+    assert_eq!(report.zones[0].plan.contested, 0);
+    assert_eq!(
+        row_paths(&h),
+        [
+            ("A1".to_owned(), "2023/IMG_0001-M1.JPG".to_owned()),
+            ("A2".to_owned(), "2023/IMG_0001.JPG".to_owned()),
+        ]
+    );
+    assert_eq!(h.file("2023/IMG_0001-M1.JPG").unwrap(), a);
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), b);
+    assert!(row_at(&h, "2023/IMG_0001.JPG").await.may_replace);
+    assert_eq!(sorted_files(&h.photos()).len(), 2);
+    assert_quiet(&h, 0).await;
+
+    // Case 2: holder (A1) matches the plain path AND newcomer (A2) matches its
+    // collision name (`IMG_0001-8.JPG`): both adopt with zero downloads.
+    let h2 = Harness::new().await;
+    let m1 = h2.master("M1", "IMG_0001.JPG", &a).await;
+    h2.push(m1);
+    h2.push(asset("A1", "M1"));
+    let m2 = h2.master("M2", "IMG_0001.JPG", &b).await;
+    h2.push(m2);
+    h2.push(asset("A2", "M2"));
+    write_files(
+        &h2,
+        &[
+            ("2023/IMG_0001.JPG", a.clone()),
+            ("2023/IMG_0001-8.JPG", b.clone()),
+        ],
+    );
+
+    let report2 = h2.run().await;
+    assert!(report2.complete(), "{report2:?}");
+    assert_eq!(
+        (
+            report2.zones[0].drain.adopted,
+            report2.zones[0].drain.downloaded
+        ),
+        (2, 0),
+        "{report2:?}"
+    );
+    assert_eq!(report2.zones[0].plan.contested, 0);
+    assert_eq!(
+        row_paths(&h2),
+        [
+            ("A1".to_owned(), "2023/IMG_0001.JPG".to_owned()),
+            ("A2".to_owned(), "2023/IMG_0001-8.JPG".to_owned()),
+        ]
+    );
+    assert!(row_at(&h2, "2023/IMG_0001.JPG").await.may_replace);
+    assert!(row_at(&h2, "2023/IMG_0001-8.JPG").await.may_replace);
+    assert_quiet(&h2, 0).await;
+}
+
+/// #1452 PR 3: contested files are also settled by checksum across libraries
+/// (earlier batch in the same cycle) and across cycles (when cycle 1 adopted
+/// the file unproven and cycle 2 lists the real owner).
+#[tokio::test]
+async fn contract_adoption_needs_one_claimant_matching_checksum_settles_across_libraries_and_cycles()
+ {
+    let (a, b) = (jpeg("aaaa"), jpeg("bbbb"));
+
+    // Cross-library in one cycle: A1 in PrimarySync, A2 in SharedSync, disk has b.
+    let h = Harness::new().await;
+    h.zones.lock().unwrap().push(SHARED.into());
+    let m1 = h.master("M1", "IMG_0001.JPG", &a).await;
+    h.push(m1);
+    h.push(asset("A1", "M1"));
+    let m2 = h.master("M2", "IMG_0001.JPG", &b).await;
+    h.push_to(SHARED, m2);
+    h.push_to(SHARED, asset("A2", "M2"));
+    write_files(&h, &[("2023/IMG_0001.JPG", b.clone())]);
+
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(downloads(&report), 1, "{report:?}");
+    assert_eq!(
+        report
+            .zones
+            .iter()
+            .map(|zone| zone.drain.adopted)
+            .sum::<u64>(),
+        1
+    );
+    assert_eq!(files_holding(&h, &a), ["2023/IMG_0001-M1.JPG"]);
+    assert_eq!(files_holding(&h, &b), ["2023/IMG_0001.JPG"]);
+    let a2_row = row_at(&h, "2023/IMG_0001.JPG").await;
+    assert_eq!(a2_row.asset, "A2");
+    assert!(a2_row.may_replace);
+
+    // Cross-cycle: cycle 1 has only A1 while disk holds A2's bytes `b` (unproven).
+    // Cycle 2 lists A2: A1 moves to IMG_0001-M1.JPG and downloads `a`; A2 adopts
+    // IMG_0001.JPG with zero duplicate download.
+    let h2 = Harness::new().await;
+    let m1 = h2.master("M1", "IMG_0001.JPG", &a).await;
+    h2.push(m1);
+    h2.push(asset("A1", "M1"));
+    write_files(&h2, &[("2023/IMG_0001.JPG", b.clone())]);
+    let first = h2.run().await;
+    assert_eq!(first.zones[0].drain.adopted, 1);
+    let unproven = row_at(&h2, "2023/IMG_0001.JPG").await;
+    assert_eq!(unproven.asset, "A1");
+    assert!(!unproven.may_replace);
+
+    let m2 = h2.master("M2", "IMG_0001.JPG", &b).await;
+    h2.push(m2);
+    h2.push(asset("A2", "M2"));
+    let second = h2.run().await;
+    assert!(second.complete(), "{second:?}");
+    assert_eq!(
+        (
+            second.zones[0].drain.adopted,
+            second.zones[0].drain.downloaded
+        ),
+        (1, 1),
+        "{second:?}"
+    );
+    assert_eq!(files_holding(&h2, &a), ["2023/IMG_0001-M1.JPG"]);
+    assert_eq!(files_holding(&h2, &b), ["2023/IMG_0001.JPG"]);
+    let owned = row_at(&h2, "2023/IMG_0001.JPG").await;
+    assert_eq!(owned.asset, "A2");
+    assert!(owned.may_replace);
+    assert_quiet(&h2, 0).await;
+}
+
+/// #1452 PR 3: a third photo whose checksum matches a contested file adopts it
+/// whether it arrives in the same batch or in a later cycle, while `import-existing`
+/// also adopts the proven owner and unknown checksum formats still fail closed.
+#[tokio::test]
+async fn contract_adoption_needs_one_claimant_third_photo_and_import_existing_settle_by_checksum() {
+    let (a, b, c) = (jpeg("aaaa"), jpeg("bbbb"), jpeg("cccc"));
+
+    // 1. Same batch: A1, A2, A3 all share IMG_0001.JPG; disk holds A3's bytes `c`.
+    let h = Harness::new().await;
+    for (m, asst, bytes) in [("M1", "A1", &a), ("M2", "A2", &b), ("M3", "A3", &c)] {
+        let master = h.master(m, "IMG_0001.JPG", bytes).await;
+        h.push(master);
+        h.push(asset(asst, m));
+    }
+    write_files(&h, &[("2023/IMG_0001.JPG", c.clone())]);
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(
+        (
+            report.zones[0].drain.adopted,
+            report.zones[0].drain.downloaded
+        ),
+        (1, 2),
+        "{report:?}"
+    );
+    assert_eq!(report.zones[0].plan.contested, 0);
+    assert_eq!(row_at(&h, "2023/IMG_0001.JPG").await.asset, "A3");
+    assert!(row_at(&h, "2023/IMG_0001.JPG").await.may_replace);
+    assert_eq!(sorted_files(&h.photos()).len(), 3);
+    assert_quiet(&h, 0).await;
+
+    // 2. Later cycle: cycle 1 has A1 and A2 leaving `c` alone; cycle 2 lists A3,
+    //    which proves `c` via `same_size_copy_beside` and adopts it with 0 downloads.
+    let h2 = Harness::new().await;
+    for (m, asst, bytes) in [("M1", "A1", &a), ("M2", "A2", &b)] {
+        let master = h2.master(m, "IMG_0001.JPG", bytes).await;
+        h2.push(master);
+        h2.push(asset(asst, m));
+    }
+    write_files(&h2, &[("2023/IMG_0001.JPG", c.clone())]);
+    let first = h2.run().await;
+    assert_eq!(
+        (
+            first.zones[0].drain.adopted,
+            first.zones[0].drain.downloaded
+        ),
+        (0, 2)
+    );
+    let m3 = h2.master("M3", "IMG_0001.JPG", &c).await;
+    h2.push(m3);
+    h2.push(asset("A3", "M3"));
+    let second = h2.run().await;
+    assert!(second.complete(), "{second:?}");
+    assert_eq!(
+        (
+            second.zones[0].drain.adopted,
+            second.zones[0].drain.downloaded
+        ),
+        (1, 0),
+        "{second:?}"
+    );
+    assert_eq!(row_at(&h2, "2023/IMG_0001.JPG").await.asset, "A3");
+    assert!(row_at(&h2, "2023/IMG_0001.JPG").await.may_replace);
+    assert_quiet(&h2, 0).await;
+
+    // 3. `import-existing`: A1 (a), A2 (b), disk holds `b` -> A2 adopts, A1 stays pending.
+    let h3 = Harness::new().await;
+    let m1 = h3.master("M1", "IMG_0001.JPG", &a).await;
+    h3.push(m1);
+    h3.push(asset("A1", "M1"));
+    let m2 = h3.master("M2", "IMG_0001.JPG", &b).await;
+    h3.push(m2);
+    h3.push(asset("A2", "M2"));
+    write_files(&h3, &[("2023/IMG_0001.JPG", b.clone())]);
+    let (import, _) = import_existing(&h3).await;
+    assert_eq!((import.zones[0].drain.adopted, downloads(&import)), (1, 0));
+    assert_eq!(import.completeness.pending, 1);
+    assert_eq!(row_at(&h3, "2023/IMG_0001.JPG").await.asset, "A2");
+    assert!(row_at(&h3, "2023/IMG_0001.JPG").await.may_replace);
+
+    // 4. Unknown checksum format (0x02) on contested path fails closed.
+    let h4 = Harness::new().await;
+    let mut m1 = h4.master("M1", "IMG_0001.JPG", &a).await;
+    let mut m2 = h4.master("M2", "IMG_0001.JPG", &b).await;
+    let mut ck1 = [0x11_u8; 21];
+    ck1[0] = 0x02;
+    let mut ck2 = [0x22_u8; 21];
+    ck2[0] = 0x02;
+    m1["fields"]["resOriginalRes"]["value"]["fileChecksum"] =
+        json!(base64::engine::general_purpose::STANDARD.encode(ck1));
+    m2["fields"]["resOriginalRes"]["value"]["fileChecksum"] =
+        json!(base64::engine::general_purpose::STANDARD.encode(ck2));
+    h4.push(m1);
+    h4.push(asset("A1", "M1"));
+    h4.push(m2);
+    h4.push(asset("A2", "M2"));
+    write_files(&h4, &[("2023/IMG_0001.JPG", b.clone())]);
+    let unknown = h4.run().await;
+    assert_eq!(
+        (
+            unknown.zones[0].drain.adopted,
+            unknown.zones[0].drain.downloaded
+        ),
+        (0, 2)
+    );
+    assert_eq!(unknown.zones[0].plan.contested, 1);
+
+    // 5. A contested file reached through a symlinked folder inside the download
+    //    directory fails closed and is never adopted even when its bytes match.
+    #[cfg(unix)]
+    {
+        let h5 = Harness::new().await;
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("IMG_0001.JPG"), &b).unwrap();
+        std::fs::create_dir_all(h5.photos()).unwrap();
+        std::os::unix::fs::symlink(outside.path(), h5.photos().join("2023")).unwrap();
+        let m1 = h5.master("M1", "IMG_0001.JPG", &a).await;
+        let m2 = h5.master("M2", "IMG_0001.JPG", &b).await;
+        h5.push(m1);
+        h5.push(asset("A1", "M1"));
+        h5.push(m2);
+        h5.push(asset("A2", "M2"));
+        let report = h5.run().await;
+        assert_eq!(report.zones[0].drain.adopted, 0, "{report:?}");
+        assert_eq!(report.zones[0].plan.contested, 1, "{report:?}");
+    }
+}
+
+/// Regression test (#1508): when an earlier cycle left a contested file alone,
+/// and a later cycle plans a non-matching photo before the matching owner and
+/// another record of the same version in one batch, the matching owner clears
+/// `taken.contested` so `plan.contested` stays 0 and the duplicate record takes
+/// a collision name instead of hitting a UNIQUE path error.
+#[tokio::test]
+async fn contract_adoption_needs_one_claimant_later_cycle_batch_clears_contested_for_proven_owner()
+{
+    let (a, b, c, d) = (jpeg("aaaa"), jpeg("bbbb"), jpeg("cccc"), jpeg("dddd"));
+
+    // Cycle 1: A1 (a) and A2 (b) contest IMG_0001.JPG holding d -> leave it untracked.
+    let h = Harness::new().await;
+    for (m, asst, bytes) in [("M1", "A1", &a), ("M2", "A2", &b)] {
+        let master = h.master(m, "IMG_0001.JPG", bytes).await;
+        h.push(master);
+        h.push(asset(asst, m));
+    }
+    write_files(&h, &[("2023/IMG_0001.JPG", d.clone())]);
+    let first = h.run().await;
+    assert_eq!(
+        (
+            first.zones[0].drain.adopted,
+            first.zones[0].drain.downloaded
+        ),
+        (0, 2),
+        "{first:?}"
+    );
+    assert_eq!(first.zones[0].plan.contested, 1);
+
+    // Cycle 2: one batch has A3 (c, mismatch), A4 (d, proven owner), and A5 (d,
+    // another record of the same version). A4 adopts IMG_0001.JPG, A3 and A5
+    // download to collision names, and `plan.contested` is 0.
+    let m3 = h.master("M3", "IMG_0001.JPG", &c).await;
+    let m4 = h.master("M4", "IMG_0001.JPG", &d).await;
+    let m5 = h.master("M5", "IMG_0001.JPG", &d).await;
+    h.push(m3);
+    h.push(asset("A3", "M3"));
+    h.push(m4);
+    h.push(asset("A4", "M4"));
+    h.push(m5);
+    h.push(asset("A5", "M5"));
+
+    let second = h.run().await;
+    assert!(second.complete(), "{second:?}");
+    assert_eq!(
+        (
+            second.zones[0].drain.adopted,
+            second.zones[0].drain.downloaded
+        ),
+        (1, 2),
+        "{second:?}"
+    );
+    assert_eq!(second.zones[0].plan.contested, 0, "{second:?}");
+    let owned = row_at(&h, "2023/IMG_0001.JPG").await;
+    assert_eq!(owned.asset, "A4");
+    assert!(owned.may_replace);
+    assert_eq!(sorted_files(&h.photos()).len(), 5);
     assert_quiet(&h, 0).await;
 }

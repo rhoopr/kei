@@ -598,7 +598,10 @@ async fn import_existing_hands_over_only_selected_wanted_unmodified_copies() {
             .await
             .unwrap();
         let row = state.file_at(path).await.unwrap().unwrap();
-        state.mark_adopted(row.id, "aa", false).await.unwrap();
+        state
+            .mark_adopted(row.id, "aa", false, false)
+            .await
+            .unwrap();
     }
     let id = |path: &'static str| {
         let state = state.clone();

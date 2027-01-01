@@ -63,7 +63,7 @@ The import lists every selected library before it records any match. If it stops
 
 kei looks for a file at the path it would use, with the size iCloud gives, and saves a checksum of it for later checks. It does not rename or overwrite files.
 
-If two photos in iCloud could match the same file, kei leaves it unmatched, and the next sync downloads both under other names. See [a file two photos could own](backup-maintenance.md#a-file-two-photos-could-own).
+If two photos in iCloud have the same name and size, kei compares the file with iCloud's checksum to adopt it for the matching photo; if it matches neither, kei leaves it unmatched and downloads both under other names. See [a file two photos could own](backup-maintenance.md#a-file-two-photos-could-own).
 
 ## Match icloudpd's path layout
 

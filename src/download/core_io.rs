@@ -421,6 +421,26 @@ pub(crate) async fn hash_confined_with_icloud_checksum(
     .await?
 }
 
+/// Single-read SHA-256 and iCloud checksum of a regular file kei is about to
+/// adopt at `path` below `root`. Returns `Ok(None)` only when the file is not
+/// found; links, folders, and broken parent paths fail instead of looking
+/// missing.
+pub(crate) async fn hash_file_for_adoption(
+    root: &Path,
+    path: &Path,
+) -> anyhow::Result<Option<ConfinedFileHash>> {
+    match tokio::fs::symlink_metadata(path).await {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => anyhow::bail!(
+            "{} is not a file (it may be a folder or a link)",
+            path.display()
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    }
+    hash_confined_with_icloud_checksum(root, path).await
+}
+
 /// Confirm that `path` below `root` is still a regular file without links,
 /// with `expected_size` and (when available) the same [`FileIdentity`] seen
 /// when it was hashed.

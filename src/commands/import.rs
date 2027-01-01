@@ -1793,7 +1793,7 @@ mod import_summary_tests {
             .unwrap()
             .unwrap();
         state
-            .mark_adopted(done_row.id, "sha-done", true)
+            .mark_adopted(done_row.id, "sha-done", true, false)
             .await
             .unwrap();
 
