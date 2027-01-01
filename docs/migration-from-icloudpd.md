@@ -121,7 +121,16 @@ kei import-existing --config ~/.config/kei/config.toml --match-adjacent-days --o
 
 kei verifies each candidate file's bytes against iCloud's checksum before adopting it. It records the existing path as it is and never moves, renames or deletes files, so a read-only archive works. Multiple identical matching files are reported as ambiguous and left unmatched. Files whose bytes were modified locally after download, such as by `icloudpd --set-exif-datetime`, do not match iCloud's checksum and stay unmatched.
 
-Without `--match-adjacent-days`, a sync downloads another copy into the expected folder and leaves the old one in place. Review those differences before you sync; don't delete the original to force a match.
+If your existing files were renamed or organized into a completely different folder layout inside `[download].directory`, use `--match-content` instead of `--match-adjacent-days` to scan the whole download folder by file size and iCloud checksum (also works with `--offline` and `--dry-run`):
+
+```sh
+kei import-existing --config ~/.config/kei/config.toml --match-content --offline --dry-run
+kei import-existing --config ~/.config/kei/config.toml --match-content --offline
+```
+
+When a single verified file matches several wanted copies (for example a photo in two albums), kei adopts it for the closest matching copy and leaves the extra copies pending for `kei sync`.
+
+Without `--match-adjacent-days` or `--match-content`, a sync downloads another copy into the expected folder and leaves the old one in place. Review those differences before you sync; don't delete the original to force a match.
 
 ### Filename policy
 

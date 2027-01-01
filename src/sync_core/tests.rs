@@ -20,6 +20,7 @@ mod adjacent_import;
 mod adoption;
 mod album_moves;
 mod changed_folder;
+mod content_import;
 mod cycle;
 mod dangling;
 mod download_folder;

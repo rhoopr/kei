@@ -50,6 +50,19 @@ pub(crate) struct WantedFile {
     pub(crate) kept: bool,
 }
 
+/// Who holds a folded `path_key` across `files` and `imported`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PathKeyOwner {
+    /// Neither `files` nor `imported` holds this key.
+    Free,
+    /// Exactly one unmaterialized wanted pending or failed `files` row holds
+    /// this key, and no `imported` row holds it.
+    PendingRow(i64),
+    /// Held by a materialized row, an `imported` row, an unwanted row, or
+    /// multiple rows.
+    Taken,
+}
+
 impl State {
     /// Whether a copy row, or a carried-over copy not yet taken over, holds
     /// a path whose [`paths::path_key`] is `key`.
@@ -81,6 +94,49 @@ impl State {
                 params![key, row_id],
                 |row| row.get(0),
             )?)
+        })
+        .await
+    }
+
+    /// Classify who holds `key` across `files` and `imported`.
+    pub(crate) async fn path_key_owner(&self, key: &str) -> anyhow::Result<PathKeyOwner> {
+        let key = key.to_owned();
+        self.with(move |conn| {
+            let imported: bool = conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM imported WHERE path_key = ?1)",
+                [&key],
+                |row| row.get(0),
+            )?;
+            if imported {
+                return Ok(PathKeyOwner::Taken);
+            }
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, wanted, state, sha256 IS NULL AND source_sha IS NULL
+                 FROM files
+                 WHERE path_key = ?1
+                 LIMIT 2",
+            )?;
+            let rows = stmt
+                .query_map([&key], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, i64>(3)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            match rows.as_slice() {
+                [] => Ok(PathKeyOwner::Free),
+                [(id, wanted, state, unmaterialized)]
+                    if *wanted != 0
+                        && matches!(state.as_str(), "pending" | "failed")
+                        && *unmaterialized != 0 =>
+                {
+                    Ok(PathKeyOwner::PendingRow(*id))
+                }
+                _ => Ok(PathKeyOwner::Taken),
+            }
         })
         .await
     }

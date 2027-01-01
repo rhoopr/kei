@@ -15,7 +15,7 @@ const PREFIX: &[u8] = b"com.apple.XattrObjectSalt\0com.apple.DataObjectSalt\0";
 const VERSION: u8 = 0x01;
 
 /// The SHA-1 inside an iCloud checksum.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct IcloudChecksum([u8; 20]);
 
 impl IcloudChecksum {
