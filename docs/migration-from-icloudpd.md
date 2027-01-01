@@ -47,7 +47,7 @@ kei import-existing --config ~/.config/kei/config.toml --dry-run
 
 The preview signs in and reads the selected libraries from iCloud. It records nothing and changes no files, except that signing in saves kei's session.
 
-Read the summary. If many files are unmatched, stop and check the settings before you go on. [Date folders](#date-folders) are the most common cause.
+Read the summary. If many files are unmatched, stop and check the settings before you go on. [Date folders](#date-folders) and shortened Shared Library folder names (see [Libraries and albums](#libraries-and-albums)) are the most common causes. On a large archive, check top-level folder names before starting the preview so you do not wait hours on an unmatched run.
 
 Once the preview looks right, run the import:
 
@@ -156,6 +156,22 @@ directory = "~/Photos/iCloud"
 folder_structure = "{library}/%Y/%m/%d"
 folder_structure_albums = "{library}/{album}/%Y/%m/%d"
 ```
+
+Check your top-level library folder names before running `kei import-existing --dry-run` on a large archive. Both tools use `PrimarySync` for the personal library, but kei shortens Shared Library folder names to `SharedSync-` plus the first 8 characters of the UUID while icloudpd uses the full UUID:
+
+```text
+icloudpd: SharedSync-A1B2C3D4-E5F6-7890-ABCD-EF1234567890/2020/08/15/IMG_1234.HEIC
+kei:      SharedSync-A1B2C3D4/2020/08/15/IMG_1234.HEIC
+```
+
+Run `kei list libraries` first if you are unsure of the name; it finishes quickly and prints the full `SharedSync-…` name. Without matching folder names, every photo in the Shared Library looks unmatched during preview.
+
+To match kei's Shared Library folder name:
+
+- **Rename the folder on disk** from `SharedSync-A1B2C3D4-E5F6-7890-ABCD-EF1234567890` to `SharedSync-A1B2C3D4`, if nothing else depends on the longer path.
+- **In Docker, use bind mounts** to present the existing folder under kei's shortened name without moving or renaming any files; see [Shared Library folder names without moving files](#shared-library-folder-names-without-moving-files).
+
+Do not create a symlink inside `[download].directory` from the short name to the full name. kei refuses to create folders, save copies or write embedded metadata through symlinks inside the download folder; see [Linked folders](storage.md#linked-folders).
 
 The import reads album, smart-folder and unfiled choices from the config; it has no `--album`, `--smart-folder` or `--unfiled` flags.
 
@@ -290,8 +306,31 @@ Before you leave kei running, save the password with `kei password set` or use a
 
 Once normal sync works as expected, follow [Start the backup](docker-first-backup.md#start-the-backup); for a native install, follow [Background sync](background-sync.md). The image's default command is `kei service run --config /config/config.toml`; it repeats every 24 hours when no watch interval is set. Keep scheduled icloudpd runs stopped so both tools do not write to the archive.
 
+### Shared Library folder names without moving files
+
+If your host archive uses icloudpd's full Shared Library folder name (`SharedSync-A1B2C3D4-E5F6-7890-ABCD-EF1234567890`) and you prefer not to rename it, bind-mount each library under kei's shortened name into a small staging folder on the same local volume.
+
+First create the empty mount-point folders so Docker can mount inside a read-only `/photos` root during preview and import:
+
+```sh
+mkdir -p archive-view/PrimarySync archive-view/SharedSync-A1B2C3D4
+```
+
+Make sure the container user (`PUID:PGID`) can traverse `archive-view`, keep `KEI_CHOWN_PHOTOS: "0"`, and mount the libraries into `/photos`:
+
+```yaml
+    volumes:
+      - ./config:/config
+      - ./archive-view:/photos:ro
+      - /path/to/archive/PrimarySync:/photos/PrimarySync:ro
+      - /path/to/archive/SharedSync-A1B2C3D4-E5F6-7890-ABCD-EF1234567890:/photos/SharedSync-A1B2C3D4:ro
+```
+
+Read-only mounts work for both `kei import-existing --dry-run` and `kei import-existing`. Before you run `kei sync` or `kei service run`, keep the same `/photos/...` container paths and remove `:ro` from all three photo mounts, including `./archive-view:/photos`. `kei sync` creates and removes startup check files in `/photos` and requires at least 1 GiB free on its filesystem, so `archive-view` must be writable by `PUID:PGID` and on a supported local disk (see [Storage support](storage.md)).
+
 ## Known output differences
 
+- With `{library}` in a folder template, kei shortens Shared Library folder names to `SharedSync-` plus the first 8 characters of the UUID (such as `SharedSync-A1B2C3D4`), while icloudpd uses the full UUID. See [Libraries and albums](#libraries-and-albums).
 - Metadata writes can change file size, which can prevent a match with the old download. Keep metadata-write settings unchanged while checking the import. See [Metadata output](metadata.md) before enabling them.
 - For common types kei uses icloudpd's uppercase extensions, such as `.JPG`, `.HEIC` and `.MOV`. Other types keep the extension Apple sends.
 - If Apple provides no original filename, kei names the file with 12 characters derived from the photo's iCloud ID, plus the extension.
