@@ -124,7 +124,14 @@ pub(crate) fn classify_support_error(operation: &'static str, error: &anyhow::Er
                 crate::download::error::DownloadError::Interrupted { .. } => {
                     class = "interrupted";
                 }
-                _ => {}
+                crate::download::error::DownloadError::ContentLengthMismatch { .. } => {
+                    class = "size_mismatch";
+                }
+                crate::download::error::DownloadError::InvalidContent { .. }
+                | crate::download::error::DownloadError::ChecksumMismatch { .. } => {
+                    class = "invalid_content";
+                }
+                crate::download::error::DownloadError::Other(_) => {}
             }
         }
         if let Some(icloud) = cause.downcast_ref::<crate::icloud::error::ICloudError>() {
@@ -189,7 +196,7 @@ pub(crate) fn download_error_fields(
         DownloadError::ContentLengthMismatch { .. } => {
             json!({"operation": operation, "class": "size_mismatch"})
         }
-        DownloadError::InvalidContent { .. } => {
+        DownloadError::InvalidContent { .. } | DownloadError::ChecksumMismatch { .. } => {
             json!({"operation": operation, "class": "invalid_content"})
         }
         DownloadError::Other(error) => classify_support_error(operation, error),

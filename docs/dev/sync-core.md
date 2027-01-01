@@ -100,7 +100,7 @@ Once a zone has finished a full listing, compute the wanted copies of each marke
 Drain owed `files` through one queue with `[download].threads` slots.
 
 - **Batches.** Owed copies are grouped into batches of 50 photos. Each batch looks up its current records for download URLs while the batch before it downloads, so no slot waits for a lookup or for another batch's slowest file. At most one looked-up batch waits ahead, so URLs stay fresh. A URL iCloud refuses gets one fresh lookup in the same cycle.
-- **Publication.** Each download is written to a `.kei-tmp` file beside its destination, checked for size and content, and published without overwriting. The parent directory is synced, then the SHA-256 is recorded. Files already at their planned paths are hashed and adopted in the same slots.
+- **Publication.** Each download is written to a `.kei-tmp` file beside its destination, checked for size, content and [iCloud's checksum](architecture.md#download_checked_against_icloud_checksum), and published without overwriting. The parent directory is synced, then the SHA-256 is recorded. Files already at their planned paths are hashed and adopted in the same slots.
 - **Replacement.** Replacing a copy first settles any replacement a crash interrupted at that path.
 - **Failures** stay owed. A failed copy is tried again on each of the next three cycles, then after one hour, doubling to at most once a day. A new version from iCloud resets the wait.
 - **Bandwidth.** The configured limit is one budget shared by every download.
@@ -127,7 +127,7 @@ Failed downloads and failed metadata writes make the cycle a partial failure and
 
 ## Adopted and read-only copies
 
-A file sync adopts on its own matched only by name and size, since iCloud's checksum is not a content hash. kei records its bytes but does not treat it as its own. A read-only copy (no owner write bit, or the Windows read-only attribute) is treated the same way, whoever wrote it.
+A file sync adopts on its own matched only by name and size: planning does not compare the file with iCloud's checksum ([#1452](https://github.com/rhoopr/kei/issues/1452)). kei records its bytes but does not treat it as its own. A read-only copy (no owner write bit, or the Windows read-only attribute) is treated the same way, whoever wrote it.
 
 **What is held back.** kei does not replace such a copy with a new iCloud version, including the plain filename with `edited_as_primary`, and does not embed metadata into it. Its sidecar is still written.
 

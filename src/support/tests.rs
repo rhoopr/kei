@@ -291,4 +291,14 @@ fn a_refused_download_url_is_classified_by_the_rule_the_sync_acts_on() {
         super::classify_support_error("startup", &session)["class"],
         "authentication"
     );
+
+    let checksum_mismatch = || DownloadError::ChecksumMismatch { path: "x".into() };
+    assert_eq!(
+        super::download_error_fields("download", &checksum_mismatch())["class"],
+        "invalid_content"
+    );
+    assert_eq!(
+        super::classify_support_error("download", &anyhow::Error::new(checksum_mismatch()))["class"],
+        "invalid_content"
+    );
 }

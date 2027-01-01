@@ -8,6 +8,7 @@
 //! these policies. Child dependencies are one-way.
 
 mod fingerprint;
+mod icloud_checksum;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod move_aside;
 mod platform;
@@ -28,8 +29,11 @@ pub(super) use fingerprint::fingerprint_open_file_snapshot_blocking;
 pub(super) use fingerprint::fingerprint_regular_file;
 #[cfg(feature = "xmp")]
 pub(super) use fingerprint::fingerprint_regular_file_snapshot_blocking;
-#[cfg(all(test, feature = "xmp"))]
+#[cfg(test)]
 pub(crate) use fingerprint::full_reads;
+pub(super) use icloud_checksum::IcloudChecksum;
+#[cfg(test)]
+pub(crate) use icloud_checksum::icloud_checksum_for_tests;
 pub(crate) use reconciliation::RecordedTemp;
 pub(super) use reconciliation::{remove_checked, remove_displaced_copies_blocking};
 
@@ -57,6 +61,7 @@ pub(crate) use replacement::{refuse_swaps_for_tests, swap_path_for_tests};
 pub(super) use transfer::DownloadClient;
 pub(super) use transfer::DownloadLimits;
 pub(super) use transfer::DownloadOpts;
+pub(super) use transfer::DownloadedFile;
 pub(super) use transfer::download_file;
 #[cfg(test)]
 pub(super) use transfer::temp_download_path;

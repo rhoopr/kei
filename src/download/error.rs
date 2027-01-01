@@ -29,6 +29,14 @@ pub(crate) enum DownloadError {
         received: u64,
     },
 
+    /// iCloud's checksum has the known format, and no download matched it or
+    /// repeated the bytes of the one before.
+    #[error(
+        "The download of {path} was damaged: it does not match iCloud's checksum, and it was \
+         different each time"
+    )]
+    ChecksumMismatch { path: Box<str> },
+
     #[error("Could not read or write the download on disk: {0}")]
     Disk(Box<std::io::Error>),
 
@@ -69,6 +77,7 @@ impl DownloadError {
         match self {
             Self::HttpStatus { status, .. } => *status == 429 || *status >= 500,
             Self::ContentLengthMismatch { .. }
+            | Self::ChecksumMismatch { .. }
             | Self::InvalidContent { .. }
             | Self::Http { .. } => true,
             Self::Disk(_) | Self::Interrupted { .. } | Self::Other(_) => false,

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- kei now compares every download with iCloud's checksum before it saves the file. Before, a download damaged on the way was saved and counted as backed up when its size was right. A damaged download is now downloaded again, and marked failed if it keeps arriving damaged ([#1476](https://github.com/rhoopr/kei/issues/1476)).
+
 ## [0.31.1] - 2026-12-30
 
 kei v0.31.1 fixes photos that were left out of the backup, in some cases while it read `complete`, and Linux downloads that did not start on Ubuntu 22.04 and Debian 12. From v0.30.0 or later, update with no other step. From v0.26 or earlier, or a v0.30 beta before beta.5, read the [upgrade checklist](docs/upgrade.md) first.

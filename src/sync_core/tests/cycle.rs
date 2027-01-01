@@ -850,6 +850,72 @@ async fn a_rejected_position_relists_without_downloading_again() {
     assert_eq!(sorted_files(&h.photos()).len(), 2);
 }
 
+/// A bad connection damages downloads without changing their size: one photo
+/// once, another every time it is tried in the first cycle.
+#[tokio::test]
+async fn contract_download_checked_against_icloud_checksum_across_cycles() {
+    let h = Harness::new().await;
+    let damage = async |version: &str, bytes: Vec<u8>| {
+        Mock::given(url_path(format!("/media/{version}")))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(bytes))
+            .up_to_n_times(1)
+            .mount(&h.server)
+            .await;
+    };
+    // Mounted before the photos, so these answer first.
+    damage("M1-0", jpeg("onX")).await;
+    damage("M2-1", jpeg("twX")).await;
+    damage("M2-1", jpeg("twY")).await;
+    for (master, name, file, tag) in [
+        ("M1", "A1", "IMG_0001.JPG", "one"),
+        ("M2", "A2", "IMG_0002.JPG", "two"),
+        ("M3", "A3", "IMG_0003.JPG", "three"),
+    ] {
+        let record = h.master(master, file, &jpeg(tag)).await;
+        h.push(record);
+        h.push(asset(name, master));
+    }
+
+    let report = h.run().await;
+    assert_eq!(report.zones[0].drain.downloaded, 2);
+    assert_eq!(report.zones[0].drain.failed, 1);
+    assert!(!report.complete(), "{report:?}");
+    assert_eq!(
+        sorted_files(&h.photos()),
+        ["2023/IMG_0001.JPG", "2023/IMG_0003.JPG"],
+        "neither a damaged photo nor a temporary file is left"
+    );
+    assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("one"));
+    let db = rusqlite::Connection::open(h.root.path().join("state.sync.db")).unwrap();
+    let (failed_checksum, last_error): (String, String) = db
+        .query_row(
+            "SELECT checksum, last_error FROM files WHERE path = '2023/IMG_0002.JPG'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert!(
+        last_error.contains("iCloud's checksum"),
+        "expected checksum reason in last_error, got: {last_error}"
+    );
+    assert!(
+        !last_error.contains(&failed_checksum),
+        "iCloud's checksum must stay out of stored failure text: {last_error}"
+    );
+    drop(db);
+
+    let report = h.run().await;
+    assert!(report.complete(), "{report:?}");
+    assert_eq!(report.zones[0].drain.downloaded, 1);
+    assert_eq!(h.file("2023/IMG_0002.JPG").unwrap(), jpeg("two"));
+
+    let settled = media_requests(&h).await;
+    assert_eq!(settled, 6, "two for M1, three for M2, one for M3");
+    let report = h.run().await;
+    assert_eq!(report.zones[0].drain, drain::DrainStats::default());
+    assert_eq!(media_requests(&h).await, settled);
+}
+
 #[tokio::test]
 async fn an_expired_url_is_refreshed_once_in_the_same_cycle() {
     let h = Harness::new().await;

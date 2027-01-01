@@ -298,7 +298,18 @@ pub struct TracingCapture {
 #[cfg(test)]
 impl TracingCapture {
     pub fn install() -> (Self, tracing::subscriber::DefaultGuard) {
+        use std::sync::OnceLock;
         use tracing_subscriber::prelude::*;
+
+        // When only one scoped Dispatch exists, tracing-core's `has_just_one`
+        // fast path queries the calling thread's dispatcher during callsite
+        // registration. A parallel test thread with no subscriber then caches
+        // `Interest::never()` for callsites this capture expects to observe.
+        // Holding a second live Dispatch disables that fast path so callsite
+        // registration checks every active dispatcher instead.
+        static SENTINEL: OnceLock<tracing::Dispatch> = OnceLock::new();
+        SENTINEL
+            .get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()));
 
         let capture = Self::default();
         let subscriber = tracing_subscriber::registry().with(CaptureLayer {

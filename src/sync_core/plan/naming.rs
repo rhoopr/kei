@@ -200,8 +200,9 @@ fn identity_name(path: &str, asset_id: &str, attempt: u64) -> String {
 /// checksums say the two are different versions. If so, the other photo
 /// gives up its claim and its copy takes a name of its own.
 // CONTRACT: ADOPTION_NEEDS_ONE_CLAIMANT
-// Name and size cannot tell two such photos apart, and iCloud's checksum is
-// not a content hash, so neither photo adopts the file. It stays as it is,
+// Name and size cannot tell two such photos apart, and planning does not
+// compare the file with iCloud's checksum (#1452), so neither photo adopts
+// the file. It stays as it is,
 // no copy row holds it, and both photos are downloaded under other names.
 // Only a claim nothing has confirmed since is given up: a copy kei
 // downloaded, carried over from an earlier release or was handed by the

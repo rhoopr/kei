@@ -524,7 +524,7 @@ impl Harness {
             )
             .mount(&self.server)
             .await;
-        let checksum = base64::engine::general_purpose::STANDARD.encode(version.as_bytes());
+        let checksum = crate::download::file::icloud_checksum_for_tests(bytes);
         json!({
             "recordName": name, "recordType": "CPLMaster",
             "fields": {

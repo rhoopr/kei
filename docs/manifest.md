@@ -109,7 +109,7 @@ These v0.26 fields are no longer exported:
 
 | v0.26 field | What to use instead |
 | --- | --- |
-| `checksum` | This was iCloud's internal value for the file, not a hash you can check. Use `local_checksum` to check a file. |
+| `checksum` | This was iCloud's own checksum for the file, not a standard SHA-256 hash. Use `local_checksum` to check a file. |
 | `downloaded_at` | kei no longer records when it saved a file. |
 | `last_seen_at` | kei now asks iCloud only for changes, so there is no "last seen" time. Use `is_deleted` to find photos deleted in iCloud. |
 | `preserved_files` | Removed with the edit history. kei no longer writes `.kei-history`; an existing one stays on disk. See [edited photos](edited-primary.md). |
