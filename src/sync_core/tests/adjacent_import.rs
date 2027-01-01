@@ -589,7 +589,7 @@ async fn adjacent_tracks_failed_matches_paginates_and_counts_already_tracked_per
 
     let summary = state
         .import_summary(
-            Some(vec!["PrimarySync".to_owned()]),
+            vec!["PrimarySync".to_owned()],
             std::collections::HashSet::new(),
             20,
         )
@@ -608,7 +608,7 @@ async fn adjacent_tracks_failed_matches_paginates_and_counts_already_tracked_per
     );
     let dry_matched_paths = dry.matched.iter().map(|m| m.planned.clone()).collect();
     let dry_summary = state
-        .import_summary(Some(vec!["PrimarySync".to_owned()]), dry_matched_paths, 20)
+        .import_summary(vec!["PrimarySync".to_owned()], dry_matched_paths, 20)
         .await
         .unwrap();
     assert_eq!(dry_summary.done, 2);

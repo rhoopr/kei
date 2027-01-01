@@ -576,28 +576,27 @@ impl State {
         self.with(move |conn| saved_copy_sample(conn, limit)).await
     }
 
-    /// Stream `files` once (without joining `assets` or `masters`) to build
-    /// the counts, per-library breakdown, size/kind totals, and round-robin
-    /// sample of unmatched planned paths for `kei import-existing`.
+    /// Stream `files` once (without joining `assets` or `masters` and without a
+    /// SQLite temp sort) to build counts, per-library totals, size/kind totals,
+    /// and a deterministic round-robin sample of unmatched planned paths for
+    /// `kei import-existing`.
     ///
-    /// When `zones` is `Some`, only rows in those zones are included.
-    /// `dry_run_matched_paths` holds the planned paths matched during a
-    /// `--dry-run` adjacent-day or content-match pass so they are counted as
-    /// matched rather than unmatched without mutating the database.
+    /// Only rows in `zones` are included. `dry_run_matched_paths` holds the
+    /// planned paths matched during a `--dry-run` adjacent-day or content-match
+    /// pass so they are counted as matched rather than unmatched without
+    /// mutating the database.
     pub(crate) async fn import_summary(
         &self,
-        zones: Option<Vec<String>>,
+        zones: Vec<String>,
         dry_run_matched_paths: std::collections::HashSet<String>,
         sample_limit: usize,
     ) -> anyhow::Result<ImportSummary> {
         self.with(move |conn| {
-            let zone_filter: Option<std::collections::HashSet<String>> =
-                zones.map(|list| list.into_iter().collect());
+            let zone_filter: std::collections::HashSet<String> = zones.into_iter().collect();
             let mut stmt = conn.prepare(
                 "SELECT zone, state, rendition, size, path
                  FROM files
-                 WHERE wanted = 1 AND state IN ('adopt', 'done', 'pending', 'failed')
-                 ORDER BY path",
+                 WHERE wanted = 1 AND state IN ('adopt', 'done', 'pending', 'failed')",
             )?;
             let mut rows = stmt.query([])?;
             let mut out = ImportSummary::default();
@@ -610,9 +609,7 @@ impl State {
 
             while let Some(row) = rows.next()? {
                 let zone: String = row.get(0)?;
-                if let Some(allowed) = &zone_filter
-                    && !allowed.contains(&zone)
-                {
+                if !zone_filter.contains(&zone) {
                     continue;
                 }
                 let state: String = row.get(1)?;
@@ -653,9 +650,11 @@ impl State {
                         if sample_limit > 0 {
                             let kind = crate::sync_stats::CopyKind::from_rendition(&rendition);
                             let bucket = sample_buckets.entry((zone, kind)).or_default();
-                            if bucket.len() < sample_limit {
-                                bucket.push(UnmatchedSample { path, kind, size });
-                            }
+                            insert_bounded_sample(
+                                bucket,
+                                UnmatchedSample { path, kind, size },
+                                sample_limit,
+                            );
                         }
                     }
                     _ => {}
@@ -701,6 +700,22 @@ pub(crate) struct ImportSummary {
     pub(crate) unmatched_breakdown: crate::sync_stats::PlannedDownloads,
     pub(crate) libraries: Vec<LibraryImportSummary>,
     pub(crate) unmatched_samples: Vec<UnmatchedSample>,
+}
+
+/// Keep the lexicographically smallest `limit` samples in `bucket` (sorted by
+/// `path`), skipping anything larger than the current maximum in O(1) time.
+fn insert_bounded_sample(bucket: &mut Vec<UnmatchedSample>, sample: UnmatchedSample, limit: usize) {
+    if limit == 0 {
+        return;
+    }
+    if bucket.len() == limit && bucket.last().is_some_and(|last| sample.path >= last.path) {
+        return;
+    }
+    let pos = bucket.partition_point(|existing| existing.path < sample.path);
+    bucket.insert(pos, sample);
+    if bucket.len() > limit {
+        bucket.pop();
+    }
 }
 
 fn collect_round_robin_samples(
