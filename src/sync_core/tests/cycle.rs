@@ -886,6 +886,23 @@ async fn contract_download_checked_against_icloud_checksum_across_cycles() {
         "neither a damaged photo nor a temporary file is left"
     );
     assert_eq!(h.file("2023/IMG_0001.JPG").unwrap(), jpeg("one"));
+    let db = rusqlite::Connection::open(h.root.path().join("state.sync.db")).unwrap();
+    let (failed_checksum, last_error): (String, String) = db
+        .query_row(
+            "SELECT checksum, last_error FROM files WHERE path = '2023/IMG_0002.JPG'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert!(
+        last_error.contains("iCloud's checksum"),
+        "expected checksum reason in last_error, got: {last_error}"
+    );
+    assert!(
+        !last_error.contains(&failed_checksum),
+        "iCloud's checksum must stay out of stored failure text: {last_error}"
+    );
+    drop(db);
 
     let report = h.run().await;
     assert!(report.complete(), "{report:?}");

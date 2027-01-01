@@ -152,6 +152,13 @@ async fn download_checked<C: DownloadClient>(
             return Ok((downloaded, fingerprint, received));
         }
         refused = Some(fingerprint.sha256);
+        let error = DownloadError::ChecksumMismatch {
+            path: request.path.display().to_string().into(),
+        };
+        crate::support::observe(
+            "support_task_error_v1",
+            crate::support::download_error_fields("download", &error),
+        );
         // A damaged file left at the staging path would be resumed, and its
         // bytes would then pass for a second download.
         if !downloaded.discard().await {
@@ -161,13 +168,6 @@ async fn download_checked<C: DownloadClient>(
                 request.path.display()
             )));
         }
-        let error = DownloadError::ChecksumMismatch {
-            path: request.path.display().to_string().into(),
-        };
-        crate::support::observe(
-            "support_task_error_v1",
-            crate::support::download_error_fields("download", &error),
-        );
         // One more download is made even without retries: only a second one
         // can tell a damaged download from a checksum kei misreads.
         if attempt >= request.retry.max_retries.max(1) {

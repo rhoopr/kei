@@ -73,6 +73,11 @@ async fn a_download_that_matches_is_saved_after_one_request() {
     let fetched = case.fetch(&client).await.unwrap();
     case.assert_published(&fetched, GOOD);
     assert_eq!(client.requests(), [None]);
+    assert_eq!(
+        crate::download::file::full_reads::take(&case.part()),
+        1,
+        "SHA-1 and SHA-256 must be computed in the same read"
+    );
 }
 
 /// Also without retries: only a second download can tell a damaged one from
@@ -91,11 +96,31 @@ async fn contract_download_checked_against_icloud_checksum_replaces_a_damaged_do
 
 #[tokio::test]
 async fn contract_download_checked_against_icloud_checksum_saves_bytes_icloud_sends_twice() {
-    let case = photo().with_retries(3);
-    let client = Bodies::new(&[DAMAGED]);
-    let fetched = case.fetch(&client).await.unwrap();
-    assert_saved(&case, &fetched, DAMAGED);
-    assert_eq!(client.requests(), [None, None]);
+    for retries in [0, 3] {
+        let (capture, _guard) = crate::test_helpers::TracingCapture::install();
+        let case = photo().with_retries(retries);
+        let client = Bodies::new(&[DAMAGED]);
+        let fetched = case.fetch(&client).await.unwrap();
+        assert_saved(&case, &fetched, DAMAGED);
+        assert_eq!(client.requests(), [None, None]);
+
+        let events = capture.events();
+        assert!(
+            events.iter().any(|event| {
+                event.level == tracing::Level::WARN
+                    && event
+                        .message()
+                        .is_some_and(|message| message.contains("iCloud sent the same file twice"))
+            }),
+            "saving a repeated mismatch must log a warning (retries={retries}): {events:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .all(|event| event.fields.values().all(|v| !v.contains(&case.checksum))),
+            "checksum must stay out of warning logs"
+        );
+    }
 }
 
 #[tokio::test]

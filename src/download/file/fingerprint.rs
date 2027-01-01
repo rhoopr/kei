@@ -140,14 +140,12 @@ pub(crate) mod full_reads {
     }
 
     /// Whole-file reads of `path` since the last call for it.
-    #[cfg(feature = "xmp")]
     pub(crate) fn take(path: &Path) -> usize {
         take_all(|read| read == path)
     }
 
     /// Whole-file reads of the paths `matches` accepts since the last call
     /// for them.
-    #[cfg(feature = "xmp")]
     pub(crate) fn take_all(matches: impl Fn(&Path) -> bool) -> usize {
         let mut reads = READS
             .lock()

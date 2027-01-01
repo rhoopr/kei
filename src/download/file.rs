@@ -29,7 +29,7 @@ pub(super) use fingerprint::fingerprint_open_file_snapshot_blocking;
 pub(super) use fingerprint::fingerprint_regular_file;
 #[cfg(feature = "xmp")]
 pub(super) use fingerprint::fingerprint_regular_file_snapshot_blocking;
-#[cfg(all(test, feature = "xmp"))]
+#[cfg(test)]
 pub(crate) use fingerprint::full_reads;
 pub(super) use icloud_checksum::IcloudChecksum;
 #[cfg(test)]
