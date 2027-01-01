@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `kei import-existing` now breaks down unmatched copies by size, kind (originals, edits, RAW/JPEG pairs, Live Photo videos) and library, and prints up to 20 sample unmatched planned paths so folder, filename and edit mismatches show up in a dry run without running a full import first ([#1503](https://github.com/rhoopr/kei/issues/1503)).
 - `kei import-existing --match-content` now scans the download folder to recognize and adopt renamed or differently organized photos by matching their contents against iCloud's checksum, keeping files at their current paths without moving or deleting them. Add `--offline` to run it against an existing state database without signing in, and `--dry-run` to preview matches first ([#1452](https://github.com/rhoopr/kei/issues/1452)).
 - `kei import-existing --match-adjacent-days` now finds and adopts existing files in adjacent date folders (and under other filenames in the expected folder) when their contents match iCloud's checksum, keeping the files at their current paths without moving or deleting them. Add `--offline` to run this against an already-imported state database without signing in or listing iCloud again, and `--dry-run` to preview verified matches first ([#1502](https://github.com/rhoopr/kei/issues/1502)).
 

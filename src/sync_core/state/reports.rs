@@ -575,6 +575,181 @@ impl State {
     pub(crate) async fn saved_copy_sample(&self, limit: u64) -> anyhow::Result<(u64, Vec<String>)> {
         self.with(move |conn| saved_copy_sample(conn, limit)).await
     }
+
+    /// Stream `files` once (without joining `assets` or `masters` and without a
+    /// SQLite temp sort) to build counts, per-library totals, size/kind totals,
+    /// and a deterministic round-robin sample of unmatched planned paths for
+    /// `kei import-existing`.
+    ///
+    /// Only rows in `zones` are included. `dry_run_matched_paths` holds the
+    /// planned paths matched during a `--dry-run` adjacent-day or content-match
+    /// pass so they are counted as matched rather than unmatched without
+    /// mutating the database.
+    pub(crate) async fn import_summary(
+        &self,
+        zones: Vec<String>,
+        dry_run_matched_paths: std::collections::HashSet<String>,
+        sample_limit: usize,
+    ) -> anyhow::Result<ImportSummary> {
+        self.with(move |conn| {
+            let zone_filter: std::collections::HashSet<String> = zones.into_iter().collect();
+            let mut stmt = conn.prepare(
+                "SELECT zone, state, rendition, size, path
+                 FROM files
+                 WHERE wanted = 1 AND state IN ('adopt', 'done', 'pending', 'failed')",
+            )?;
+            let mut rows = stmt.query([])?;
+            let mut out = ImportSummary::default();
+            let mut by_zone: std::collections::BTreeMap<String, LibraryImportSummary> =
+                std::collections::BTreeMap::new();
+            let mut sample_buckets: std::collections::BTreeMap<
+                (String, crate::sync_stats::CopyKind),
+                Vec<UnmatchedSample>,
+            > = std::collections::BTreeMap::new();
+
+            while let Some(row) = rows.next()? {
+                let zone: String = row.get(0)?;
+                if !zone_filter.contains(&zone) {
+                    continue;
+                }
+                let state: String = row.get(1)?;
+                let rendition: String = row.get(2)?;
+                let size = u64::try_from(row.get::<_, i64>(3)?)?;
+                let path: String = row.get(4)?;
+
+                let matched_in_pass = dry_run_matched_paths.contains(&path);
+                if state == "failed" && !matched_in_pass {
+                    continue;
+                }
+
+                let entry = by_zone
+                    .entry(zone.clone())
+                    .or_insert_with(|| LibraryImportSummary {
+                        zone: zone.clone(),
+                        ..LibraryImportSummary::default()
+                    });
+                match state.as_str() {
+                    "adopt" => {
+                        out.adopt += 1;
+                        entry.adopt += 1;
+                    }
+                    "done" => {
+                        out.done += 1;
+                        entry.done += 1;
+                    }
+                    "pending" if matched_in_pass => {
+                        entry.matched_extra += 1;
+                    }
+                    "failed" => {
+                        entry.matched_extra += 1;
+                    }
+                    "pending" => {
+                        out.unmatched += 1;
+                        entry.unmatched += 1;
+                        out.unmatched_breakdown.record(&rendition, size);
+                        if sample_limit > 0 {
+                            let kind = crate::sync_stats::CopyKind::from_rendition(&rendition);
+                            let bucket = sample_buckets.entry((zone, kind)).or_default();
+                            insert_bounded_sample(
+                                bucket,
+                                UnmatchedSample { path, kind, size },
+                                sample_limit,
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            out.libraries = by_zone.into_values().collect();
+            out.unmatched_samples = collect_round_robin_samples(sample_buckets, sample_limit);
+            Ok(out)
+        })
+        .await
+    }
+}
+
+/// Per-library counts of wanted copies for `kei import-existing`.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct LibraryImportSummary {
+    pub(crate) zone: String,
+    /// Copies planned to adopt at their exact path (`state = 'adopt'`).
+    pub(crate) adopt: usize,
+    /// Copies matched by `--match-adjacent-days` or `--match-content` during a dry run.
+    pub(crate) matched_extra: usize,
+    /// Copies recorded as saved (`state = 'done'`).
+    pub(crate) done: usize,
+    /// Copies still with no local file (`state = 'pending'` and not matched in a dry-run pass).
+    pub(crate) unmatched: usize,
+}
+
+/// One unmatched copy sampled for the `kei import-existing` diagnostic summary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UnmatchedSample {
+    pub(crate) path: String,
+    pub(crate) kind: crate::sync_stats::CopyKind,
+    pub(crate) size: u64,
+}
+
+/// Streaming summary of wanted copies in `files` for `kei import-existing`.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct ImportSummary {
+    pub(crate) adopt: usize,
+    pub(crate) done: usize,
+    pub(crate) unmatched: usize,
+    pub(crate) unmatched_breakdown: crate::sync_stats::PlannedDownloads,
+    pub(crate) libraries: Vec<LibraryImportSummary>,
+    pub(crate) unmatched_samples: Vec<UnmatchedSample>,
+}
+
+/// Keep the lexicographically smallest `limit` samples in `bucket` (sorted by
+/// `path`), skipping anything larger than the current maximum in O(1) time.
+fn insert_bounded_sample(bucket: &mut Vec<UnmatchedSample>, sample: UnmatchedSample, limit: usize) {
+    if limit == 0 {
+        return;
+    }
+    if bucket.len() == limit && bucket.last().is_some_and(|last| sample.path >= last.path) {
+        return;
+    }
+    let pos = bucket.partition_point(|existing| existing.path < sample.path);
+    bucket.insert(pos, sample);
+    if bucket.len() > limit {
+        bucket.pop();
+    }
+}
+
+fn collect_round_robin_samples(
+    buckets: std::collections::BTreeMap<
+        (String, crate::sync_stats::CopyKind),
+        Vec<UnmatchedSample>,
+    >,
+    limit: usize,
+) -> Vec<UnmatchedSample> {
+    if limit == 0 || buckets.is_empty() {
+        return Vec::new();
+    }
+    let mut queues: Vec<std::collections::VecDeque<UnmatchedSample>> = buckets
+        .into_values()
+        .map(std::collections::VecDeque::from)
+        .collect();
+    let mut samples = Vec::with_capacity(limit);
+    while samples.len() < limit {
+        let mut progressed = false;
+        for queue in &mut queues {
+            if let Some(item) = queue.pop_front() {
+                samples.push(item);
+                progressed = true;
+                if samples.len() == limit {
+                    break;
+                }
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
+    samples.sort_by(|a, b| a.path.cmp(&b.path));
+    samples
 }
 
 /// The wanted copies kei expects a file for: saved copies, and copies kept

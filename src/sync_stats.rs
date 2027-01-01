@@ -1,9 +1,43 @@
 //! Per-cycle counters for metrics, notifications, the JSON report and
 //! support history.
 
+/// User-facing category of a planned copy, shared by dry-run summaries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum CopyKind {
+    Original,
+    Edit,
+    Alternative,
+    LiveVideo,
+    Other,
+}
+
+impl CopyKind {
+    /// Classify a stored rendition name into its user-facing copy kind.
+    pub(crate) fn from_rendition(rendition: &str) -> Self {
+        match rendition {
+            "original" => Self::Original,
+            "adjusted" | "live_adjusted" => Self::Edit,
+            "alternative" => Self::Alternative,
+            "live_original" => Self::LiveVideo,
+            _ => Self::Other,
+        }
+    }
+
+    /// Plain-language singular label for one copy.
+    pub(crate) const fn singular(self) -> &'static str {
+        match self {
+            Self::Original => "original",
+            Self::Edit => "edit",
+            Self::Alternative => "RAW/JPEG pair",
+            Self::LiveVideo => "Live Photo video",
+            Self::Other => "other file",
+        }
+    }
+}
+
 /// What a dry run would download, by kind of copy, so the size of a first
 /// sync after an upgrade is clear before it starts (#1262).
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct PlannedDownloads {
     pub(crate) bytes: u64,
     pub(crate) originals: u64,
@@ -17,26 +51,30 @@ pub(crate) struct PlannedDownloads {
 }
 
 impl PlannedDownloads {
+    /// Record one planned copy given its stored rendition name and byte size.
+    pub(crate) fn record(&mut self, rendition: &str, size: u64) {
+        self.bytes = self.bytes.saturating_add(size);
+        let count = match CopyKind::from_rendition(rendition) {
+            CopyKind::Original => &mut self.originals,
+            CopyKind::Edit => &mut self.edits,
+            CopyKind::Alternative => &mut self.alternatives,
+            CopyKind::LiveVideo => &mut self.live_videos,
+            CopyKind::Other => &mut self.other,
+        };
+        *count += 1;
+    }
+
     /// Total planned copies given as `(rendition, size)`, using the rendition
     /// names the state stores.
     pub(crate) fn of<'a>(copies: impl IntoIterator<Item = (&'a str, u64)>) -> Self {
         let mut totals = Self::default();
         for (rendition, size) in copies {
-            totals.bytes = totals.bytes.saturating_add(size);
-            let count = match rendition {
-                "original" => &mut totals.originals,
-                "adjusted" | "live_adjusted" => &mut totals.edits,
-                "alternative" => &mut totals.alternatives,
-                "live_original" => &mut totals.live_videos,
-                _ => &mut totals.other,
-            };
-            *count += 1;
+            totals.record(rendition, size);
         }
         totals
     }
 
-    /// What a dry run found, for the friendly display.
-    pub(crate) fn summary(&self) -> String {
+    fn kind_parts(&self) -> (u64, Vec<String>) {
         let kinds = [
             (self.originals, "originals"),
             (self.edits, "edits"),
@@ -45,19 +83,39 @@ impl PlannedDownloads {
             (self.other, "other files"),
         ];
         let count = kinds.iter().map(|(count, _)| count).sum();
-        if count == 0 {
-            return "Dry run: nothing to download. No files or state were changed.".to_owned();
-        }
-        let kinds: Vec<_> = kinds
+        let parts = kinds
             .iter()
             .filter(|(count, _)| *count > 0)
             .map(|(count, kind)| format!("{kind}: {count}"))
             .collect();
+        (count, parts)
+    }
+
+    /// Approximate total size and per-kind counts (e.g.
+    /// `30.0 MB: originals: 1, edits: 2`), or `None` when empty.
+    pub(crate) fn breakdown(&self) -> Option<String> {
+        let (count, parts) = self.kind_parts();
+        if count == 0 {
+            return None;
+        }
+        Some(format!(
+            "{}: {}",
+            approximate_size(self.bytes),
+            parts.join(", ")
+        ))
+    }
+
+    /// What a dry run found, for the friendly display.
+    pub(crate) fn summary(&self) -> String {
+        let (count, parts) = self.kind_parts();
+        if count == 0 {
+            return "Dry run: nothing to download. No files or state were changed.".to_owned();
+        }
         format!(
             "Dry run: a sync would download {}, {} ({}). No files or state were changed.",
             crate::personality::narration::files(count),
             approximate_size(self.bytes),
-            kinds.join(", ")
+            parts.join(", ")
         )
     }
 }
@@ -161,6 +219,37 @@ mod planned_download_tests {
                 live_videos: 1,
                 other: 1,
             }
+        );
+        assert_eq!(
+            totals.breakdown().as_deref(),
+            Some(
+                "30.0 MB: originals: 1, edits: 2, RAW/JPEG pairs: 1, Live Photo videos: 1, other files: 1"
+            )
+        );
+        assert_eq!(super::PlannedDownloads::default().breakdown(), None);
+        assert_eq!(
+            super::CopyKind::from_rendition("original").singular(),
+            "original"
+        );
+        assert_eq!(
+            super::CopyKind::from_rendition("adjusted").singular(),
+            "edit"
+        );
+        assert_eq!(
+            super::CopyKind::from_rendition("live_adjusted").singular(),
+            "edit"
+        );
+        assert_eq!(
+            super::CopyKind::from_rendition("alternative").singular(),
+            "RAW/JPEG pair"
+        );
+        assert_eq!(
+            super::CopyKind::from_rendition("live_original").singular(),
+            "Live Photo video"
+        );
+        assert_eq!(
+            super::CopyKind::from_rendition("medium").singular(),
+            "other file"
         );
         assert_eq!(
             totals.summary(),
