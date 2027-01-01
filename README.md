@@ -18,43 +18,9 @@ kei saves your iCloud photos and videos as ordinary files in a folder you choose
 - **Keeps your details, if you want.** It can write dates, places, captions, keywords and albums into the photos or into `.xmp` files beside them.
 - **Runs unattended.** Use Docker, systemd, launchd or Task Scheduler, with a health check, Prometheus metrics and alerts when Apple wants a new code.
 
-A first sync of a sample library, once signed in, and part of the folder it makes:
+A first sync of a sample library, once signed in, part of the folder it makes, and `kei status` afterward:
 
-```console
-$ kei sync
-✓ Authenticated as you@example.com
-✓ Listed 1 library
-✓ Sync complete: downloaded 1206 files, 1206 saved in total
-```
-
-```text
-photos/
-├── 2024/
-│   └── 05/
-│       └── 04/
-│           ├── IMG_2045.JPG
-│           └── IMG_2046.JPG
-└── Lisbon 2024/                an album
-    ├── IMG_2041.HEIC
-    ├── IMG_2042.HEIC
-    ├── IMG_2042_edited.JPG     your edit, beside the original
-    ├── IMG_2043.HEIC
-    └── IMG_2043_HEVC.MOV       the video of a Live Photo
-```
-
-`kei status` says whether the backup is complete (shortened here):
-
-```console
-$ kei status
-Backup record: last sync completed and no copy is recorded as owed, failed or kept from an iCloud update
-  Scope: whole library
-
-Backup:
-  Saved:            1206
-  Owed:             0
-  Failed:           0
-  Locally modified: 0
-```
+<p align="center"><img src="assets/sync-example.gif" alt="Example terminal session showing kei sync downloading a sample library, part of the resulting photos folder, and kei status reporting the completed backup"></p>
 
 > [!WARNING]
 > kei is pre-release software, and a new minor version can change how it works. Before you update an existing backup, read the [upgrade checklist](docs/upgrade.md) and the [changelog](CHANGELOG.md).
