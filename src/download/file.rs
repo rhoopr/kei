@@ -24,6 +24,7 @@ mod test_support;
 
 pub(super) use fingerprint::ExistingFileFingerprint;
 pub(crate) use fingerprint::compute_sha256;
+pub(super) use fingerprint::fingerprint_confined_with_icloud_blocking;
 #[cfg(any(feature = "xmp", test))]
 pub(super) use fingerprint::fingerprint_open_file_snapshot_blocking;
 pub(super) use fingerprint::fingerprint_regular_file;
@@ -31,7 +32,7 @@ pub(super) use fingerprint::fingerprint_regular_file;
 pub(super) use fingerprint::fingerprint_regular_file_snapshot_blocking;
 #[cfg(test)]
 pub(crate) use fingerprint::full_reads;
-pub(super) use icloud_checksum::IcloudChecksum;
+pub(crate) use icloud_checksum::IcloudChecksum;
 #[cfg(test)]
 pub(crate) use icloud_checksum::icloud_checksum_for_tests;
 pub(crate) use reconciliation::RecordedTemp;

@@ -282,7 +282,7 @@ async fn own_name(
     }
 }
 
-pub(super) fn relative_path(directory: &Path, path: &Path) -> anyhow::Result<String> {
+pub(in crate::sync_core) fn relative_path(directory: &Path, path: &Path) -> anyhow::Result<String> {
     let relative = path.strip_prefix(directory).map_err(|_outside| {
         anyhow::anyhow!(
             "Planned path {} is outside the download directory",

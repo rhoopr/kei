@@ -388,6 +388,67 @@ pub(crate) async fn hash_file(path: &Path) -> anyhow::Result<Option<(u64, String
     )))
 }
 
+/// Single-read SHA-256, iCloud checksum and file identity of a regular file
+/// below the download folder.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct ConfinedFileHash {
+    pub(crate) size: u64,
+    pub(crate) sha256: String,
+    pub(crate) icloud_checksum: super::file::IcloudChecksum,
+    pub(crate) identity: Option<crate::fs_util::FileIdentity>,
+}
+
+/// Hash a regular file at `path` below `root` without following any link along
+/// the path or at the leaf, returning its size, SHA-256, iCloud checksum and
+/// filesystem identity in one read. Returns `Ok(None)` when missing.
+pub(crate) async fn hash_confined_with_icloud_checksum(
+    root: &Path,
+    path: &Path,
+) -> anyhow::Result<Option<ConfinedFileHash>> {
+    let (root, path) = (root.to_path_buf(), path.to_path_buf());
+    tokio::task::spawn_blocking(move || {
+        Ok(
+            super::file::fingerprint_confined_with_icloud_blocking(&root, &path)?.map(
+                |(fingerprint, icloud_checksum, identity)| ConfinedFileHash {
+                    size: fingerprint.size,
+                    sha256: data_encoding::HEXLOWER.encode(&fingerprint.sha256),
+                    icloud_checksum,
+                    identity,
+                },
+            ),
+        )
+    })
+    .await?
+}
+
+/// Confirm that `path` below `root` is still a regular file without links,
+/// with `expected_size` and (when available) the same [`FileIdentity`] seen
+/// when it was hashed.
+pub(crate) async fn confirm_confined_identity(
+    root: &Path,
+    path: &Path,
+    expected: Option<crate::fs_util::FileIdentity>,
+    expected_size: u64,
+) -> anyhow::Result<bool> {
+    let (root, path) = (root.to_path_buf(), path.to_path_buf());
+    tokio::task::spawn_blocking(move || {
+        let Ok(entry) = crate::fs_util::ConfinedPath::open(&root, &path) else {
+            return Ok(false);
+        };
+        let file = match expected {
+            Some(identity) => entry.validate_identity(identity),
+            None => entry.open_regular(),
+        };
+        match file {
+            Ok(file) => Ok(file
+                .metadata()
+                .is_ok_and(|meta| meta.len() == expected_size)),
+            Err(_) => Ok(false),
+        }
+    })
+    .await?
+}
+
 /// Whether the file at `path` is read-only: on Unix its owner write bit is
 /// clear, on Windows its read-only attribute is set. `None` when there is no
 /// file. A symlink is judged by its target.

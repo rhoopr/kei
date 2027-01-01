@@ -105,7 +105,23 @@ Changing a template later affects only new copies. Existing files keep their pat
 
 kei uses the time zone where the photo was taken when iCloud has it. Otherwise it uses the time zone of the computer running kei; in the Docker image that is UTC unless `TZ` is set, for example to `Europe/Paris` (see [Docker](docker.md#environment-variables)). icloudpd may have used a different time zone, so the date folder can differ, especially for travel photos or downloads made on a UTC server.
 
-The import does not search other folders or move files between them. When the date folder differs, a sync downloads another copy into the expected folder and leaves the old one in place. Review those differences before you sync; don't delete the original to force a match.
+By default, `kei import-existing` looks only in the expected date folder. To find and adopt files that sit in an adjacent date folder (or under another filename in the expected folder) within the same library and album layout, add `--match-adjacent-days`:
+
+```sh
+kei import-existing --config ~/.config/kei/config.toml --match-adjacent-days --dry-run
+kei import-existing --config ~/.config/kei/config.toml --match-adjacent-days
+```
+
+If you have already run `kei import-existing`, add `--offline` to check the unmatched copies already recorded in the state database without signing in or listing iCloud again:
+
+```sh
+kei import-existing --config ~/.config/kei/config.toml --match-adjacent-days --offline --dry-run
+kei import-existing --config ~/.config/kei/config.toml --match-adjacent-days --offline
+```
+
+kei verifies each candidate file's bytes against iCloud's checksum before adopting it. It records the existing path as it is and never moves, renames or deletes files, so a read-only archive works. Multiple identical matching files are reported as ambiguous and left unmatched. Files whose bytes were modified locally after download, such as by `icloudpd --set-exif-datetime`, do not match iCloud's checksum and stay unmatched.
+
+Without `--match-adjacent-days`, a sync downloads another copy into the expected folder and leaves the old one in place. Review those differences before you sync; don't delete the original to force a match.
 
 ### Filename policy
 

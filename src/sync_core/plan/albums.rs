@@ -384,14 +384,14 @@ pub(super) fn ordinal_in(
 
 /// The names each folder listed, by the folder's path. Keep it no longer
 /// than one planning batch, so it does not go stale.
-pub(super) type Listings = HashMap<PathBuf, HashSet<std::ffi::OsString>>;
+pub(in crate::sync_core) type Listings = HashMap<PathBuf, HashSet<std::ffi::OsString>>;
 
 /// Whether each component of `relative` is listed in its parent folder under
 /// `directory` with exactly that spelling. Storage that ignores case or
 /// Unicode form opens a name under another spelling, but lists it only under
 /// the one it was created with. Each folder is read once into `listings`,
 /// not once for every file in it.
-pub(super) async fn listed_as_written<S: AsRef<str>>(
+pub(in crate::sync_core) async fn listed_as_written<S: AsRef<str>>(
     directory: &Path,
     relative: &[S],
     listings: &mut Listings,

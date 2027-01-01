@@ -5,6 +5,7 @@
 //! `docs/dev/sync-core.md`.
 
 pub(crate) mod access;
+pub(crate) mod adjacent;
 pub(crate) mod drain;
 mod fold_wait;
 mod indexing;

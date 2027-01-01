@@ -247,6 +247,22 @@ pub struct ImportArgs {
     /// Show plain log lines instead of the friendly progress display
     #[arg(long)]
     pub no_progress_bar: bool,
+
+    /// Search adjacent-day folders and the planned folder for existing files
+    /// that match iCloud's checksum, and adopt them where they are
+    ///
+    /// Useful when migrating an icloudpd archive whose date folders used
+    /// another time zone. Files are verified against iCloud's checksum and are
+    /// never moved, renamed or deleted.
+    #[arg(long)]
+    pub match_adjacent_days: bool,
+
+    /// Check the saved state database without signing in to iCloud
+    ///
+    /// Requires --match-adjacent-days and a state database from an earlier
+    /// import or sync.
+    #[arg(long, requires = "match_adjacent_days")]
+    pub offline: bool,
 }
 
 /// Arguments for the verify command.

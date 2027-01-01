@@ -563,6 +563,113 @@ impl State {
         })
         .await
     }
+
+    /// Pending or never-saved failed copies in `zones`, with their stored
+    /// `CPLAsset` and `CPLMaster` bodies, ordered deterministically by `id`.
+    pub(crate) async fn pending_adoption_candidates(
+        &self,
+        zones: Vec<String>,
+    ) -> anyhow::Result<Vec<PendingCandidateRow>> {
+        self.with(move |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT f.id, f.zone, f.album, f.path, f.size, f.checksum,
+                        a.body, m.body
+                 FROM files f
+                 JOIN assets a ON a.zone = f.zone AND a.name = f.asset
+                 JOIN masters m ON m.zone = a.zone AND m.name = a.master
+                 WHERE f.zone = ?1 AND f.wanted = 1
+                   AND f.state IN ('pending', 'failed')
+                   AND f.sha256 IS NULL AND f.source_sha IS NULL
+                 ORDER BY f.id",
+            )?;
+            let mut out = Vec::new();
+            for zone in &zones {
+                let rows = stmt
+                    .query_map([zone], |row| {
+                        let size: i64 = row.get(4)?;
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                            row.get::<_, String>(3)?,
+                            size,
+                            row.get::<_, String>(5)?,
+                            row.get::<_, String>(6)?,
+                            row.get::<_, String>(7)?,
+                        ))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                for (id, zone, album, path, size, checksum, asset_body, master_body) in rows {
+                    out.push(PendingCandidateRow {
+                        id,
+                        zone,
+                        album,
+                        path,
+                        size: u64::try_from(size)?,
+                        checksum,
+                        asset_body,
+                        master_body,
+                    });
+                }
+            }
+            Ok(out)
+        })
+        .await
+    }
+
+    /// Record a pending copy at an existing local path whose bytes matched
+    /// iCloud's checksum (`sha256` is the SHA-256 of those exact bytes).
+    ///
+    /// Atomically updates only an unmaterialized row (`sha256 IS NULL`,
+    /// `source_sha IS NULL`) and refuses to claim a `path_key` already held by
+    /// another `files` row or carried-over copy.
+    // CONTRACT: ADJACENT_DAY_ADOPTION_REQUIRES_ICLOUD_CHECKSUM
+    // State updates an unmaterialized pending copy to an existing path only
+    // with the verified SHA-256 recorded as both `sha256` and `source_sha`,
+    // while no other `files` or `imported` row holds the destination path key.
+    pub(crate) async fn adopt_verified_at_path(
+        &self,
+        id: i64,
+        path: &str,
+        sha256: &str,
+    ) -> anyhow::Result<bool> {
+        let path = path.to_owned();
+        let path_key = crate::download::paths::path_key(&path);
+        let sha256 = sha256.to_owned();
+        self.with(move |conn| {
+            let changed = conn.execute(
+                "UPDATE files
+                 SET path = ?2, path_key = ?3, state = 'done',
+                     sha256 = ?4, source_sha = ?4,
+                     last_error = NULL, attempts = 0, retry_at = NULL,
+                     pending_sha = NULL, pending_fields = NULL,
+                     meta_dirty = 1, meta_hash = NULL, meta_fields = NULL,
+                     may_replace = 1, held = NULL
+                 WHERE id = ?1 AND wanted = 1
+                   AND state IN ('pending', 'failed')
+                   AND sha256 IS NULL AND source_sha IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM files WHERE path_key = ?3 AND id != ?1)
+                   AND NOT EXISTS (SELECT 1 FROM imported WHERE path_key = ?3)",
+                params![id, path, path_key, sha256],
+            )?;
+            Ok(changed > 0)
+        })
+        .await
+    }
+}
+
+/// An unmaterialized pending copy eligible for adjacent-day candidate
+/// discovery, paired with its stored `CPLAsset` and `CPLMaster` JSON.
+#[derive(Debug, Clone)]
+pub(crate) struct PendingCandidateRow {
+    pub(crate) id: i64,
+    pub(crate) zone: String,
+    pub(crate) album: String,
+    pub(crate) path: String,
+    pub(crate) size: u64,
+    pub(crate) checksum: String,
+    pub(crate) asset_body: String,
+    pub(crate) master_body: String,
 }
 
 /// Seconds before a copy that has failed `attempts` times is tried again.

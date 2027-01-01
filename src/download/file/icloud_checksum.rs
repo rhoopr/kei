@@ -16,12 +16,12 @@ const VERSION: u8 = 0x01;
 
 /// The SHA-1 inside an iCloud checksum.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::download) struct IcloudChecksum([u8; 20]);
+pub(crate) struct IcloudChecksum([u8; 20]);
 
 impl IcloudChecksum {
     /// The hash in `checksum`, iCloud's base64 `fileChecksum`, or `None`
     /// when it does not have the known format.
-    pub(in crate::download) fn parse(checksum: &str) -> Option<Self> {
+    pub(crate) fn parse(checksum: &str) -> Option<Self> {
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(checksum)
             .ok()?;
