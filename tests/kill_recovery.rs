@@ -742,7 +742,7 @@ async fn a_reset_keeps_the_copy_of_a_removed_photo_for_verify_and_the_manifest()
         };
         let listed = row(&fixture.run(&["manifest", "--format", "csv"])).unwrap();
         assert!(listed.contains(",saved,false,true,"), "{listed}");
-        let verified = "Deleted in iCloud, kept by kei: 1 (may be your only copies: 1 verified)";
+        let verified = "Deleted in iCloud, kept by kei: 1 (may be your only copies: 1 verified; iCloud checksum: 1 matched)";
         let out = fixture.run(&["verify", "--checksums"]);
         assert!(out.contains(verified), "{out}");
 
