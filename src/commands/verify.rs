@@ -276,7 +276,7 @@ pub(crate) async fn run_verify(
     println!();
     if args.checksums {
         println!(
-            "Scope: compared each file with the SHA-256 kei recorded and, offline, with the iCloud checksum stored in the state database. Copies with embedded metadata, older or adopted copies without recorded original bytes, copies waiting on a newer iCloud version, or unknown checksum formats cannot be checked against iCloud and are counted separately. A different SHA-256 can mean you edited the file. This does not sign in to iCloud or check for photos kei has not saved."
+            "Scope: compared each file with the SHA-256 kei recorded and, offline, with the iCloud checksum stored in the state database. Files with no recorded checksum were found but not checked against SHA-256. Copies with embedded metadata, older or adopted copies without recorded original bytes, copies waiting on a newer iCloud version, or unknown checksum formats cannot be checked against iCloud and are counted separately. A different SHA-256 can mean you edited the file. This does not sign in to iCloud or check for photos kei has not saved."
         );
     } else {
         println!(
