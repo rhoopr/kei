@@ -30,8 +30,8 @@ pub(crate) use self::observations::{AlbumRow, BURST_KEPT, BURST_KEY, DirtyAsset,
 use self::open::owner_only;
 pub(crate) use self::plans::{GivenUpClaim, PathKeyOwner, WantedFile};
 pub(crate) use self::reports::{
-    Catalog, CatalogFile, Completeness, Deletions, ImportSummary, ListedFile, RunRow, ZoneRow,
-    saved_copy_sample, saved_or_held_count,
+    Catalog, CatalogFile, Completeness, Deletions, ImportSummary, ListedFile, RunRow, VerifyFile,
+    ZoneRow, saved_copy_sample, saved_or_held_count,
 };
 #[cfg(test)]
 pub(crate) use self::reports::{LibraryImportSummary, UnmatchedSample};
@@ -251,6 +251,7 @@ pub(crate) struct FileRow {
     pub(crate) size: u64,
     pub(crate) checksum: String,
     pub(crate) sha256: Option<String>,
+    pub(crate) source_sha: Option<String>,
     pub(crate) state: FileState,
     pub(crate) attempts: i64,
     /// Bytes kei was about to publish at this path when it last stopped.

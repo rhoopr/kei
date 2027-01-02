@@ -32,10 +32,11 @@ impl Catalog<'_> {
         each_catalog_file(self.conn, visit)
     }
 
-    /// Every file row without its photo's stored records, ordered by path.
-    pub(crate) fn listed_files(&self) -> anyhow::Result<Vec<ListedFile>> {
+    /// Every file row with its stored iCloud checksum and original-bytes
+    /// SHA-256 for `kei verify`, ordered by path.
+    pub(crate) fn verify_files(&self) -> anyhow::Result<Vec<VerifyFile>> {
         let mut out = Vec::new();
-        each_file(self.conn, |file| {
+        each_verify_file(self.conn, |file| {
             out.push(file);
             Ok(())
         })?;
@@ -109,6 +110,10 @@ macro_rules! file_query {
 
 /// [`file_query`] for [`ListedFile`] alone.
 const FILE_QUERY: &str = file_query!("");
+/// [`file_query`] with what `kei verify` adds: the stored iCloud checksum and
+/// the original downloaded bytes' SHA-256. Kept off [`ListedFile`] so provider
+/// checksums are never serialized into reports.
+const VERIFY_FILE_QUERY: &str = file_query!(", f.checksum, f.source_sha");
 /// [`file_query`] with what [`catalog_file`] adds: the downloaded bytes'
 /// checksum and the stored records, which [`FILE_QUERY`] leaves out so
 /// other listings do not read every photo's records.
@@ -123,6 +128,23 @@ fn each_file(
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
         visit(listed_file(row)?)?;
+    }
+    Ok(())
+}
+
+/// Every file row with what `kei verify` adds to it, ordered by path.
+fn each_verify_file(
+    conn: &Connection,
+    mut visit: impl FnMut(VerifyFile) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let mut stmt = conn.prepare(VERIFY_FILE_QUERY)?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        visit(VerifyFile {
+            file: listed_file(row)?,
+            checksum: row.get(15)?,
+            source_sha: row.get(16)?,
+        })?;
     }
     Ok(())
 }
@@ -425,6 +447,18 @@ pub(crate) struct ListedFile {
     pub(crate) created_at: Option<crate::dates::Timestamp>,
     /// When the photo was added to the iCloud library, from `addedDate`.
     pub(crate) added_at: Option<crate::dates::Timestamp>,
+}
+
+/// A file row with what `kei verify` adds to it. Not `Serialize`, so provider
+/// checksums cannot be written into reports.
+#[derive(Debug)]
+pub(crate) struct VerifyFile {
+    pub(crate) file: ListedFile,
+    /// iCloud's stored `fileChecksum` for this copy's version.
+    pub(crate) checksum: String,
+    /// SHA-256 of the untouched bytes kei downloaded or proved against iCloud's
+    /// checksum, before any embedded metadata write.
+    pub(crate) source_sha: Option<String>,
 }
 
 /// A file row with what `kei manifest` adds to it.

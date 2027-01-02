@@ -23,7 +23,7 @@ mod validation;
 mod test_support;
 
 pub(super) use fingerprint::ExistingFileFingerprint;
-pub(crate) use fingerprint::compute_sha256;
+pub(crate) use fingerprint::compute_sha256_and_icloud_checksum;
 pub(super) use fingerprint::fingerprint_confined_with_icloud_blocking;
 #[cfg(any(feature = "xmp", test))]
 pub(super) use fingerprint::fingerprint_open_file_snapshot_blocking;

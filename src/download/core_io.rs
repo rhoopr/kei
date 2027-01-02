@@ -388,6 +388,24 @@ pub(crate) async fn hash_file(path: &Path) -> anyhow::Result<Option<(u64, String
     )))
 }
 
+/// Size, SHA-256, and iCloud checksum of a regular file in one read.
+pub(crate) async fn hash_file_with_icloud_checksum(
+    path: &Path,
+) -> anyhow::Result<Option<(u64, String, super::file::IcloudChecksum)>> {
+    match tokio::fs::symlink_metadata(path).await {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => anyhow::bail!(
+            "{} is not a file (it may be a folder or a link)",
+            path.display()
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    }
+    Ok(Some(
+        super::file::compute_sha256_and_icloud_checksum(path).await?,
+    ))
+}
+
 /// Single-read SHA-256, iCloud checksum and file identity of a regular file
 /// below the download folder.
 #[derive(Clone, PartialEq, Eq)]

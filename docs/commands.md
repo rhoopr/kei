@@ -294,7 +294,7 @@ What it changes: the state database and, unless `--offline` is set, the saved se
 
 ## verify
 
-Checks that each file the state database records as saved is still on disk. With `--checksums`, it also compares each file's contents with the SHA-256 kei recorded when it saved the file.
+Checks that each file the state database records as saved is still on disk. With `--checksums`, it also compares each file's contents in one read with both the SHA-256 kei recorded and the iCloud checksum stored in the state database, without signing in.
 
 ```sh
 kei verify
@@ -303,9 +303,9 @@ kei verify --checksums
 
 | Option | What it does |
 |---|---|
-| `--checksums` | Also compare each file with its recorded checksum. Files with no recorded checksum are counted separately. This reads every file, so it takes a while on a large library. |
+| `--checksums` | Also compare each file with kei's recorded SHA-256 and iCloud's stored checksum offline. Copies without a recorded checksum or whose bytes changed after download (such as copies with embedded metadata) are counted separately. This reads every file, so it takes a while on a large library. |
 
-Checksums are compared with what kei recorded, not with iCloud. A different checksum can mean you edited the file. Locally modified copies are counted on their own line and never fail the check. Copies your selection no longer wants are counted separately, and the files still on disk for them are listed. Copies of photos deleted in iCloud may be the only ones left, so they have their own line and are never listed for removal; a damaged or unreadable one fails the check, a missing one does not. `verify` exits with an error when files are missing, different or unreadable. To download missing files again, run [`reconcile`](#reconcile). [Backup maintenance](backup-maintenance.md#unfinished-work-and-health) has the details.
+Copies that still hold the untouched bytes kei downloaded fail the check if they do not match iCloud's stored checksum; copies with embedded metadata, older or adopted copies without recorded original bytes, copies waiting on a newer iCloud version, and unknown checksum formats are reported as "cannot be checked against iCloud" and do not fail. A different SHA-256 can mean you edited the file. Locally modified copies are counted on their own line and never fail the check. Copies your selection no longer wants are counted separately, and the files still on disk for them are listed. Copies of photos deleted in iCloud may be the only ones left, so they have their own line and are never listed for removal; a damaged or unreadable one fails the check, a missing one does not. `verify` exits with an error when files are missing, different, mismatched against iCloud or unreadable. To download missing files again or replace a damaged file, run [`reconcile`](#reconcile). [Backup maintenance](backup-maintenance.md#unfinished-work-and-health) has the details.
 
 What it changes: nothing, apart from upgrading an older release's state database on first use.
 

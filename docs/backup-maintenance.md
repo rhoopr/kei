@@ -75,7 +75,7 @@ Confirmation covers that one copy and those bytes. If the file changes again bef
 
 The next sync downloads the current version from iCloud and puts it in place of the damaged file. If the download fails, the damaged file stays and the copy stays owed.
 
-`kei verify --checksums` hashes every copy and reports differences without treating them as damage. An ordinary sync hashes a copy only when it needs the copy's bytes, for a new version or a metadata write. It also hashes locally modified copies again, and takes back any that hold the bytes kei saved.
+`kei verify --checksums` hashes every copy and reports local SHA-256 differences and untouched iCloud checksum mismatches without changing files or state. You can confirm either one here so the next sync replaces it. An ordinary sync hashes a copy only when it needs the copy's bytes, for a new version or a metadata write. It also hashes locally modified copies again, and takes back any that hold the bytes kei saved.
 
 ## Copies that need you
 
@@ -153,7 +153,11 @@ Changing `folder_structure`, naming or `edited_as_primary` does not rename exist
 
 ### What `kei verify` checks
 
-`kei verify` checks that saved, carried-over and locally modified copies still have a file. `--checksums` also compares each file with the SHA-256 kei recorded when it saved the file, not with iCloud.
+`kei verify` checks that saved, carried-over and locally modified copies still have a file. `--checksums` also compares each file in one read with both the SHA-256 kei recorded and the iCloud checksum stored in the state database, without signing in.
+
+- **Matched iCloud:** the file's bytes match iCloud's stored checksum for that version.
+- **Cannot be checked against iCloud:** copies whose bytes changed after download (for example because kei embedded metadata), older or unproven adopted copies without recorded original bytes, read-only copies waiting on a newer iCloud version, or unknown checksum formats. These are counted separately and never fail the check.
+- **Did not match iCloud's checksum (`ICLOUD MISMATCH`):** an untouched original copy whose file matches kei's recorded SHA-256 but does not match iCloud's stored checksum, such as a download damaged before v0.32. This fails `kei verify --checksums` (exit code 1). You can inspect and replace it with [`kei reconcile --inspect-path` and `--confirm-damage`](#repair-a-confirmed-damaged-copy).
 
 These are counted on their own lines and never fail the check:
 
@@ -162,7 +166,7 @@ These are counted on their own lines and never fail the check:
 
 **Copies of photos deleted in iCloud** are counted on their own line. iCloud removes a deleted photo for good after about 30 days, and then kei's file may be the only one left. kei never lists these for removal. The extra photo left after you merge duplicates in Photos can be one of them.
 
-- A copy that is damaged (with `--checksums`) or cannot be read fails the check.
+- A copy that is damaged (with `--checksums`, either local SHA-256 or an untouched iCloud mismatch) or cannot be read fails the check.
 - A missing one does not, because you may have removed it on purpose.
 
 kei cannot download a photo again while it is deleted. If one of these copies is damaged:

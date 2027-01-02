@@ -936,6 +936,7 @@ mod tests {
             size: 1,
             checksum: "c".into(),
             sha256: None,
+            source_sha: None,
             state: FileState::Pending,
             attempts: 0,
             pending_sha: None,

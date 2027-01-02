@@ -518,7 +518,7 @@ fn verify_keeps_copies_of_photos_deleted_in_icloud_apart() {
         (
             &["verify", "--checksums"],
             "2 verified, 1 with no checksum recorded, 1 no longer on disk, 1 locally modified, \
-             counted on that line",
+             counted on that line; iCloud checksum: 3 cannot be checked against iCloud",
         ),
     ] {
         let out = stdout(&mut kei(root, args));
@@ -686,6 +686,290 @@ fn verify_points_to_the_manifest_past_the_unselected_listing_cap() {
         201,
         "{manifest}"
     );
+}
+
+fn icloud_checksum(bytes: &[u8]) -> String {
+    use base64::Engine;
+    use sha1::{Digest, Sha1};
+
+    let mut hasher = Sha1::new();
+    hasher.update(b"com.apple.XattrObjectSalt\0com.apple.DataObjectSalt\0");
+    hasher.update(bytes);
+    let mut raw = [0u8; 21];
+    raw[0] = 0x01;
+    raw[1..].copy_from_slice(&hasher.finalize());
+    base64::engine::general_purpose::STANDARD.encode(raw)
+}
+
+fn add_icloud_file(
+    state: &std::path::Path,
+    path: &str,
+    state_name: &str,
+    checksum: &str,
+    sha256: Option<&str>,
+    source_sha: Option<&str>,
+    held: Option<&str>,
+) {
+    let conn = rusqlite::Connection::open(state).unwrap();
+    conn.execute(
+        "INSERT INTO files (zone, asset, rendition, album, path, size, checksum, sha256, source_sha, state, held, may_replace)
+         VALUES ('PrimarySync', ?1, 'original', '', ?1, 4, ?2, ?3, ?4, ?5, ?6, 1)",
+        rusqlite::params![path, checksum, sha256, source_sha, state_name, held],
+    )
+    .unwrap();
+}
+
+/// #1452 PR 4: `kei verify --checksums` checks saved and carried-over copies
+/// against iCloud's stored checksum offline without failing copies that
+/// intentionally differ (embedded metadata, unproven/legacy copies without
+/// `source_sha`, unknown checksum formats, or read-only copies held back from
+/// a newer iCloud version).
+#[test]
+fn verify_checksums_checks_icloud_checksum_offline_and_skips_uncheckable_copies() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let state = core_state(root);
+
+    let good_ck = icloud_checksum(b"good");
+    let newer_ck = icloud_checksum(b"new!");
+    let mut unknown_raw = [0x33u8; 21];
+    unknown_raw[0] = 0x02;
+    let unknown_ck =
+        base64::Engine::encode(&base64::engine::general_purpose::STANDARD, unknown_raw);
+
+    // 1. Clean untouched original -> matched.
+    std::fs::write(root.join("clean.jpg"), b"good").unwrap();
+    add_icloud_file(
+        &state,
+        "clean.jpg",
+        "done",
+        &good_ck,
+        Some(&sha256_hex(b"good")),
+        Some(&sha256_hex(b"good")),
+        None,
+    );
+    // 2. Embedded metadata (source_sha != sha256) -> cannot be checked.
+    std::fs::write(root.join("embedded.jpg"), b"meta").unwrap();
+    add_icloud_file(
+        &state,
+        "embedded.jpg",
+        "done",
+        &good_ck,
+        Some(&sha256_hex(b"meta")),
+        Some(&sha256_hex(b"good")),
+        None,
+    );
+    // 3. Unproven adopted copy (source_sha IS NULL) whose bytes match -> matched.
+    std::fs::write(root.join("adopted_match.jpg"), b"good").unwrap();
+    add_icloud_file(
+        &state,
+        "adopted_match.jpg",
+        "done",
+        &good_ck,
+        Some(&sha256_hex(b"good")),
+        None,
+        None,
+    );
+    // 4. Unproven adopted copy (source_sha IS NULL) whose bytes differ -> cannot be checked.
+    std::fs::write(root.join("adopted_diff.jpg"), b"edit").unwrap();
+    add_icloud_file(
+        &state,
+        "adopted_diff.jpg",
+        "done",
+        &good_ck,
+        Some(&sha256_hex(b"edit")),
+        None,
+        None,
+    );
+    // 5. Unknown 0x02 checksum format -> cannot be checked.
+    std::fs::write(root.join("unknown_fmt.jpg"), b"good").unwrap();
+    add_icloud_file(
+        &state,
+        "unknown_fmt.jpg",
+        "done",
+        &unknown_ck,
+        Some(&sha256_hex(b"good")),
+        Some(&sha256_hex(b"good")),
+        None,
+    );
+    // 6. Read-only copy held back from a newer iCloud version -> cannot be checked.
+    std::fs::write(root.join("held_ro.jpg"), b"good").unwrap();
+    add_icloud_file(
+        &state,
+        "held_ro.jpg",
+        "modified",
+        &newer_ck,
+        Some(&sha256_hex(b"good")),
+        Some(&sha256_hex(b"good")),
+        Some("read_only"),
+    );
+    // 7 & 8. Carried-over imported copies: one matching, one without source_sha differing.
+    std::fs::write(root.join("imp_match.jpg"), b"good").unwrap();
+    std::fs::write(root.join("imp_diff.jpg"), b"meta").unwrap();
+    rusqlite::Connection::open(&state)
+        .unwrap()
+        .execute_batch(&format!(
+            "INSERT INTO imported (path, zone, master, rendition, size, sha256, checksum, source_sha, may_replace, path_key)
+             VALUES
+               ('imp_match.jpg', 'PrimarySync', 'M-im1', 'original', 4, '{}', '{good_ck}', '{}', 1, 'imp_match.jpg'),
+               ('imp_diff.jpg',  'PrimarySync', 'M-im2', 'original', 4, '{}', '{good_ck}', NULL, 1, 'imp_diff.jpg');",
+            sha256_hex(b"good"),
+            sha256_hex(b"good"),
+            sha256_hex(b"meta"),
+        ))
+        .unwrap();
+
+    let out = stdout(&mut kei(root, &["verify", "--checksums"]));
+    assert!(out.contains("Checksum verified:              8"), "{out}");
+    assert!(
+        out.contains(
+            "iCloud checksum (offline):      3 matched, 5 cannot be checked against iCloud, 0 mismatched"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains("cannot be checked against iCloud and are counted separately"),
+        "{out}"
+    );
+    assert!(
+        !out.contains(&good_ck),
+        "checksum must not appear in output"
+    );
+    assert!(
+        !out.contains(&unknown_ck),
+        "checksum must not appear in output"
+    );
+}
+
+/// #1452 PR 4: an untouched original copy whose local SHA-256 matches what kei
+/// recorded but whose bytes do not match iCloud's `0x01` checksum fails
+/// `kei verify --checksums` (exit 1) and can be queued for replacement via
+/// `kei reconcile --inspect-path` and `--confirm-damage`.
+#[test]
+fn verify_checksums_fails_on_untouched_icloud_mismatch_and_reconcile_repairs_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let state = core_state(root);
+
+    let expected_ck = icloud_checksum(b"good");
+    let bad_path = root.join("corrupt.jpg");
+    std::fs::write(&bad_path, b"bad!").unwrap();
+    let bad_sha = sha256_hex(b"bad!");
+    add_icloud_file(
+        &state,
+        "corrupt.jpg",
+        "done",
+        &expected_ck,
+        Some(&bad_sha),
+        Some(&bad_sha),
+        None,
+    );
+
+    // Without --checksums, only presence is checked.
+    stdout(&mut kei(root, &["verify"]));
+
+    // With --checksums, local SHA-256 matches, but iCloud checksum mismatches -> exit 1.
+    let (out, error) = failed(&mut kei(root, &["verify", "--checksums"]));
+    let expected_line = format!(
+        "ICLOUD MISMATCH: {} (corrupt.jpg) - matches the SHA-256 kei recorded, but does not match iCloud's checksum",
+        bad_path.display()
+    );
+    assert!(
+        out.contains(&expected_line),
+        "missing {expected_line:?} in:\n{out}"
+    );
+    assert!(
+        out.contains(
+            "iCloud checksum (offline):      0 matched, 0 cannot be checked against iCloud, 1 mismatched"
+        ),
+        "{out}"
+    );
+    assert!(
+        error.contains("1 files that did not match iCloud's checksum"),
+        "{error}"
+    );
+    assert!(error.contains("reconcile --inspect-path PATH"), "{error}");
+    assert!(!out.contains(&expected_ck), "checksum must not leak");
+    assert!(!error.contains(&expected_ck), "checksum must not leak");
+
+    // `kei reconcile --inspect-path` surfaces the mismatch and allows confirming damage.
+    let inspect_out = stdout(&mut kei(
+        root,
+        &["reconcile", "--inspect-path", bad_path.to_str().unwrap()],
+    ));
+    assert!(
+        inspect_out.contains("iCloud checksum: does not match"),
+        "{inspect_out}"
+    );
+    assert!(
+        !inspect_out.contains(&expected_ck),
+        "checksum must not leak"
+    );
+
+    let token = format!("{bad_sha}:4");
+    let confirm_out = stdout(&mut kei(
+        root,
+        &[
+            "reconcile",
+            "--inspect-path",
+            bad_path.to_str().unwrap(),
+            "--confirm-damage",
+            &token,
+        ],
+    ));
+    assert!(confirm_out.contains("Damage confirmed."), "{confirm_out}");
+    assert_eq!(
+        file_state(&state, "corrupt.jpg"),
+        ("pending".into(), Some(bad_sha))
+    );
+}
+
+/// #1452 PR 4: an untouched copy of a photo deleted in iCloud whose bytes fail
+/// iCloud's `0x01` checksum fails `kei verify --checksums` with deleted-photo
+/// recovery guidance instead of suggesting a download kei cannot perform.
+#[test]
+fn verify_checksums_fails_on_deleted_photo_icloud_mismatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let state = core_state(root);
+
+    let expected_ck = icloud_checksum(b"good");
+    let bad_path = root.join("deleted_bad.jpg");
+    std::fs::write(&bad_path, b"bad!").unwrap();
+    let bad_sha = sha256_hex(b"bad!");
+    add_icloud_file(
+        &state,
+        "deleted_bad.jpg",
+        "done",
+        &expected_ck,
+        Some(&bad_sha),
+        Some(&bad_sha),
+        None,
+    );
+    delete_photo(&state, "deleted_bad.jpg", false);
+
+    let (out, error) = failed(&mut kei(root, &["verify", "--checksums"]));
+    let expected_line = format!(
+        "ICLOUD MISMATCH: {} (deleted_bad.jpg) - deleted in iCloud; matches the SHA-256 kei recorded, but does not match iCloud's checksum",
+        bad_path.display()
+    );
+    assert!(
+        out.contains(&expected_line),
+        "missing {expected_line:?} in:\n{out}"
+    );
+    assert!(
+        out.contains("(may be your only copies: 1 verified; iCloud checksum: 1 mismatched)"),
+        "{out}"
+    );
+    assert!(
+        error.contains(
+            "1 files that did not match iCloud's checksum, and 0 unreadable paths among the photos deleted in iCloud"
+        ),
+        "{error}"
+    );
+    assert!(error.contains("Recently Deleted"), "{error}");
+    assert!(!error.contains("download missing files"), "{error}");
+    assert!(!out.contains(&expected_ck), "checksum must not leak");
 }
 
 #[test]

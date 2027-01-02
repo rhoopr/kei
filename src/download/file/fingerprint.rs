@@ -25,9 +25,33 @@ pub(in crate::download) struct ExistingFileSnapshot {
 ///
 /// Used for `local_checksum` / `download_checksum` in the state DB and
 /// by `verify --checksums` for integrity checks.
+#[cfg(test)]
 pub(crate) async fn compute_sha256(path: &Path) -> anyhow::Result<String> {
     let fingerprint = fingerprint_file(path).await?;
     Ok(data_encoding::HEXLOWER.encode(&fingerprint.sha256))
+}
+
+/// Compute a file's size, hex-encoded SHA-256, and iCloud checksum in a single
+/// read.
+///
+/// Used by `verify --checksums` and `reconcile --inspect-path` to check both
+/// kei's recorded SHA-256 and iCloud's stored checksum without reading the
+/// file twice.
+pub(crate) async fn compute_sha256_and_icloud_checksum(
+    path: &Path,
+) -> anyhow::Result<(u64, String, IcloudChecksum)> {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let mut file = crate::fs_util::open_regular_for_reading(&path)
+            .with_context(|| format!("Could not open {} to check its contents", path.display()))?;
+        let (fingerprint, icloud_checksum) = fingerprint_download_blocking(&mut file, &path)?;
+        Ok((
+            fingerprint.size,
+            data_encoding::HEXLOWER.encode(&fingerprint.sha256),
+            icloud_checksum,
+        ))
+    })
+    .await?
 }
 
 /// Read one file handle to capture the size and SHA-256 of the same bytes.
