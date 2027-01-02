@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `kei verify --checksums` now also checks saved copies offline against iCloud's stored checksum in the same read as SHA-256. Untouched downloads that do not match iCloud's checksum now fail verification and can be queued for replacement with `kei reconcile --inspect-path` and `--confirm-damage`; copies with embedded metadata or older copies without recorded original bytes are counted as "cannot be checked against iCloud" and do not fail ([#1452](https://github.com/rhoopr/kei/issues/1452)).
 - When `kei sync` finds a photo already at its planned path and its contents match iCloud's checksum, kei now owns the copy automatically instead of holding it back as "not written by kei; needs you" ([#1452](https://github.com/rhoopr/kei/issues/1452)).
 - When two photos in iCloud share the same planned filename and size, kei now checks an existing file against iCloud's checksum and adopts it for the matching photo instead of leaving the file untracked and downloading both ([#1452](https://github.com/rhoopr/kei/issues/1452)).
 

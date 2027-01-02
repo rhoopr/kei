@@ -277,9 +277,10 @@ pub struct ImportArgs {
 /// Arguments for the verify command.
 #[derive(Parser, Debug, Clone)]
 pub struct VerifyArgs {
-    /// Also check each file's contents against the checksum kei recorded
+    /// Also check each file's contents against kei's recorded SHA-256 and iCloud's stored checksum (offline)
     ///
-    /// Files with no recorded checksum are counted separately.
+    /// Copies without a recorded checksum or whose bytes changed after download
+    /// (for example after embedding metadata) are counted separately.
     #[arg(long)]
     pub checksums: bool,
 }

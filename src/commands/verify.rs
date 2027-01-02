@@ -8,7 +8,7 @@ use crate::cli;
 use crate::config;
 use crate::download;
 use crate::download::paths::path_key;
-use crate::sync_core::state::{Deletions, FileState, ListedFile};
+use crate::sync_core::state::{Deletions, FileState, ListedFile, VerifyFile};
 
 use super::{LISTING_CAP, print_truncation_tail};
 
@@ -32,10 +32,10 @@ pub(crate) async fn run_verify(
     let (files, imported) = state
         .read_catalog(|catalog| {
             let deletions = catalog.deletions()?;
-            let files: Vec<(Standing, ListedFile)> = catalog
-                .listed_files()?
+            let files: Vec<(Standing, VerifyFile)> = catalog
+                .verify_files()?
                 .into_iter()
-                .map(|file| (Standing::of(&file, &deletions), file))
+                .map(|row| (Standing::of(&row.file, &deletions), row))
                 .collect();
             Ok((files, catalog.listed_imported()?))
         })
@@ -49,8 +49,8 @@ pub(crate) async fn run_verify(
     // photo deleted in iCloud, which can be its last copy (#1457).
     let kept: HashSet<String> = files
         .iter()
-        .filter(|(standing, file)| keeps_its_file(*standing, file))
-        .map(|(_, file)| path_key(&file.path))
+        .filter(|(standing, row)| keeps_its_file(*standing, &row.file))
+        .map(|(_, row)| path_key(&row.file.path))
         .chain(imported.iter().map(|copy| path_key(&copy.path)))
         .collect();
 
@@ -59,20 +59,26 @@ pub(crate) async fn run_verify(
     let saved = [FileState::Done.as_str(), FileState::Modified.as_str()];
     let mut targets: Vec<Target> = files
         .into_iter()
-        .filter(|(_, file)| saved.contains(&file.state))
-        .map(|(standing, file)| Target {
-            modified: file.state == FileState::Modified.as_str() && !file.held,
+        .filter(|(_, row)| saved.contains(&row.file.state))
+        .map(|(standing, row)| Target {
+            modified: row.file.state == FileState::Modified.as_str() && !row.file.held,
+            held_new_version: row.file.state == FileState::Modified.as_str() && row.file.held,
             standing,
-            path: file.path,
-            asset: file.asset,
-            sha256: file.sha256,
+            path: row.file.path,
+            asset: row.file.asset,
+            sha256: row.file.sha256,
+            source_sha: row.source_sha,
+            checksum: row.checksum,
         })
         .collect();
     targets.extend(imported.into_iter().map(|copy| Target {
         path: copy.path,
         asset: copy.master,
         sha256: copy.sha256,
+        source_sha: copy.source_sha,
+        checksum: copy.checksum,
         modified: false,
+        held_new_version: false,
         standing: Standing::Selected,
     }));
 
@@ -118,8 +124,7 @@ pub(crate) async fn run_verify(
         // An unselected copy's file is not part of the backup, so it is not
         // read, unless it is locally modified and checked with those.
         let hashed = args.checksums && (target.modified || target.standing != Standing::Unselected);
-        let expected = target.sha256.as_deref().filter(|_| hashed);
-        let found = check(&path, expected).await;
+        let found = check(&path, target, hashed).await;
 
         // A locally modified copy is the user's; whatever is found for it is
         // reported with it, not as a backup problem.
@@ -150,8 +155,16 @@ pub(crate) async fn run_verify(
             }
         };
         match found {
-            Found::Matches => checked.verified += 1,
-            Found::Unchecked => checked.unchecked += 1,
+            Found::Matches(verdict) => {
+                checked.verified += 1;
+                record_icloud(checked, verdict, &path, asset, note, &mut report);
+            }
+            Found::Unchecked(verdict) => {
+                checked.unchecked += 1;
+                if let Some(verdict) = verdict {
+                    record_icloud(checked, verdict, &path, asset, note, &mut report);
+                }
+            }
             Found::Missing => {
                 // Some users remove the files of deleted photos on purpose,
                 // and kei cannot download them again, so those are only
@@ -226,6 +239,10 @@ pub(crate) async fn run_verify(
         println!("  Unreadable:                     {}", selected.unreadable);
         println!("  Missing:                        {}", selected.missing);
         println!(
+            "  iCloud checksum (offline):      {} matched, {} cannot be checked against iCloud, {} mismatched",
+            selected.icloud_matched, selected.icloud_cannot_check, selected.icloud_mismatched
+        );
+        println!(
             "  Locally modified:               {} ({} differ from the recorded SHA-256, {} match \
              it again, {} missing, {} unreadable; kept as you changed them)",
             modified.total,
@@ -259,11 +276,11 @@ pub(crate) async fn run_verify(
     println!();
     if args.checksums {
         println!(
-            "Scope: compared each file with the checksum kei recorded when it saved it, not with iCloud. Files with no recorded checksum were found but not checked. A different checksum can mean you edited the file. This does not check iCloud for photos kei has not saved."
+            "Scope: compared each file with the SHA-256 kei recorded and, offline, with the iCloud checksum stored in the state database. Copies with embedded metadata, older or adopted copies without recorded original bytes, copies waiting on a newer iCloud version, or unknown checksum formats cannot be checked against iCloud and are counted separately. A different SHA-256 can mean you edited the file. This does not sign in to iCloud or check for photos kei has not saved."
         );
     } else {
         println!(
-            "Scope: checked recorded local paths only. Checksums were not compared. Run `{}` to compare files with the SHA-256 kei recorded (not with iCloud); files without a recorded checksum remain unchecked.",
+            "Scope: checked recorded local paths only. Checksums were not compared. Run `{}` to compare files with both the SHA-256 kei recorded and the stored iCloud checksum (offline); files without a recorded checksum or whose bytes changed after download remain unchecked against iCloud.",
             cli::command_for_config("verify --checksums", globals.config_source.recovery_path())
         );
     }
@@ -274,25 +291,63 @@ pub(crate) async fn run_verify(
         globals.config_source.recovery_path(),
     );
     if selected.missing + selected.damaged() > 0 {
-        problems.push(format!(
-            "Verification found {} missing files, {} files with a different checksum, and {} unreadable paths. Run `{}` to download missing files again, or `{inspect}` to inspect one file.",
-            selected.missing,
-            selected.different,
-            selected.unreadable,
-            cli::command_for_config("reconcile", globals.config_source.recovery_path()),
-        ));
+        let reconcile = cli::command_for_config("reconcile", globals.config_source.recovery_path());
+        if selected.icloud_mismatched > 0 {
+            problems.push(format!(
+                "Verification found {} missing files, {} files with a different checksum, {} files that did not match iCloud's checksum, and {} unreadable paths. Run `{reconcile}` to download missing files again, or `{inspect}` to inspect and replace a damaged file.",
+                selected.missing,
+                selected.different,
+                selected.icloud_mismatched,
+                selected.unreadable,
+            ));
+        } else {
+            problems.push(format!(
+                "Verification found {} missing files, {} files with a different checksum, and {} unreadable paths. Run `{reconcile}` to download missing files again, or `{inspect}` to inspect one file.",
+                selected.missing, selected.different, selected.unreadable,
+            ));
+        }
     }
     if deleted.checked.damaged() > 0 {
-        problems.push(format!(
-            "Verification found {} files with a different checksum and {} unreadable paths among the photos deleted in iCloud. kei cannot download a photo again while it is deleted. If it is still in Recently Deleted, recover it in Photos, run `{}`, then use `{inspect}` to replace the damaged file. Otherwise restore the file from another backup.",
-            deleted.checked.different,
-            deleted.checked.unreadable,
-            cli::command_for_config("sync", globals.config_source.recovery_path()),
-        ));
+        let sync = cli::command_for_config("sync", globals.config_source.recovery_path());
+        if deleted.checked.icloud_mismatched > 0 {
+            problems.push(format!(
+                "Verification found {} files with a different checksum, {} files that did not match iCloud's checksum, and {} unreadable paths among the photos deleted in iCloud. kei cannot download a photo again while it is deleted. If it is still in Recently Deleted, recover it in Photos, run `{sync}`, then use `{inspect}` to replace the damaged file. Otherwise restore the file from another backup.",
+                deleted.checked.different,
+                deleted.checked.icloud_mismatched,
+                deleted.checked.unreadable,
+            ));
+        } else {
+            problems.push(format!(
+                "Verification found {} files with a different checksum and {} unreadable paths among the photos deleted in iCloud. kei cannot download a photo again while it is deleted. If it is still in Recently Deleted, recover it in Photos, run `{sync}`, then use `{inspect}` to replace the damaged file. Otherwise restore the file from another backup.",
+                deleted.checked.different, deleted.checked.unreadable,
+            ));
+        }
     }
     anyhow::ensure!(problems.is_empty(), problems.join("\n"));
 
     Ok(())
+}
+
+/// Record one copy's offline iCloud checksum verdict and report a mismatch.
+fn record_icloud(
+    checked: &mut Checked,
+    verdict: IcloudVerdict,
+    path: &Path,
+    asset: &str,
+    note: &str,
+    report: &mut impl FnMut(String),
+) {
+    match verdict {
+        IcloudVerdict::Matched => checked.icloud_matched += 1,
+        IcloudVerdict::CannotCheck => checked.icloud_cannot_check += 1,
+        IcloudVerdict::Mismatched => {
+            report(format!(
+                "ICLOUD MISMATCH: {} ({asset}) - {note}matches the SHA-256 kei recorded, but does not match iCloud's checksum",
+                path.display()
+            ));
+            checked.icloud_mismatched += 1;
+        }
+    }
 }
 
 /// One recorded copy to check.
@@ -300,8 +355,16 @@ struct Target {
     path: String,
     asset: String,
     sha256: Option<String>,
+    /// SHA-256 of the untouched bytes kei downloaded or proved against iCloud's
+    /// checksum, before any embedded metadata rewrite.
+    source_sha: Option<String>,
+    /// Stored iCloud `fileChecksum` for this copy's version.
+    checksum: String,
     /// Recorded as locally modified: kept as the user changed it.
     modified: bool,
+    /// Held back from a newer iCloud version: `checksum` holds that newer
+    /// version while the file on disk still holds the older saved copy.
+    held_new_version: bool,
     standing: Standing,
 }
 
@@ -343,16 +406,25 @@ fn keeps_its_file(standing: Standing, file: &ListedFile) -> bool {
 #[derive(Default)]
 struct Checked {
     verified: usize,
-    /// On disk, but not compared with a checksum.
+    /// On disk, but not compared with a local SHA-256 checksum.
     unchecked: usize,
     different: usize,
     missing: usize,
     unreadable: usize,
+    /// Matched the stored `0x01` iCloud checksum offline.
+    icloud_matched: usize,
+    /// Present on disk, but cannot be checked against iCloud (embedded
+    /// metadata, unproven or older copy without recorded original bytes, held
+    /// back from a newer version, or unknown checksum format).
+    icloud_cannot_check: usize,
+    /// Untouched original bytes matched kei's recorded SHA-256, but did not
+    /// match iCloud's `0x01` checksum.
+    icloud_mismatched: usize,
 }
 
 impl Checked {
     fn damaged(&self) -> usize {
-        self.different + self.unreadable
+        self.different + self.unreadable + self.icloud_mismatched
     }
 }
 
@@ -417,7 +489,7 @@ impl Deleted {
         } else {
             "on disk"
         };
-        [
+        let mut out = [
             (self.checked.verified, "verified"),
             (self.checked.unchecked, unchecked),
             (self.checked.different, "different"),
@@ -433,7 +505,30 @@ impl Deleted {
         .filter(|(count, _)| *count > 0)
         .map(|(count, label)| format!("{count} {label}"))
         .collect::<Vec<_>>()
-        .join(", ")
+        .join(", ");
+        if checksums {
+            let icloud = [
+                (self.checked.icloud_matched, "matched"),
+                (
+                    self.checked.icloud_cannot_check,
+                    "cannot be checked against iCloud",
+                ),
+                (self.checked.icloud_mismatched, "mismatched"),
+            ]
+            .iter()
+            .filter(|(count, _)| *count > 0)
+            .map(|(count, label)| format!("{count} {label}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+            if !icloud.is_empty() {
+                if !out.is_empty() {
+                    out.push_str("; ");
+                }
+                out.push_str("iCloud checksum: ");
+                out.push_str(&icloud);
+            }
+        }
+        out
     }
 }
 
@@ -451,13 +546,21 @@ impl Modified {
     fn record(&mut self, found: &Found) {
         self.total += 1;
         match found {
-            Found::Unchecked => {}
-            Found::Matches => self.matching += 1,
+            Found::Unchecked(_) => {}
+            Found::Matches(_) => self.matching += 1,
             Found::Different(_) => self.different += 1,
             Found::Missing => self.missing += 1,
             Found::Unreadable(_) => self.unreadable += 1,
         }
     }
+}
+
+/// Offline comparison against iCloud's stored `0x01` checksum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IcloudVerdict {
+    Matched,
+    CannotCheck,
+    Mismatched,
 }
 
 /// What is at a recorded path.
@@ -466,28 +569,55 @@ enum Found {
     /// It could not be read, or is not a file. A failed check is never taken
     /// for a missing file.
     Unreadable(anyhow::Error),
-    /// A file, not compared with a checksum.
-    Unchecked,
-    Matches,
+    /// A file, not compared with a local SHA-256 checksum. Holds an offline
+    /// iCloud verdict when `--checksums` ran on a row with no local SHA-256.
+    Unchecked(Option<IcloudVerdict>),
+    /// Matched kei's recorded SHA-256, with the offline iCloud verdict.
+    Matches(IcloudVerdict),
     /// A file with another SHA-256 than expected, which this holds.
     Different(String),
 }
 
-/// Look at a recorded path, and compare the file there with the hex-encoded
-/// SHA-256 `expected`, if given.
-async fn check(path: &Path, expected: Option<&str>) -> Found {
+/// Look at a recorded path and, when `hash_contents` is set, compare the file
+/// in one read with both kei's recorded SHA-256 and iCloud's stored checksum.
+async fn check(path: &Path, target: &Target, hash_contents: bool) -> Found {
     match tokio::fs::metadata(path).await {
         Ok(metadata) if metadata.is_file() => {}
         Ok(_) => return Found::Unreadable(anyhow::anyhow!("not a regular file")),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Found::Missing,
         Err(error) => return Found::Unreadable(error.into()),
     }
-    let Some(expected) = expected else {
-        return Found::Unchecked;
-    };
-    match download::file::compute_sha256(path).await {
-        Ok(actual) if actual == expected => Found::Matches,
-        Ok(actual) => Found::Different(actual),
-        Err(error) => Found::Unreadable(error),
+    if !hash_contents {
+        return Found::Unchecked(None);
+    }
+    let expected_icloud = download::file::IcloudChecksum::parse(&target.checksum);
+    if target.sha256.is_none() && expected_icloud.is_none() {
+        return Found::Unchecked(Some(IcloudVerdict::CannotCheck));
+    }
+    let (_size, actual_sha256, actual_icloud) =
+        match download::file::compute_sha256_and_icloud_checksum(path).await {
+            Ok(hashes) => hashes,
+            Err(error) => return Found::Unreadable(error),
+        };
+    if let Some(expected_sha) = target.sha256.as_deref() {
+        if actual_sha256 != expected_sha {
+            return Found::Different(actual_sha256);
+        }
+        let original_bytes =
+            !target.held_new_version && target.source_sha.as_deref() == Some(expected_sha);
+        let verdict = match expected_icloud {
+            Some(expected) if actual_icloud == expected => IcloudVerdict::Matched,
+            Some(_) if original_bytes => IcloudVerdict::Mismatched,
+            _ => IcloudVerdict::CannotCheck,
+        };
+        Found::Matches(verdict)
+    } else {
+        // Without a recorded SHA-256, a matching iCloud checksum still proves
+        // the bytes; anything else cannot be checked against iCloud.
+        let verdict = match expected_icloud {
+            Some(expected) if actual_icloud == expected => IcloudVerdict::Matched,
+            _ => IcloudVerdict::CannotCheck,
+        };
+        Found::Unchecked(Some(verdict))
     }
 }

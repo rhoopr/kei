@@ -137,9 +137,15 @@ pub(crate) async fn inspect(
             path.display()
         )
     })?;
-    let (size, sha256) = crate::download::core_io::hash_file(&path)
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("{} does not exist", path.display()))?;
+    let (size, sha256, icloud_checksum) =
+        crate::download::core_io::hash_file_with_icloud_checksum(&path)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("{} does not exist", path.display()))?;
+    let icloud_mismatch = row.state == crate::sync_core::state::FileState::Done
+        && row.sha256.as_deref() == Some(sha256.as_str())
+        && row.source_sha == row.sha256
+        && crate::download::file::IcloudChecksum::parse(&row.checksum)
+            .is_some_and(|expected| expected != icloud_checksum);
     let token = format!("{sha256}:{size}");
     println!("Path: {}", path.display());
     println!("Fingerprint: {token}");
@@ -147,6 +153,11 @@ pub(crate) async fn inspect(
         "Recorded: {}",
         row.sha256.as_deref().unwrap_or("no checksum recorded")
     );
+    if icloud_mismatch {
+        println!(
+            "iCloud checksum: does not match (file matches the SHA-256 kei recorded, not iCloud's stored checksum)"
+        );
+    }
     let Some(confirmed) = confirm else {
         return Ok(());
     };
@@ -155,9 +166,10 @@ pub(crate) async fn inspect(
         "The file does not match that fingerprint, so the damage was not confirmed. The file may have changed, or the fingerprint was mistyped. Run `kei reconcile --inspect-path PATH` again and use the fingerprint it prints."
     );
     // A copy kei did not write may match its recorded bytes: confirming it
-    // is how the user lets kei replace it (#1048).
+    // is how the user lets kei replace it (#1048). An untouched original copy
+    // whose bytes fail iCloud's checksum (#1452) can also be confirmed here.
     anyhow::ensure!(
-        !row.may_replace || row.sha256.as_deref() != Some(sha256.as_str()),
+        !row.may_replace || row.sha256.as_deref() != Some(sha256.as_str()) || icloud_mismatch,
         "The file matches the checksum kei recorded, so it is not damaged. Nothing was changed."
     );
     // Checked before the confirmation is saved, so a failed check cannot
@@ -287,5 +299,75 @@ mod tests {
         let row = state.file_at("b.jpg").await.unwrap().unwrap();
         assert_eq!(row.state, crate::sync_core::state::FileState::Pending);
         assert!(row.may_replace);
+    }
+
+    /// #1452 PR 4: an untouched original copy that matches kei's recorded
+    /// SHA-256 but fails iCloud's `0x01` checksum can be confirmed damaged
+    /// so the next sync replaces it; a matching copy is still rejected.
+    #[tokio::test]
+    async fn confirming_an_icloud_checksum_mismatch_queues_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let photos = dir.path().join("photos");
+        std::fs::create_dir_all(&photos).unwrap();
+        let state = crate::sync_core::State::open(&dir.path().join("a.sync.db"))
+            .await
+            .unwrap();
+
+        let bad_path = photos.join("bad.jpg");
+        std::fs::write(&bad_path, b"bad!!").unwrap();
+        let good_path = photos.join("good.jpg");
+        std::fs::write(&good_path, b"good!").unwrap();
+        let expected_ck = crate::download::file::icloud_checksum_for_tests(b"good!");
+
+        for (asset, rel) in [("A-bad", "bad.jpg"), ("A-good", "good.jpg")] {
+            state
+                .apply_plan(
+                    "Z",
+                    asset,
+                    vec![WantedFile {
+                        rendition: "original".into(),
+                        album: String::new(),
+                        slot: String::new(),
+                        row: None,
+                        path: rel.into(),
+                        size: 5,
+                        checksum: expected_ck.clone(),
+                        adopt: false,
+                        missing: false,
+                        imported: None,
+                        kept: false,
+                    }],
+                )
+                .await
+                .unwrap();
+            let row = state.file_at(rel).await.unwrap().unwrap();
+            let (_, sha256) = crate::download::core_io::hash_file(&photos.join(rel))
+                .await
+                .unwrap()
+                .unwrap();
+            state.mark_done(row.id, &sha256).await.unwrap();
+        }
+
+        let (bad_size, bad_sha) = crate::download::core_io::hash_file(&bad_path)
+            .await
+            .unwrap()
+            .unwrap();
+        let bad_token = format!("{bad_sha}:{bad_size}");
+        inspect(&state, &photos, &bad_path, Some(&bad_token))
+            .await
+            .unwrap();
+        let bad_row = state.file_at("bad.jpg").await.unwrap().unwrap();
+        assert_eq!(bad_row.state, crate::sync_core::state::FileState::Pending);
+        assert_eq!(bad_row.sha256.as_deref(), Some(bad_sha.as_str()));
+
+        let (good_size, good_sha) = crate::download::core_io::hash_file(&good_path)
+            .await
+            .unwrap()
+            .unwrap();
+        let good_token = format!("{good_sha}:{good_size}");
+        let error = inspect(&state, &photos, &good_path, Some(&good_token))
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("not damaged"), "{error:#}");
     }
 }

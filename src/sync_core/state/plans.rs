@@ -343,7 +343,7 @@ impl State {
     }
 }
 
-pub(super) const FILE_COLUMNS: &str = "SELECT id, zone, asset, rendition, album, path, size, checksum, sha256, state, attempts, pending_sha, slot, wanted, may_replace, meta_temp, held IS NOT NULL FROM files";
+pub(super) const FILE_COLUMNS: &str = "SELECT id, zone, asset, rendition, album, path, size, checksum, sha256, state, attempts, pending_sha, slot, wanted, may_replace, meta_temp, held IS NOT NULL, source_sha FROM files";
 
 pub(super) fn file_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<anyhow::Result<FileRow>> {
     let state: String = row.get(9)?;
@@ -359,6 +359,7 @@ pub(super) fn file_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<anyhow::Resu
             size: u64::try_from(size)?,
             checksum: row.get(7)?,
             sha256: row.get(8)?,
+            source_sha: row.get(17)?,
             state: FileState::parse(&state)?,
             attempts: row.get(10)?,
             pending_sha: row.get(11)?,
