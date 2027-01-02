@@ -7,23 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [Unreleased]
+## [0.31.2] - 2027-01-01
+
+kei v0.31.2 checks every download against iCloud's checksum, and can recognize photos you already have under other names or in other folders. From v0.30.0 or later, update with no other step. From v0.26 or earlier, or a v0.30 beta before beta.5, read the [upgrade checklist](docs/upgrade.md) first.
 
 ### Added
 
-- `kei import-existing` now breaks down unmatched copies by size, kind (originals, edits, RAW/JPEG pairs, Live Photo videos) and library, and prints up to 20 sample unmatched planned paths so folder, filename and edit mismatches show up in a dry run without running a full import first ([#1503](https://github.com/rhoopr/kei/issues/1503)).
-- `kei import-existing --match-content` now scans the download folder to recognize and adopt renamed or differently organized photos by matching their contents against iCloud's checksum, keeping files at their current paths without moving or deleting them. Add `--offline` to run it against an existing state database without signing in, and `--dry-run` to preview matches first ([#1452](https://github.com/rhoopr/kei/issues/1452)).
-- `kei import-existing --match-adjacent-days` now finds and adopts existing files in adjacent date folders (and under other filenames in the expected folder) when their contents match iCloud's checksum, keeping the files at their current paths without moving or deleting them. Add `--offline` to run this against an already-imported state database without signing in or listing iCloud again, and `--dry-run` to preview verified matches first ([#1502](https://github.com/rhoopr/kei/issues/1502)).
+- `kei import-existing --match-content` finds photos anywhere in the download folder, whatever their name or folder, by comparing their contents with iCloud's checksum. It keeps the files where they are; add `--dry-run` to see the matches first ([#1452](https://github.com/rhoopr/kei/issues/1452)).
+- `kei import-existing --match-adjacent-days` does the same for files one date folder off, or under another name in the expected folder, as in some icloudpd archives ([#1502](https://github.com/rhoopr/kei/issues/1502)).
+- With either option, `--offline` uses what an earlier import or sync recorded, without signing in to iCloud ([#1502](https://github.com/rhoopr/kei/issues/1502)).
+- `kei import-existing` now shows the size, kind and library of the copies it found no file for, with up to 20 of the paths it expected. Use it with `--dry-run` to spot wrong folder or filename settings ([#1503](https://github.com/rhoopr/kei/issues/1503)).
+- `kei import-existing` now warns when a Shared Library folder has the library's full name, as icloudpd writes it, and kei looks for the short one, such as `SharedSync-A1B2C3D4`. Rename the folder so its photos match ([#1501](https://github.com/rhoopr/kei/issues/1501)).
 
 ### Changed
 
-- `kei verify --checksums` now also checks saved copies offline against iCloud's stored checksum in the same read as SHA-256. Untouched downloads that do not match iCloud's checksum now fail verification and can be queued for replacement with `kei reconcile --inspect-path` and `--confirm-damage`; copies with embedded metadata or older copies without recorded original bytes are counted as "cannot be checked against iCloud" and do not fail ([#1452](https://github.com/rhoopr/kei/issues/1452)).
-- When `kei sync` finds a photo already at its planned path and its contents match iCloud's checksum, kei now owns the copy automatically instead of holding it back as "not written by kei; needs you" ([#1452](https://github.com/rhoopr/kei/issues/1452)).
-- When two photos in iCloud share the same planned filename and size, kei now checks an existing file against iCloud's checksum and adopts it for the matching photo instead of leaving the file untracked and downloading both ([#1452](https://github.com/rhoopr/kei/issues/1452)).
+- `kei verify --checksums` now also compares saved copies with iCloud's checksum, without signing in. It exits with an error when a copy kei has not changed since the download does not match, so a scheduled check that passed before may fail. To replace such a copy, see [Repair a confirmed damaged copy](docs/backup-maintenance.md#repair-a-confirmed-damaged-copy) ([#1452](https://github.com/rhoopr/kei/issues/1452)).
+- When `kei sync` finds a photo already in place and its contents match iCloud's checksum, kei now treats it as its own copy and keeps it up to date. Before, it was reported as `not written by kei; needs you` ([#1452](https://github.com/rhoopr/kei/issues/1452)).
+- When two photos have the same filename and size and one of them is already in the folder, kei now keeps that file for the photo it matches and downloads only the other. Before, it downloaded both ([#1452](https://github.com/rhoopr/kei/issues/1452)).
 
 ### Fixed
 
-- kei now compares every download with iCloud's checksum before it saves the file. Before, a download damaged on the way was saved and counted as backed up when its size was right. A damaged download is now downloaded again, and marked failed if it keeps arriving damaged ([#1476](https://github.com/rhoopr/kei/issues/1476)).
+- A download damaged on the way was saved and counted as backed up when its size was right. kei now compares every download with iCloud's checksum, downloads a damaged one again, and marks it failed if it keeps arriving damaged ([#1476](https://github.com/rhoopr/kei/issues/1476)).
+- If iCloud sends the same file twice and it still does not match the checksum, kei saves it with a warning. Open that photo to check it ([#1476](https://github.com/rhoopr/kei/issues/1476)).
 
 ## [0.31.1] - 2026-12-30
 
