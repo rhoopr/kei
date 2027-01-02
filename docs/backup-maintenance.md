@@ -157,7 +157,7 @@ Changing `folder_structure`, naming or `edited_as_primary` does not rename exist
 
 - **Matched iCloud:** the file's bytes match iCloud's stored checksum for that version.
 - **Cannot be checked against iCloud:** copies whose bytes changed after download (for example because kei embedded metadata), older or unproven adopted copies without recorded original bytes, read-only copies waiting on a newer iCloud version, or unknown checksum formats. These are counted separately and never fail the check.
-- **Did not match iCloud's checksum (`ICLOUD MISMATCH`):** an untouched original copy whose file matches kei's recorded SHA-256 but does not match iCloud's stored checksum, such as a download damaged before v0.32. This fails `kei verify --checksums` (exit code 1). You can inspect and replace it with [`kei reconcile --inspect-path` and `--confirm-damage`](#repair-a-confirmed-damaged-copy).
+- **Did not match iCloud's checksum (`ICLOUD MISMATCH`):** an untouched original copy whose file matches kei's recorded SHA-256 but does not match iCloud's stored checksum, such as a download damaged before v0.31.2. This fails `kei verify --checksums` (exit code 1). You can inspect and replace it with [`kei reconcile --inspect-path` and `--confirm-damage`](#repair-a-confirmed-damaged-copy).
 
 These are counted on their own lines and never fail the check:
 

@@ -3,10 +3,10 @@
   "releases": [
     {
       "role": "stable",
-      "tag": "v0.31.0",
+      "tag": "v0.31.1",
       "archive": "kei-linux-x86_64.tar.gz",
-      "sha256": "683b073dbe29d5ebdab4782ff10b491476b7d70d21205d9ba75e70399e0dda2c",
-      "version": "kei 0.31.0",
+      "sha256": "37660b50f9e7f60a7a7cea3d7a4062559f81df64bb9ae9ac8a2cc1a7fc793f7b",
+      "version": "kei 0.31.1",
       "state": "sync",
       "schema": 7,
       "schema_file": null,
